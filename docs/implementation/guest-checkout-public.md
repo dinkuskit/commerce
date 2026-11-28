@@ -161,9 +161,10 @@ settles during that check, the response shows the paid attempt's receipt with
 no payment link or cart lines, even if the newer retry is still open. If the
 same attempt was released during the check, the cart offers a retry without
 the old payment link; if a new retry already started, it shows that retry
-instead. The checkout and cart version come from the same saved record. A
-write replaces the whole cart and must quote the version it read (`null` for a
-cart never saved):
+instead. Reads and writes return checkout and cart version from the same
+saved record, so a retry that starts after a write commits is shown with
+that version. A write replaces the whole cart and must quote the version it
+read (`null` for a cart never saved):
 
 ```json
 {

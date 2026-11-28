@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import BetterSqlite3 from 'better-sqlite3';
+import { PluginStorageRepository } from 'emdash';
 import { resolveCatalogItemPrice } from '../../dist/features/catalog/index.js';
 import { resolveStorefrontAvailability } from '../../dist/features/storefront-availability/index.js';
 import { saveMerchantStoreSettings } from '../../dist/features/store-settings/index.js';
@@ -976,6 +977,65 @@ async function cartReadDuringRelease(t, restart) {
 
 test('a cart read reports the saved release after another tab ends its payment attempt', t => cartReadDuringRelease(t, false));
 test('a cart read reports the replacement retry after another tab ends its payment attempt', t => cartReadDuringRelease(t, true));
+
+test('a keyed cart write reports the retry saved by another tab after the write commits', async t => {
+  const state = await runtimeFixture();
+  t.after(() => state.close());
+  const cart = 'checkout/guest/cart';
+  const { token, result: first } = await start(state);
+  assert.equal(first.checkout.state, 'pending');
+  const [original] = (await state.cartRecords())[0].attempts;
+  state.setTransportOverride(path => path === '/v1/checkout/lookup' ? Response.json({
+    outcome: 'expired-unpaid', attemptId: original.attemptId, session: original.session, total: original.payment.total,
+  }) : undefined);
+  const released = await state.invoke(cart, {}, token);
+  assert.equal(released.checkout.state, 'released-retry');
+  state.setTransportOverride(null);
+
+  // Hold only the response to this committed write, not the database or the retry's own writes.
+  const committed = Promise.withResolvers(), resume = Promise.withResolvers();
+  const key = 'synthetic-cart-write';
+  const proto = PluginStorageRepository.prototype;
+  const compareAndSet = proto.compareAndSet;
+  const lines = [{ catalogItemId: 'hat', quantity: 2 }];
+  t.mock.method(proto, 'compareAndSet', async function (id, version, value) {
+    const result = await compareAndSet.call(this, id, version, value);
+    if (result.applied && version === released.cart.version && value?.cart?.key === key) {
+      committed.resolve();
+      await resume.promise;
+    }
+    return result;
+  });
+
+  const deadline = Promise.withResolvers();
+  const timer = setTimeout(() => deadline.reject(new Error('keyed cart write and retry did not finish within 10s')), 10_000);
+  const within = pending => Promise.race([pending, deadline.promise]);
+  const write = state.invoke(cart, { lines, version: released.cart.version, key }, token);
+  try {
+    await within(Promise.race([committed.promise, write.then(() => assert.fail('cart replied before the write was held'))]));
+    const retry = await within(state.invoke(START, { contact: basket.contact }, token));
+    assert.equal(retry.checkout.state, 'pending');
+    assert.notEqual(retry.checkout.attemptId, original.attemptId);
+    assert.ok(retry.checkout.redirectUrl);
+    assert.equal(retry.checkout.total.minor, '500');
+    const carts = state.collections.checkout_carts;
+    const { items: [{ id }] } = await within(carts.query());
+    const { revision } = await within(carts.getVersioned(id));
+    assert.notEqual(revision, released.cart.version);
+
+    resume.resolve();
+    const response = await within(write);
+    assert.equal(response.ok, true);
+    assert.equal(response.cart.version, revision);
+    assert.deepEqual(response.cart.lines, lines);
+    assert.equal(response.checkout.state, 'pending');
+    assert.deepEqual(response.checkout, retry.checkout);
+    assert.equal(state.requests.length, 2, 'the write did not start another session');
+  } finally {
+    clearTimeout(timer);
+    resume.resolve();
+  }
+});
 
 test('switching Commerce on registers its 5-minute background check with the site scheduler', async t => {
   const state = await runtimeFixture();
