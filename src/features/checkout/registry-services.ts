@@ -5,7 +5,7 @@ import type { CommercePaymentWake, CommercePaymentWakePort } from "./wake.js";
 import { CHECKOUT_PRICING_SCHEMA } from "./types.js";
 import { registryUnavailable as unavailable, registryText as text, exactKeys as keys } from "./registry-guards.js";
 import { resolveTrustedSiteOrigin } from "./site-scope.js";
-import { isCommerceInstallationId } from "../../shared/plugin-identity.js";
+import { isCommerceInstallationId, isCommerceSelfHostedId } from "../../shared/plugin-identity.js";
 import type { InstalledCheckoutServices } from "./installed.js";
 import {
   REGISTRY_CHECKOUT_CONFIG_SCHEMA,
@@ -79,8 +79,10 @@ async function storePasses(ctx: PluginContext, config: RegistryCheckoutConfig) {
   const found = await storeKey(ctx), fetch = ctx.http!.fetch.bind(ctx.http), traded: Record<string, Promise<string>> = {};
   if (found?.siteId !== config.siteId) unavailable();
   const key = found!.key;
+  const base = isCommerceSelfHostedId(ctx.plugin?.id) ? found!.signInOrigin : "https://dinkuskit.com";
+  if (!base) unavailable();
   return (scope = "payments:checkout", audience = config.audience) => async () => admitCredential(
-    await (traded[scope] ??= tradeStoreKey(key, config, fetch, scope, audience)), config, scope, audience);
+    await (traded[scope] ??= tradeStoreKey(key, config, fetch, scope, audience, base)), config, scope, audience);
 }
 
 export async function resolveRegistryCheckoutServices(ctx: PluginContext): Promise<InstalledCheckoutServices> {

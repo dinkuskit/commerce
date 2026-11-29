@@ -3,9 +3,9 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 // The manifest's listing file references must survive both prebundle staging
 // and the clean directory passed to the official release preparer.
-export async function stageRegistryListing(source, destination) {
+export async function stageRegistryListing(source, destination, manifestFile = 'emdash-plugin.jsonc') {
   const root = resolve(source);
-  const manifest = JSON.parse(await readFile(resolve(root, 'emdash-plugin.jsonc'), 'utf8'));
+  const manifest = JSON.parse(await readFile(resolve(root, manifestFile), 'utf8'));
   const artifacts = manifest.release?.artifacts;
   const references = [
     ...Object.values(manifest.sections ?? {}),

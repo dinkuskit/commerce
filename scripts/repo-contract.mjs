@@ -128,8 +128,8 @@ export async function auditRepository(root = repositoryRoot) {
       "private mounted-site pilot must retain the exact EmDash fork compatibility contract",
     );
   }
-  if (JSON.stringify(manifest.files) !== JSON.stringify(["dist", "emdash-plugin.jsonc", "cli"])) {
-    findings.push("package files must contain only dist, emdash-plugin.jsonc and cli");
+  if (JSON.stringify(manifest.files) !== JSON.stringify(["dist", "emdash-plugin.jsonc", "emdash-plugin.self-hosted.jsonc", "cli"])) {
+    findings.push("package files must contain only dist, emdash-plugin.jsonc, emdash-plugin.self-hosted.jsonc and cli");
   }
 
   return findings;

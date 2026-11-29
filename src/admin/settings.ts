@@ -7,6 +7,7 @@ import {
 } from "../features/storefront-availability/kernel/index.js";
 import { merchantStoreSettingsBlocks } from "../features/store-settings/kernel/index.js";
 import { adminAuthorized, navigation } from "../shared/admin-blocks.js";
+import { isCommerceSelfHostedId } from "../shared/plugin-identity.js";
 import { connectedTo, connectState, type ConnectState } from "../features/checkout/kernel/index.js";
 import { connectBlocks, finishedConnect } from "./connect.js";
 import { alert, bool, button, failed, fresh, header, message, note, object, refused, submit, text } from "./common.js";
@@ -48,7 +49,7 @@ export async function settings(ctx: PluginContext, route: SandboxedRouteContext,
   // Connect finished on this load: fetch the checkout settings now and answer with the DinkusKit section alone, as its buttons do.
   if (state.state === "connected" && state.finished) return finishedConnect(ctx, state, adminAuthorized(route));
   // A plain page load also says what the store is connected to; saves skip it to stay within the sandbox's calls.
-  const dinkus = connectBlocks(state, adminAuthorized(route), undefined, load && state.state === "connected" ? await connectedTo(ctx, state) : undefined);
+  const dinkus = connectBlocks(state, adminAuthorized(route), undefined, load && state.state === "connected" ? await connectedTo(ctx, state) : undefined, isCommerceSelfHostedId(ctx.plugin?.id));
   return { blocks: [...response.blocks.slice(0, 2), ...dinkus, ...response.blocks.slice(2), ...await placeholderBlocks(ctx), ...(merchant ?? await merchantStoreSettingsBlocks({ ...route, input: { type: "page_load", page: "/settings" } }, ctx)).blocks], ...(toast ? { toast: { type: "success", message: toast } } : {}) };
 }
 

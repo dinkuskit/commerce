@@ -40,3 +40,11 @@ for (const file of ['emdash-plugin.jsonc', 'package.json']) {
 }
 await stageRegistryListing(resolve('.'), stage);
 await buildPlugin({ dir: stage, outDir: resolve('dist/sandbox') });
+// Same backend, self-hosted manifest: the runtime decides standard vs self-hosted by plugin id.
+const stageSelf = resolve('.tmp/sandbox-source-self-hosted');
+await mkdir(resolve(stageSelf, 'src'), { recursive: true });
+await copyFile(resolve(stage, 'src/plugin.ts'), resolve(stageSelf, 'src/plugin.ts'));
+await copyFile(resolve('package.json'), resolve(stageSelf, 'package.json'));
+await copyFile(resolve('emdash-plugin.self-hosted.jsonc'), resolve(stageSelf, 'emdash-plugin.jsonc'));
+await stageRegistryListing(resolve('.'), stageSelf, 'emdash-plugin.self-hosted.jsonc');
+await buildPlugin({ dir: stageSelf, outDir: resolve('dist/sandbox-self-hosted') });
