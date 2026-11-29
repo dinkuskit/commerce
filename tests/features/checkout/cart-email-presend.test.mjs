@@ -196,4 +196,3 @@ test("an unreadable cart is not sent, and a later read can still send it", async
   assert.equal(allowed.to, contact.email);
   assert.equal(f.delivered.length, 1);
 });
-
