@@ -20,7 +20,12 @@ Payments shows under the item name on Stripe's page (GrillTrack
 none. Item ids, quantities and amounts are unchanged. Commerce
 stores the selected product handle, option/value labels, member ID, and
 fulfillment in its attempt and canonical order snapshots. Price and option
-edits therefore do not rewrite a paid order.
+edits therefore do not rewrite a paid order. Ship reads that frozen
+fulfillment, matched by catalog item id, when it decides which paid lines go
+in the box, so a later catalog fulfillment edit does not add or drop those
+lines. A line with no variant snapshot, including an order paid before
+variants and a product with no options, still follows the current catalog.
+The shipping weight sent to Ship stays the catalog's current weight.
 
 The editor exposes the shared option operation, variant member creation, and
 versioned label CAS through authenticated native and Registry surfaces. Bulk

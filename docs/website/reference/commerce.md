@@ -265,8 +265,12 @@ and are marked **TEST**; do not use them for real fulfillment or postage.
   destinations. This changes where the order goes, not its frozen checkout or
   billing address.
 - With Ship, each item's variant choices (such as Size: M) go to Ship with the
-  order, so two sizes of one product show apart when you pack there. Orders Ship
-  already has get them the next time the order changes.
+  order, so two sizes of one product show apart when you pack there. Whether a
+  variant goes in the box is the physical or digital fulfillment recorded when
+  the order was paid, so editing that variant in the catalog later does not add
+  it to or drop it from an already-paid order. A product with no recorded
+  variant fulfillment still follows the catalog. Orders Ship already has get
+  them the next time the order changes.
 - Without Ship, use **Complete order** to record shipment by hand. Carrier and
   tracking number are optional, at most 64 characters each. Commerce records the
   completion time and shows the order as Completed; this does not buy a label.

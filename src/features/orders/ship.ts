@@ -1,3 +1,4 @@
+import type { PaidOrder } from "../../handoffs/paid-order.js";
 import { isRecord } from "../../shared/record.js";
 import { completeOrder, orderFacts, walkOrders, type OrdersCollection } from "./store.js";
 import { cut, lineOptions, oneLine } from "../../shared/line-text.js";
@@ -26,6 +27,15 @@ export interface ShipConnection {
 
 /** Whether a catalog item goes in the box, and its shipping weight in ounces when set; null when it is gone. */
 export type ShipItemLookup = (catalogItemId: string) => Promise<{ physical: boolean; weightOz?: number } | null>;
+
+/**
+ * Fulfillment frozen at payment for this catalog item, when the paid order recorded a variant
+ * snapshot. Absent when the line has no snapshot, including an order paid before variants.
+ */
+function frozenFulfillment(order: Pick<PaidOrder, "variantSelections">, catalogItemId: string): "physical" | "digital" | undefined {
+  const fulfillment = order.variantSelections?.find(selection => selection.catalogItemId === catalogItemId)?.fulfillment;
+  return fulfillment === "physical" || fulfillment === "digital" ? fulfillment : undefined;
+}
 
 function unavailable(): never {
   throw new Error("Ship unavailable");
@@ -81,11 +91,16 @@ export async function syncShip(collection: OrdersCollection, ship: ShipConnectio
     if (!room--) return false;
     const lines = [];
     for (const { catalogItemId, name, quantity, unitPrice } of record.paidOrder.lines) {
-      // Digital items never go in the box; an item since removed from the catalog goes without a weight.
+      // Digital items never go in the box. A line with a variant snapshot uses the fulfillment frozen
+      // at payment, matched by catalog item id, so a later catalog edit cannot swap the box. A line
+      // with no snapshot, including an order paid before variants, still follows the catalog. Weight
+      // stays the catalog's current weight; an item since removed from the catalog goes without one.
       // Each line carries what the shopper paid for one of it, for insurance and packing slips, and the
       // options they chose ("Size: M"), the same text as the order page, so two sizes never look alike.
       const found = await item(catalogItemId), options = cut(lineOptions(record.paidOrder, catalogItemId));
-      if (found?.physical !== false) lines.push({ catalogItemId, name: oneLine(name), quantity, unitPrice, ...(options ? { options } : {}), ...(found?.weightOz ? { weightOz: found.weightOz } : {}) });
+      const frozen = frozenFulfillment(record.paidOrder, catalogItemId);
+      const physical = frozen ? frozen === "physical" : found?.physical !== false;
+      if (physical) lines.push({ catalogItemId, name: oneLine(name), quantity, unitPrice, ...(options ? { options } : {}), ...(found?.weightOz ? { weightOz: found.weightOz } : {}) });
     }
     // What people typed (the address, item names, carrier and tracking number) goes as one line, and an
     // address field, carrier or tracking number with nothing left is left out. The order keeps what was typed.

@@ -73,8 +73,14 @@ Each sync, in order (`src/features/orders/ship.ts`):
 }
 ```
 
-`lines` are the items that go in the box: digital items are left out. Each
-line carries `unitPrice`, what the shopper paid for one of that item at
+`lines` are the items that go in the box. A paid line whose order carries a
+`variantSelections` entry for the same catalog item id uses that entry's
+frozen `fulfillment`: `physical` goes in the box and `digital` is left out, so
+a later catalog edit cannot replace the items Ship receives for that order. A
+line with no such snapshot, including an order paid before variant checkout
+and a product with no options, still uses the catalog: a digital item is left
+out, and an item since removed from the catalog goes in without a weight.
+Each line carries `unitPrice`, what the shopper paid for one of that item at
 checkout as `{ "currency": "USD", "minor" }` with `minor` a whole number of
 cents in a string (the paid order's line price, before any order-level
 coupon; Registry stores take no coupons in v1), and the product's current
@@ -135,7 +141,10 @@ shows no link.
   fixes, Complete and Move back each send the new version; each line's price
   paid; the store's name, cleaned or left out; typed text sent as one line
   that Ship's own text rule takes, while the order keeps what was typed; no
-  digital items, totals, payment ids or phone numbers), label
+  digital items, totals, payment ids or phone numbers; a paid variant line
+  keeps the fulfillment frozen at payment after the catalog flips physical
+  and digital, while an order with no variant snapshot still follows the
+  catalog, and the current weight and wire format stay the same), label
   outcomes for current, older,
   Completed, unusable and unknown orders, lost acknowledgements, Ship being
   down, 422, a missing pass, malformed label lists and the 10-per-sync limit.

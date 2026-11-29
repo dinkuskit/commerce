@@ -292,3 +292,86 @@ test('a concurrent shipVersion write retries completion before acknowledging, an
   assert.deepEqual(second.state.acks, []);
   assert.equal((await busy.get('o2')).completed, undefined);
 });
+
+test('a catalog fulfillment edit after payment cannot replace the items a paid order sends to Ship', async () => {
+  const choice = (catalogItemId, fulfillment, valueLabel) => ({
+    schema: 'dinkuskit.commerce.checkout-variant-selection/v1', productId: 'poster', catalogItemId, fulfillment,
+    selections: [{ optionId: 'format', optionLabel: 'Format', valueId: valueLabel.toLowerCase(), valueLabel }],
+  });
+  const printed = { catalogItemId: 'printed', quantity: 1, name: 'Printed', unitPrice: usd('1800') };
+  const download = { catalogItemId: 'download', quantity: 1, name: 'Download', unitPrice: usd('900') };
+  const paid = { ...order('o1', [printed, download], { mode: 'live' }),
+    variantSelections: [choice('printed', 'physical', 'Printed'), choice('download', 'digital', 'Download')] };
+  // Printed was physical and Download was digital at payment. The catalog now says the opposite.
+  const edited = { printed: { physical: false, weightOz: 8 }, download: { physical: true, weightOz: 3 } };
+  const seen = [];
+  const lookup = async id => { seen.push(id); return edited[id] ?? null; };
+  const kept = await store(paid);
+  const before = structuredClone((await kept.get('o1')).paidOrder);
+  const { state, connection } = ship();
+  await syncShip(kept, connection, lookup);
+  assert.deepEqual(state.sent, [{ schema: SHIP_ORDER_SCHEMA, orderId: 'o1', number: 1001, version: 1, status: 'processing', test: false,
+    shipTo: delivery, email: 'shopper@example.com', completed: null,
+    lines: [{ catalogItemId: 'printed', name: 'Printed', quantity: 1, unitPrice: usd('1800'), options: 'Format: Printed', weightOz: 8 }] }]);
+  assert.equal(state.sent[0].lines.some(sent => sent.catalogItemId === 'download'), false);
+  // Weight still comes from the current lookup, including for a line the catalog now calls digital.
+  assert.deepEqual(seen, ['printed', 'download']);
+  // The paid order and its receipt are unchanged. The version Ship took sits beside the copy.
+  const record = await kept.get('o1');
+  assert.deepEqual(record.paidOrder, before);
+  assert.equal(record.paidOrder.receiptId, 'r-o1');
+  assert.equal(record.shipVersion, 1);
+  assert.deepEqual(record.paidOrder.variantSelections.map(selection => [selection.catalogItemId, selection.fulfillment]),
+    [['printed', 'physical'], ['download', 'digital']]);
+
+  // Removed from the catalog: the frozen physical item still ships, with no weight invented, and the frozen digital item stays out.
+  const removed = ship();
+  await syncShip(await store({ ...order('o2', [printed, download], { mode: 'live' }), variantSelections: paid.variantSelections }), removed.connection, async () => null);
+  assert.deepEqual(removed.state.sent[0].lines, [
+    { catalogItemId: 'printed', name: 'Printed', quantity: 1, unitPrice: usd('1800'), options: 'Format: Printed' }]);
+  assert.equal('weightOz' in removed.state.sent[0].lines[0], false);
+
+  // A line with no matching snapshot on the same order still follows the catalog.
+  const mixed = { ...order('o3', [printed, download, line('hat'), line('ebook')], { mode: 'live' }),
+    variantSelections: [choice('download', 'digital', 'Download')] };
+  const mixedCatalog = { printed: { physical: false, weightOz: 8 }, download: { physical: true, weightOz: 3 }, hat: catalog.hat, ebook: catalog.ebook };
+  const mixedShip = ship();
+  await syncShip(await store(mixed), mixedShip.connection, async id => mixedCatalog[id] ?? null);
+  assert.deepEqual(mixedShip.state.sent[0].lines, [
+    { catalogItemId: 'hat', name: 'HAT', quantity: 1, unitPrice: usd('100'), weightOz: 4.5 }]);
+});
+
+test('an order with no variant snapshot still follows catalog fulfillment, including after a catalog edit', async () => {
+  const priced = (paid, minor) => ({ ...paid, unitPrice: usd(minor) });
+  const classic = order('o1', [priced(line('hat', 2), '1250'), line('ebook'), priced(line('scarf'), '899'), line('gone')], { mode: 'live' });
+  assert.equal(classic.variantSelections, undefined);
+  const kept = await store(classic);
+  const before = structuredClone((await kept.get('o1')).paidOrder);
+  const { state, connection } = ship();
+  await syncShip(kept, connection, item);
+  assert.deepEqual(state.sent[0], { schema: SHIP_ORDER_SCHEMA, orderId: 'o1', number: 1001, version: 1, status: 'processing', test: false,
+    shipTo: delivery, email: 'shopper@example.com', completed: null,
+    lines: [{ catalogItemId: 'hat', name: 'HAT', quantity: 2, unitPrice: usd('1250'), weightOz: 4.5 },
+      { catalogItemId: 'scarf', name: 'SCARF', quantity: 1, unitPrice: usd('899') },
+      { catalogItemId: 'gone', name: 'GONE', quantity: 1, unitPrice: usd('100') }] });
+  assert.equal(state.sent[0].lines.some(sent => sent.catalogItemId === 'ebook'), false);
+  assert.deepEqual((await kept.get('o1')).paidOrder, before);
+  assert.equal(Object.hasOwn((await kept.get('o1')).paidOrder, 'variantSelections'), false);
+
+  // The same Printed and Download lines, with no snapshot, follow the edited catalog.
+  const printed = { catalogItemId: 'printed', quantity: 1, name: 'Printed', unitPrice: usd('1800') };
+  const download = { catalogItemId: 'download', quantity: 1, name: 'Download', unitPrice: usd('900') };
+  const legacy = order('o2', [printed, download], { mode: 'live' });
+  assert.equal(Object.hasOwn(legacy, 'variantSelections'), false);
+  const edited = { printed: { physical: false, weightOz: 8 }, download: { physical: true, weightOz: 3 } };
+  const flipped = ship();
+  const legacyKept = await store(legacy);
+  const legacyBefore = structuredClone((await legacyKept.get('o2')).paidOrder);
+  await syncShip(legacyKept, flipped.connection, async id => edited[id] ?? null);
+  assert.deepEqual(flipped.state.sent[0].lines, [
+    { catalogItemId: 'download', name: 'Download', quantity: 1, unitPrice: usd('900'), weightOz: 3 }]);
+  assert.equal(flipped.state.sent[0].lines.some(sent => sent.catalogItemId === 'printed'), false);
+  assert.deepEqual(Object.keys(flipped.state.sent[0]).sort(),
+    ['completed', 'email', 'lines', 'number', 'orderId', 'schema', 'shipTo', 'status', 'test', 'version']);
+  assert.deepEqual((await legacyKept.get('o2')).paidOrder, legacyBefore);
+});
