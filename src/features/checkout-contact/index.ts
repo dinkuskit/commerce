@@ -52,6 +52,14 @@ function isEligibleUsRegion(region: string | undefined): boolean {
   return US_DELIVERY_REGIONS.has(region?.trim().toUpperCase() ?? "");
 }
 
+// Ship needs a 5-digit ZIP or ZIP+4 to rate and label a US parcel; format is
+// checked for new physical capture only, never for shared normalization.
+const US_POSTAL_CODE = /^(?:\d{5}(?:-\d{4})?|\d{9})$/u;
+
+function isValidUsPostalCode(postalCode: string | undefined): boolean {
+  return US_POSTAL_CODE.test(postalCode?.trim() ?? "");
+}
+
 /** Delivery and billing addresses share one shape and one check; only the refusal names which one. */
 function normalizeDelivery(value: unknown, billing?: boolean): CheckoutDeliveryAddress {
   const bad = billing ? "BILLING_INVALID" : "DELIVERY_INVALID";
@@ -182,6 +190,7 @@ export async function captureCheckoutContact(
     if (!contact.delivery) invalid("DELIVERY_REQUIRED");
     if (!requirements.shippingCountries.includes(contact.delivery.country)) invalid("DELIVERY_COUNTRY_UNAVAILABLE");
     if (contact.delivery.country === "US" && !isEligibleUsRegion(contact.delivery.region)) invalid("DELIVERY_INVALID");
+    if (contact.delivery.country === "US" && !isValidUsPostalCode(contact.delivery.postalCode)) invalid("DELIVERY_INVALID");
   }
   // Every checkout carries a billing address, in any country; the storefront sends a copy when it equals delivery.
   if (!contact.billing) invalid("BILLING_INVALID");
