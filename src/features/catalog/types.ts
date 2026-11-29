@@ -166,7 +166,10 @@ export type CatalogBackorderPolicyStorage = Pick<
 
 export interface SetCatalogItemBackordersStorage {
   catalog: CatalogItemReadStorage;
-  policies: CatalogBackorderPolicyStorage;
+  policies: Pick<
+    StorageCollection<CatalogBackorderPolicyRecord>,
+    "compareAndSet" | "getVersioned"
+  >;
 }
 
 export interface SetCatalogItemBackordersInput {

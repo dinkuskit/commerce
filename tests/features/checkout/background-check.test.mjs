@@ -216,3 +216,23 @@ test("switching on again forgets the earlier registration, so after a refused sw
   assert.deepEqual(site.calls, ["schedule", "schedule", "list"]);
   assert.deepEqual(site.tasks, [TASK]);
 });
+
+test("a stale pre-activation scheduler answer does not suppress retries after a failed activation", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const held = stall();
+  const site = scheduler(held.answer, fail);
+  const first = ensureBackgroundCheck(site.ctx);
+  t.mock.timers.tick(BACKGROUND_CHECK_REGISTER_BUDGET_MS);
+  assert.equal(await first, false);
+  // Switching on fails, so the check is not registered.
+  assert.equal(await ensureBackgroundCheck(site.ctx, true), false);
+  // The first request's list call finally answers with the old registration.
+  site.tasks.push({ ...TASK });
+  held.release();
+  await settle();
+  site.tasks.length = 0;
+  // The next request checks the scheduler again instead of trusting the stale answer.
+  assert.equal(await ensureBackgroundCheck(site.ctx), true);
+  assert.deepEqual(site.calls, ["list", "schedule", "list", "schedule"]);
+  assert.deepEqual(site.tasks, [TASK]);
+});

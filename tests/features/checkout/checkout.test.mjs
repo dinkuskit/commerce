@@ -463,3 +463,69 @@ test('a cart read still checks the newest attempt after an earlier one was paid 
   assert.equal(read.checkout.state, 'paid');
   assert.deepEqual(phases(), ['paid', 'released']);
 });
+
+test('a retry whose driver reads a paid sibling never initiates another payment session', async t => {
+  const f = setup(t);
+  const a = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart));
+  f.setPayment('expired-unpaid');
+  assert.equal((await reconcileCheckout(f.execution, 'guest-cart', a.attemptId)).phase, 'released');
+  let retryId, flipped = false;
+  const reserve = f.inventory.reserve;
+  f.inventory.reserve = async request => {
+    if (!flipped && request.operationId !== a.attemptId) {
+      flipped = true; retryId = request.operationId;
+      // The first attempt's late payment lands while the retry reserves stock.
+      f.setPayment('paid');
+      assert.equal((await reconcileCheckout(f.execution, 'guest-cart', a.attemptId, { handoff: 'stored' })).phase, 'paid');
+      f.setPayment('open');
+    }
+    return reserve(request);
+  };
+  const result = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart), a.attemptId);
+  assert.equal(flipped, true);
+  assert.equal(result.attemptId, a.attemptId);
+  assert.equal(result.phase, 'paid');
+  assert.equal(f.sessions.has(retryId), false);
+  const attempts = (await f.execution.store.read('guest-cart')).record.attempts;
+  assert.equal(attempts.filter(x => x.phase === 'paid').length, 1);
+  assert.equal(attempts.find(x => x.attemptId === retryId).session, undefined);
+});
+
+test('a lost attempt append leaves no payment association claim for the unpersisted attempt', async t => {
+  const f = setup(t);
+  let seq = 0;
+  f.execution.createAttemptId = () => `att-claim-${++seq}`;
+  const claims = new Map();
+  f.execution.paymentAssociations = {
+    async claim(rec) { if (!claims.has(rec.attemptId)) claims.set(rec.attemptId, structuredClone(rec)); return true; },
+    async get(id) { return structuredClone(claims.get(id) ?? null); },
+  };
+  const store = f.execution.store;
+  let writes = 0;
+  f.execution.store = {
+    read: id => store.read(id),
+    async compareAndSet(id, version, record) {
+      writes++;
+      if (writes === 1) return false; // the first append loses a race
+      return store.compareAndSet(id, version, record);
+    },
+  };
+  const started = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart));
+  const persisted = (await store.read('guest-cart')).record.attempts.map(x => x.attemptId);
+  assert.deepEqual(persisted, [started.attemptId]);
+  assert.deepEqual([...claims.keys()], persisted);
+});
+
+test('confirming an unchanged open session does not consume a cart version', async t => {
+  const f = setup(t);
+  const a = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart));
+  const before = await f.execution.store.read('guest-cart');
+  const confirmed = await reconcileCheckout(f.execution, 'guest-cart', a.attemptId);
+  assert.equal(confirmed.phase, 'paying');
+  assert.deepEqual(confirmed.session, a.session);
+  assert.equal((await f.execution.store.read('guest-cart')).version, before.version);
+  const retried = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart));
+  assert.equal(retried.attemptId, a.attemptId);
+  assert.deepEqual(retried.session, a.session);
+  assert.equal((await f.execution.store.read('guest-cart')).version, before.version);
+});

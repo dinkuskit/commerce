@@ -734,7 +734,14 @@ test("paid wake without a matching durable order retains without acknowledgement
 });
 
 test("failed association claim makes no payment session or inventory hold", async () => {
-  const f = fixture({ async read() { return null; }, async compareAndSet() { return false; } }, false);
+  let saved = null, revision = 0;
+  const f = fixture({
+    async read() { return saved ? { version: String(revision), record: structuredClone(saved) } : null; },
+    async compareAndSet(id, version, record) {
+      if ((saved ? String(revision) : null) !== version) return false;
+      saved = structuredClone(record); revision++; return true;
+    },
+  }, false);
   f.execution.paymentAssociations = {
     async claim() { throw new Error("association CAS unavailable"); },
     async get() { return null; },

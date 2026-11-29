@@ -159,18 +159,42 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
     // The saved cart's attributes are frozen with the attempt (commerce-cart-attributes-order-paid-20261123).
     const attributes = stored?.record.attributes;
     if (attributes && Object.keys(attributes).length) attempt.attributes = attributes;
-    if (e.paymentAssociations && !await e.paymentAssociations.claim({
-      recordKind: "checkout-payment-association",
-      attemptId: attempt.attemptId,
-      cartId,
-      bindingRef: attempt.payment.bindingRef,
-    })) {
+    if (stored?.record.attempts.some(a => a.attemptId === attempt.attemptId)) fail("Attempt identity reused");
+    // Persist the attempt before claiming its association, so a lost append leaves no claim behind.
+    if (!await e.store.compareAndSet(cartId, stored?.version ?? null, { ...stored?.record, ...!stored?.record.emailed && !stored?.record.leftKey && remind, attempts: [...(stored?.record.attempts ?? []), attempt] })) {
       continue;
     }
-    if (stored?.record.attempts.some(a => a.attemptId === attempt.attemptId)) fail("Attempt identity reused");
-    if (await e.store.compareAndSet(cartId, stored?.version ?? null, { ...stored?.record, ...!stored?.record.emailed && !stored?.record.leftKey && remind, attempts: [...(stored?.record.attempts ?? []), attempt] })) {
-      return drive(e, cartId, attempt.attemptId, true);
+    if (e.paymentAssociations) {
+      // An unclaimed attempt must not be driven: take it back out before retrying or failing.
+      const removeAppended = async (): Promise<boolean> => {
+        for (let undo = 0; undo < 20; undo++) {
+          const latest = await e.store.read(cartId);
+          const mine = latest?.record.attempts.find(a => a.attemptId === attempt.attemptId);
+          if (!latest || !mine) return true;
+          if (mine.phase !== "reserving" || mine.session || mine.order) return false;
+          if (await e.store.compareAndSet(cartId, latest.version,
+            { ...latest.record, attempts: latest.record.attempts.filter(a => a.attemptId !== attempt.attemptId) })) return true;
+        }
+        return false;
+      };
+      let claimed: boolean;
+      try {
+        claimed = await e.paymentAssociations.claim({
+          recordKind: "checkout-payment-association",
+          attemptId: attempt.attemptId,
+          cartId,
+          bindingRef: attempt.payment.bindingRef,
+        });
+      } catch (error) {
+        await removeAppended().catch(() => false);
+        throw error;
+      }
+      if (!claimed) {
+        if (!await removeAppended()) fail("Checkout contention; retry");
+        continue;
+      }
     }
+    return drive(e, cartId, attempt.attemptId, true);
   }
   return fail("Checkout contention; retry");
 }
@@ -305,6 +329,10 @@ async function drive(
       }
       next.phase = "released";
     } else {
+      // A sibling attempt already paid (a late payment can revive an earlier one):
+      // never initiate another payment for this cart.
+      const paidSibling = create ? stored.record.attempts.find(a => a.phase === "paid" && a.attemptId !== attemptId) : undefined;
+      if (paidSibling) return finishPaid(e, cartId, paidSibling, wake);
       if (attempt.payment.total.currency === "USD" && attempt.payment.total.minor === "0") {
         completeOrder(e, next, attempt, attemptId);
       } else {
@@ -336,6 +364,24 @@ async function drive(
           }
         }
       }
+    }
+    // Confirming an unchanged attempt (the same open session) writes nothing,
+    // so it does not consume the cart's version.
+    const unchanged = next.phase === attempt.phase &&
+      next.paymentReleaseReason === attempt.paymentReleaseReason &&
+      ((next.session === undefined && attempt.session === undefined) ||
+        (!!next.session && !!attempt.session && samePaymentSession(next.session, attempt.session))) &&
+      JSON.stringify(next.order) === JSON.stringify(attempt.order) &&
+      JSON.stringify(next.ticketIds) === JSON.stringify(attempt.ticketIds) &&
+      JSON.stringify(next.contactSnapshot) === JSON.stringify(attempt.contactSnapshot);
+    if (unchanged) {
+      // Only skip the write while the read version is still current; a write
+      // that landed meanwhile (a payment confirmation, say) is re-read above.
+      const latest = await e.store.read(cartId);
+      if (!latest || latest.version !== stored.version) continue;
+      if (attempt.phase === "paying" && attempt.session &&
+          (e.now ?? (() => Date.now() / 1000))() >= attempt.session.expiresAt) return { ...attempt, session: undefined };
+      return attempt;
     }
     const attempts = [...stored.record.attempts];
     attempts[index] = next;

@@ -13,6 +13,7 @@ const NOT_REGISTERED = "Commerce background check is not registered yet; a later
 // trying until the site scheduler holds it; once it does, they make no more calls.
 let registered = false;
 let retryAt = 0;
+let generation = 0;
 
 /**
  * Registers the 5-minute background check with the site scheduler, never throwing and
@@ -26,11 +27,21 @@ export async function ensureBackgroundCheck(ctx: PluginContext, activate = false
   if (!cron || (!activate && (registered || Date.now() < retryAt))) return registered;
   // Switching on is a one-off, so its failure leaves the next request free to try. It also forgets
   // any earlier registration, since EmDash disables a switched-off plugin's tasks.
-  if (activate) registered = false;
+  if (activate) {
+    // A new activation supersedes tries already in flight: their answers describe
+    // the registration the switch-off discarded, so they no longer count.
+    generation++;
+    registered = false;
+  }
+  const attemptGeneration = generation;
   retryAt = activate ? 0 : Date.now() + BACKGROUND_CHECK_RETRY_MS;
   // Tries can overlap once one hangs past the minute. Any success means the task is there; a late
   // failure never undoes it.
-  const attempt = register(cron, activate).then(() => (registered = true), () => {
+  const attempt = register(cron, activate).then(() => {
+    if (attemptGeneration !== generation) return false;
+    registered = true;
+    return true;
+  }, () => {
     ctx.log.warn(NOT_REGISTERED, { reason: "failed" });
     return false;
   });
@@ -64,6 +75,7 @@ export function withBackgroundCheck<A, R>(handler: (route: A, ctx: PluginContext
 
 /** Test seam: forget this isolate's registration state. */
 export function resetBackgroundCheckForTest(): void {
+  generation++;
   registered = false;
   retryAt = 0;
 }

@@ -608,7 +608,7 @@ test("admin actions persist strict store display and product backorder settings"
   const catalog = new MemoryCollection([catalogItem()]);
   const configurations = new MemoryCollection([storeConfiguration()]);
   const settings = new MemoryCollection();
-  const backorderPolicies = new MemoryCollection();
+  const backorderPolicies = versionedPolicies(new MemoryCollection());
 
   const policy = await setStorefrontAvailabilityPolicy(
     settings,
@@ -642,7 +642,7 @@ test("legacy persisted records normalize to safe status-only and no-backorder de
     read: (input) => foundStock("4", input),
   });
   const catalog = new MemoryCollection([legacyItem]);
-  const backorderPolicies = new MemoryCollection();
+  const backorderPolicies = versionedPolicies(new MemoryCollection());
   const updated = await setCatalogItemBackorders(
     { catalog, policies: backorderPolicies },
     { catalogItemId: "item-grill", allowBackorders: false },
@@ -663,7 +663,7 @@ test("legacy persisted records normalize to safe status-only and no-backorder de
 test("admin settings reject malformed values and caller-controlled fields", async () => {
   const catalog = new MemoryCollection([catalogItem()]);
   const settings = new MemoryCollection();
-  const backorderPolicies = new MemoryCollection();
+  const backorderPolicies = versionedPolicies(new MemoryCollection());
   for (const policy of [
     { mode: "threshold", threshold: 0 },
     { mode: "threshold", threshold: 1.5 },
@@ -915,4 +915,44 @@ test("the store listing defaults to show out-of-stock and persists hide", async 
   assert.deepEqual(await older.get("active"), saved);
   // The Commerce settings page saves this; there is no settings/out-of-stock-listing route.
   assert.equal(registryPlugin.routes["settings/out-of-stock-listing"], undefined);
+});
+
+function versionedPolicies(collection) {
+  const revisions = new Map();
+  const revisionOf = (id) => revisions.get(id) ?? (collection.records.has(id) ? "0" : null);
+  collection.getVersioned = async (id) => {
+    const record = collection.records.get(id);
+    return record === undefined ? null : { value: structuredClone(record), revision: revisionOf(id) };
+  };
+  collection.compareAndSet = async (id, revision, value) => {
+    if (revisionOf(id) !== revision) return { applied: false };
+    const next = String(Number(revision ?? 0) + 1);
+    revisions.set(id, next);
+    await collection.put(id, value);
+    return { applied: true, revision: next };
+  };
+  return collection;
+}
+
+test("concurrent backorder setters report a shared transition only once", async () => {
+  const catalog = new MemoryCollection([catalogItem()]);
+  const backorderPolicies = versionedPolicies(new MemoryCollection());
+  let arrived = 0, openGate;
+  const gate = new Promise((resolve) => { openGate = resolve; });
+  const barrier = (read) => async (id) => {
+    arrived += 1;
+    if (arrived === 2) openGate();
+    if (arrived <= 2) await gate;
+    return read(id);
+  };
+  backorderPolicies.get = barrier(backorderPolicies.get.bind(backorderPolicies));
+  backorderPolicies.getVersioned = barrier(backorderPolicies.getVersioned.bind(backorderPolicies));
+  const input = { catalogItemId: "item-grill", allowBackorders: true };
+  const results = await Promise.all([
+    setCatalogItemBackorders({ catalog, policies: backorderPolicies }, input),
+    setCatalogItemBackorders({ catalog, policies: backorderPolicies }, input),
+  ]);
+  assert.deepEqual(results.map((r) => r.changed).sort(), [false, true]);
+  assert.equal(results.every((r) => r.policy.allowBackorders === true), true);
+  assert.equal(backorderPolicies.puts.length, 1);
 });
