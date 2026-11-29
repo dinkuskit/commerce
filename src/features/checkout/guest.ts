@@ -122,7 +122,10 @@ export async function cartGuestCheckout(
     }
     const saved = await store.read(authorized.cartId);
     fenceCartKey(authorized, saved?.record, now);
-    const checkout = attempt ? projectGuestCheckout(attempt, now) : projectPreparedGuestCheckout();
+    // A late payment stored while the newest attempt was being checked wins over that check's snapshot.
+    const savedAttempt = currentAttempt(saved?.record.attempts ?? []);
+    const finalAttempt = savedAttempt?.phase === "paid" ? savedAttempt : attempt;
+    const checkout = finalAttempt ? projectGuestCheckout(finalAttempt, now) : projectPreparedGuestCheckout();
     // The cart key's holder also sees where Orders has the order now (commerce-guest-order-status-20261115).
     const kept = checkout.order && await runtime.paidOrders?.status?.(checkout.order.orderId).catch(() => null);
     if (kept) Object.assign(checkout.order!, kept);

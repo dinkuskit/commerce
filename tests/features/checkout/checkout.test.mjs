@@ -463,3 +463,51 @@ test('a cart read still checks the newest attempt after an earlier one was paid 
   assert.equal(read.checkout.state, 'paid');
   assert.deepEqual(phases(), ['paid', 'released']);
 });
+
+test('a cart read racing a late payment returns paid without the retry payment link', async t => {
+  const { cartGuestCheckout, reconcileGuestPaymentWakes, startGuestCheckout, statusGuestCheckout, carts, payByAttempt, runtime, headers, clock: now } = await lateAttemptCart(t);
+  const clock = now();
+  await startGuestCheckout(runtime, withSyntheticCheckoutContact({}), headers);
+  payByAttempt.set('att_1', 'expired-unpaid');
+  assert.equal((await statusGuestCheckout(runtime, {}, headers)).checkout.state, 'released-retry');
+  const second = await startGuestCheckout(runtime, withSyntheticCheckoutContact({}), headers);
+  assert.equal(second.checkout.attemptId, 'att_2');
+  // Pause the cart read on attempt 2's Payments lookup so attempt 1's late payment lands mid-read.
+  const lookupAttemptIds = [];
+  let entered, resume;
+  const enteredLookup = new Promise(resolve => entered = resolve);
+  const gate = new Promise(resolve => resume = resolve);
+  const resolvePayments = runtime.host.resolvePayments;
+  runtime.host.resolvePayments = async (...args) => {
+    const payments = await resolvePayments(...args);
+    return {
+      ...payments,
+      async lookup(request) {
+        lookupAttemptIds.push(request.attemptId);
+        if (request.attemptId === 'att_2' && lookupAttemptIds.filter(id => id === 'att_2').length === 1) {
+          entered();
+          await gate;
+        }
+        return payments.lookup(request);
+      },
+    };
+  };
+  const reading = cartGuestCheckout(runtime, {}, headers);
+  await enteredLookup;
+  payByAttempt.set('att_1', 'paid');
+  const wakes = [{ eventId: 'evt_late_race', attemptId: 'att_1', bindingRef: 'stripe-test-binding', deliveryGeneration: 1, wokeAt: clock }];
+  const wakeRes = await reconcileGuestPaymentWakes(runtime, { async list() { return [...wakes]; }, async acknowledge() { wakes.length = 0; return true; } });
+  assert.equal(wakeRes[0].status, 'acknowledged');
+  assert.equal(wakeRes[0].attempt.phase, 'paid');
+  assert.deepEqual([...carts.map.values()][0].value.attempts.map(attempt => attempt.phase), ['paid', 'paying']);
+  resume();
+  const read = await reading;
+  assert.ok(lookupAttemptIds.includes('att_2'));
+  assert.equal(read.ok, true);
+  assert.equal(read.checkout.state, 'paid');
+  assert.equal(read.checkout.attemptId, 'att_1');
+  assert.equal(read.checkout.order?.orderId, 'order:att_1');
+  assert.equal(read.checkout.order?.receiptId, 'receipt:att_1');
+  assert.equal(read.checkout.redirectUrl, null);
+  assert.deepEqual(read.cart.lines, []);
+});
