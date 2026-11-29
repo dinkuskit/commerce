@@ -258,7 +258,7 @@ export async function walkOrders(collection: Pick<OrdersCollection, "query">, vi
 }
 
 /** One page of kept orders from offset in walkOrders order, and how many match; never reads past the page. */
-export async function pageOrders(collection: Pick<OrdersCollection, "query" | "count">, offset: number, where?: OrdersWhere, size = 25, order?: "asc"): Promise<{ orders: OrderRecord[]; total: number }> {
+export async function pageOrders(collection: Pick<OrdersCollection, "query" | "count">, offset: number, where?: OrdersWhere, size = 25, order?: "asc" | "desc"): Promise<{ orders: OrderRecord[]; total: number }> {
   const orders: OrderRecord[] = [];
   let skip = offset;
   await walkOrders(collection, record => skip-- > 0 || orders.push(record) < size, where, order);

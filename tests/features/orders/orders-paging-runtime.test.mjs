@@ -69,6 +69,13 @@ test('Orders lists a store of 10,050 kept orders a page at a time, newest first,
     const last = await shop.call('orders', { action: 'list', offset: 10_000 });
     assert.deepEqual(last.orders.map(o => o.number), Array.from({ length: 50 }, (_, k) => 11_001 + k));
     assert.equal(Object.hasOwn(last, 'next'), false);
+    assert.deepEqual((await shop.call('orders', { action: 'list', order: 'oldest' })).orders.map(o => o.orderId), first.orders.map(o => o.orderId), '"oldest" is the omitted order');
+    const newest = await shop.call('orders', { action: 'list', order: 'newest' });
+    assert.deepEqual([newest.total, newest.next], [10_050, 50]);
+    assert.deepEqual(newest.orders.map(o => o.orderId), Array.from({ length: 50 }, (_, k) => name(10_050 - k)), 'agents can read newest first, like the owner');
+    const newestLast = await shop.call('orders', { action: 'list', order: 'newest', offset: 10_000 });
+    assert.deepEqual(newestLast.orders.map(o => o.number), Array.from({ length: 50 }, (_, k) => 1050 - k));
+    assert.equal(Object.hasOwn(newestLast, 'next'), false);
     const view = await admin(shop, { type: 'page_load' });
     assert.deepEqual(page(view), Array.from({ length: 25 }, (_, k) => name(10_050 - k)), 'the owner sees the newest 25');
     assert.doesNotMatch(JSON.stringify(view), /Orders unavailable/);
@@ -93,6 +100,13 @@ test('the status filter and orders kept before paidKey existed both work on EmDa
     assert.deepEqual(open.orders.slice(-3).map(o => o.orderId), [name(130), name(131), name(132)]);
     // Descending, the owner's newest-first list shows them first.
     assert.deepEqual(page(await admin(shop, { type: 'page_load' })).slice(0, 3), [name(132), name(131), name(130)]);
+    // The route's "newest" is that same descending read, status filter and paging included.
+    const newest = await shop.call('orders', { action: 'list', order: 'newest' });
+    assert.deepEqual([newest.total, newest.next, newest.orders.slice(0, 3).map(o => o.orderId)], [132, 50, [name(132), name(131), name(130)]]);
+    assert.deepEqual((await shop.call('orders', { action: 'list', status: 'completed', order: 'newest' })).orders.map(o => o.orderId), [name(7)]);
+    const openNewest = await shop.call('orders', { action: 'list', status: 'processing', order: 'newest', offset: 100 });
+    assert.deepEqual([openNewest.total, openNewest.orders.length, openNewest.orders.slice(-3).map(o => o.orderId), Object.hasOwn(openNewest, 'next')],
+      [131, 31, [name(3), name(2), name(1)], false]);
   } finally {
     await shop.stop();
   }

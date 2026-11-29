@@ -505,6 +505,8 @@ async function ordersList(ctx) {
 	const { client, context } = connect(ctx);
 	const status = ctx.flags.status;
 	if (status !== undefined && !Object.hasOwn(STATUS_WORD, status)) throw usageError("--status must be processing or completed.", "invalid_status");
+	const order = ctx.flags.order;
+	if (order !== undefined && order !== "newest" && order !== "oldest") throw usageError("--order must be newest or oldest.", "invalid_order");
 	let offset = orderOffset(ctx.flags.cursor);
 	return withContext(context, async () => {
 		const orders = [];
@@ -512,7 +514,7 @@ async function ordersList(ctx) {
 		let next;
 		let pages = 0;
 		do {
-			const page = await client.listOrders({ status, offset });
+			const page = await client.listOrders({ status, offset, order });
 			orders.push(...page.orders);
 			total = page.total;
 			next = page.next;
@@ -542,7 +544,7 @@ async function ordersList(ctx) {
 					orders.map((order) => [orderLabel(order), String(order.version), STATUS_WORD[order.status], formatMoney(order.total), shipTo(order.shipTo), order.orderId]),
 				)
 			: "No orders.";
-		const notes = ctx.mode === "human" && cursor !== undefined ? [`More orders: ${ctx.spec.name} orders list --cursor ${cursor} (or --all).`] : [];
+		const notes = ctx.mode === "human" && cursor !== undefined ? [`More orders: ${ctx.spec.name} orders list${order === undefined ? "" : ` --order ${order}`} --cursor ${cursor} (or --all).`] : [];
 		return { context, data, plain, human, notes };
 	});
 }
@@ -842,16 +844,18 @@ export const spec = {
 				summary: `Read orders, mark them shipped and correct their addresses. Needs ${TOKEN_ENV} for an Editor or Administrator.`,
 				commands: {
 					list: {
-						summary: "List paid orders by order number, 50 a page or --all.",
-						usage: "orders list [--status <processing|completed>] [--cursor <cursor>] [--all]",
-						description: "Sends {action: list} to POST orders. Orders not taken in live mode show TEST. Processing means not shipped yet.",
+						summary: "List paid orders, oldest first by order number (or --order newest), 50 a page or --all.",
+						usage: "orders list [--status <processing|completed>] [--order <newest|oldest>] [--cursor <cursor>] [--all]",
+						description: "Sends {action: list} to POST orders. Oldest first unless --order newest asks for the Orders page's newest-first order. Orders not taken in live mode show TEST. Processing means not shipped yet.",
 						flags: {
 							status: { type: "string", value: "<processing|completed>", description: "Only Processing (not shipped) or Completed (shipped) orders." },
+							order: { type: "string", value: "<newest|oldest>", description: "Newest first, like the Orders page, or oldest first (the default)." },
 							cursor,
 							all: { type: "boolean", description: "Follow every page and return one combined list." },
 						},
 						examples: [
 							"dinkus-commerce --url https://shop.example orders list --status processing",
+							"dinkus-commerce --url https://shop.example orders list --order newest --json",
 							"dinkus-commerce --url https://shop.example orders list --all --json",
 						],
 						run: ordersList,

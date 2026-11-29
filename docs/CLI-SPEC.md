@@ -81,7 +81,7 @@ dinkus-commerce products save-media <item-id> [--image <media-id> | --clear-imag
 dinkus-commerce products set-feeds <item-id> (--channel <channel> ... | --none) (--dry-run | --confirm <value>)
 dinkus-commerce products add-option <item-id> --name <label> --value <label> --value <label>=<sku> ... (--dry-run | --confirm <value>)
 
-dinkus-commerce orders list [--status <processing|completed>] [--cursor <cursor>] [--all]
+dinkus-commerce orders list [--status <processing|completed>] [--order <newest|oldest>] [--cursor <cursor>] [--all]
 dinkus-commerce orders show <order-id>
 dinkus-commerce orders complete <order-id> [--carrier <text>] [--tracking <text>] (--dry-run | --confirm <version>)
 dinkus-commerce orders reopen <order-id> (--dry-run | --confirm <version>)
@@ -183,7 +183,7 @@ native entry) answers `404` and the CLI exits `1` with `route_not_available`.
 
 | Body | Answer |
 | --- | --- |
-| `{ "action": "list", "status"?: "processing" \| "completed", "offset"?: n }` | `{ orders, total, next? }`: up to 50 orders by order number from `offset`; `next` is the next page's offset. |
+| `{ "action": "list", "status"?: "processing" \| "completed", "offset"?: n, "order"?: "newest" \| "oldest" }` | `{ orders, total, next? }`: up to 50 orders from `offset`; `next` is the next page's offset. Without `order` (or `"oldest"`) they are oldest first, by order number, as before; `"newest"` is the Orders page's order: newest kept first (orders kept before that time was recorded first of all), ties by order id. Any other `order` is refused. |
 | `{ "action": "show", "orderId" }` | `{ order }`, or `{ "order": null }` when no order has that id. |
 | `{ "action": "complete", "orderId", "version", "carrier"?, "tracking"? }` | `{ result, order }` |
 | `{ "action": "reopen", "orderId", "version" }` | `{ result, order }` |
@@ -232,7 +232,9 @@ becomes Completed ([Orders and Ship](implementation/registry-ship-sync.md)).
 
 - `orders list` prints one page and, when more exist, a cursor (the next
   offset) for `--cursor`; `--all` follows every page. `--status processing`
-  lists what still needs shipping.
+  lists what still needs shipping. Orders come oldest first unless
+  `--order newest` asks for the Orders page's newest-first order; the flag is
+  sent on every page and repeated in the next-page hint.
 - `orders show <order-id>` prints one order; a missing id exits `1` with
   `not_found`.
 - `orders complete` and `orders reopen` change an order. The order the route
@@ -309,6 +311,7 @@ server by the order version. There is no generic `--force`.
 | `--cursor <cursor>` | `catalog list`, `orders list` | Page cursor from a previous page. Opaque for `catalog list`, 1-1024 characters; for `orders list` the page offset the CLI printed. |
 | `--all` | `catalog list`, `orders list` | Follow every page and return one combined list. |
 | `--status <processing\|completed>` | `orders list` | Only Processing (not shipped) or Completed (shipped) orders. |
+| `--order <newest\|oldest>` | `orders list` | `newest` lists newest first, like the Orders page; `oldest` (the default when omitted) lists oldest first, by order number. Anything else exits `2` with `invalid_order` and sends nothing. |
 | `--carrier <text>`, `--tracking <text>` | `orders complete` | Optional carrier and tracking number, at most 64 characters each. |
 | `--name`, `--line1`, `--line2`, `--city`, `--region`, `--postal-code`, `--country` | `orders address` | The corrected delivery address; `--line2` and `--region` are optional. Commerce checks it as checkout does; `--country` is two letters and must be one the store ships to. |
 | `--dry-run` | `orders complete`, `orders reopen`, `orders address` | Show the change and the version to confirm; send nothing. |
@@ -532,6 +535,7 @@ dinkus-commerce --url http://localhost:4321 catalog list
 
 # Orders that still need shipping, then mark one shipped after checking the preview.
 EMDASH_URL=https://shop.example dinkus-commerce orders list --status processing
+EMDASH_URL=https://shop.example dinkus-commerce orders list --order newest --json
 EMDASH_URL=https://shop.example dinkus-commerce orders complete order:demo --carrier USPS --tracking 9400100000000000000000 --dry-run
 EMDASH_URL=https://shop.example dinkus-commerce orders complete order:demo --carrier USPS --tracking 9400100000000000000000 --confirm 1
 

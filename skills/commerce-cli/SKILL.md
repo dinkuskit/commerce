@@ -19,8 +19,9 @@ needed) and start with `--help` at the depth you need.
    credential. `products list` needs Commerce 0.7.0+ and `EMDASH_TOKEN`.
    `orders list|show|complete|reopen` need the Registry build and an
    `EMDASH_TOKEN` of an administrator. `orders list --status processing` is
-   what still needs shipping; an order marked `(TEST)` (`"test": true`) took no
-   real money and gets no postage.
+   what still needs shipping; orders come oldest first unless `--order newest`
+   asks for the Orders page's newest-first order. An order marked `(TEST)`
+   (`"test": true`) took no real money and gets no postage.
 3. Supply `EMDASH_TOKEN` from the operator's secret manager for admin commands.
    It must be an EmDash personal access token with the `admin` scope. Never put it in a flag,
    config file, transcript, or log.

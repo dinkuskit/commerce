@@ -4,7 +4,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import { Kysely, SqliteDialect } from 'kysely';
 import { createSettingsAccess } from 'emdash';
 import { OptionsRepository } from 'emdash/internal/plugins/host';
-import { ORDERS_API_ROUTE, completeOrder, correctDelivery, createPaidOrderReceiver, ordersApi } from '../../../dist/features/orders/index.js';
+import { ORDERS_API_ROUTE, completeOrder, correctDelivery, createPaidOrderReceiver, ordersApi, ordersBlocks } from '../../../dist/features/orders/index.js';
 import { saveMerchantStoreSettings } from '../../../dist/features/store-settings/index.js';
 import { ordersMemory } from '../../helpers/orders-memory.mjs';
 
@@ -87,6 +87,60 @@ test('list pages by order number, 50 at a time, and filters by status', async ()
   assert.equal((await call({ action: 'list', status: 'processing' })).total, 52);
 });
 
+test('list order: omitted and "oldest" keep the existing order; "newest" matches the Orders screen', async () => {
+  const kept = collection();
+  // paidKey is "<time Orders kept it> <order id>"; orders kept before 22 Nov 2026 have none. Every order here has
+  // the same paidAt, so only that kept time (then the order id in the key) can order them.
+  const records = [
+    ['a-old', undefined, 1001], ['b-old', undefined, 1002],
+    ['k-first', '2026-11-23T08:00:00.000Z k-first', 1003],
+    ['k-tie-a', '2026-11-23T09:00:00.000Z k-tie-a', 1004], ['k-tie-z', '2026-11-23T09:00:00.000Z k-tie-z', 1005],
+    ['k-last', '2026-11-23T10:00:00.000Z k-last', 1006],
+  ];
+  for (const [id, paidKey, number] of records) await kept.compareAndSet(id, null,
+    { paidOrder: order(id), number, revision: 1, ...(paidKey && { paidKey }) });
+  const call = input => ordersApi({ user: { id: 'agent', role: 50 }, input }, { storage: { orders: kept }, settings: settings() });
+  const ids = answer => answer.orders.map(o => o.orderId);
+  // The native Orders screen (#266): newest kept first, missing paidKey first, ties by the id in the key.
+  const screen = await ordersBlocks({ user: { role: 50 }, ui: { surface: 'admin-page' }, input: { type: 'page_load', page: '/orders' } }, { storage: { orders: kept } });
+  const shown = screen.blocks.flatMap(block => block.elements ?? []).filter(e => e.action_id?.startsWith('orders.open:')).map(e => decodeURIComponent(e.action_id.slice(12)));
+  const newest = ['b-old', 'a-old', 'k-last', 'k-tie-z', 'k-tie-a', 'k-first'];
+  assert.deepEqual(shown, newest, 'the Orders screen order this API must match');
+  const oldest = ['k-first', 'k-tie-a', 'k-tie-z', 'k-last', 'a-old', 'b-old'];
+  const omitted = await call({ action: 'list' });
+  assert.deepEqual(ids(omitted), oldest);
+  assert.deepEqual(await call({ action: 'list', order: 'oldest' }), omitted, 'omitted is exactly "oldest"');
+  const asked = await call({ action: 'list', order: 'newest' });
+  assert.deepEqual(ids(asked), shown, '"newest" is the Orders screen chronology');
+  assert.deepEqual([asked.total, Object.hasOwn(asked, 'next')], [6, false]);
+});
+
+test('list order pages with status filters, with no duplicates or skips at page boundaries', async () => {
+  const many = Array.from({ length: 53 }, (_, i) => order('o' + String(i).padStart(2, '0')));
+  const { call, kept } = await store(...many);
+  const numbers = answer => answer.orders.map(o => o.number);
+  const descending = Array.from({ length: 53 }, (_, i) => 1053 - i);
+  assert.deepEqual(await call({ action: 'list', order: 'oldest' }), await call({ action: 'list' }));
+  const first = await call({ action: 'list', order: 'newest' });
+  assert.deepEqual([first.total, first.next, numbers(first)], [53, 50, descending.slice(0, 50)]);
+  const last = await call({ action: 'list', order: 'newest', offset: 50 });
+  assert.deepEqual([numbers(last), Object.hasOwn(last, 'next')], [[1003, 1002, 1001], false]);
+  assert.deepEqual([...numbers(first), ...numbers(last)], descending);
+  assert.equal(new Set([...numbers(first), ...numbers(last)]).size, 53);
+  assert.deepEqual(await call({ action: 'list', order: 'newest', offset: 53 }), { orders: [], total: 53 });
+  assert.deepEqual(numbers(await call({ action: 'list', order: 'oldest', offset: 50 })), [1051, 1052, 1053]);
+  for (const id of ['o00', 'o07', 'o52']) assert.equal(await completeOrder(kept, id, 1, {}, '2026-10-10T18:00:00.000Z'), 'saved');
+  assert.deepEqual(numbers(await call({ action: 'list', status: 'completed', order: 'oldest' })), [1001, 1008, 1053]);
+  assert.deepEqual(numbers(await call({ action: 'list', status: 'completed', order: 'newest' })), [1053, 1008, 1001]);
+  assert.deepEqual(numbers(await call({ action: 'list', status: 'completed', order: 'newest', offset: 1 })), [1008, 1001]);
+  const openNewest = await call({ action: 'list', status: 'processing', order: 'newest' });
+  assert.deepEqual([openNewest.total, numbers(openNewest), Object.hasOwn(openNewest, 'next')],
+    [50, descending.filter(n => ![1001, 1008, 1053].includes(n)), false], 'exactly one full page has no next');
+  assert.deepEqual(numbers(await call({ action: 'list', status: 'processing', order: 'newest', offset: 49 })), [1002]);
+  assert.deepEqual(numbers(await call({ action: 'list', status: 'processing', order: 'oldest', offset: 49 })), [1052]);
+  assert.deepEqual(await call({ action: 'list', status: 'processing', order: 'newest', offset: 50 }), { orders: [], total: 50 });
+});
+
 test('complete and reopen follow the Orders page rules and report the order as it now stands', async () => {
   const { call } = await store(order('o1'));
   const saved = await call({ action: 'complete', orderId: 'o1', version: 1, carrier: 'USPS', tracking: '9400 SYNTHETIC' });
@@ -135,7 +189,10 @@ test('malformed requests are refused before anything changes', async () => {
   const { call, kept } = await store(order('o1'));
   const before = JSON.stringify([...kept.rows]);
   for (const input of [null, [], 'list', {}, { action: 'delete', orderId: 'o1' }, { action: 'list', status: 'shipped' }, { action: 'list', offset: -1 },
-    { action: 'list', offset: 1.5 }, { action: 'list', offset: '50' }, { action: 'list', limit: 10 }, { action: 'show' }, { action: 'show', orderId: '' },
+    { action: 'list', offset: 1.5 }, { action: 'list', offset: '50' }, { action: 'list', limit: 10 },
+    { action: 'list', order: 'recent' }, { action: 'list', order: 'desc' }, { action: 'list', order: 'asc' }, { action: 'list', order: 'NEWEST' },
+    { action: 'list', order: 1 }, { action: 'list', order: null }, { action: 'list', order: ['newest'] }, { action: 'show', orderId: 'o1', order: 'newest' },
+    { action: 'show' }, { action: 'show', orderId: '' },
     { action: 'show', orderId: 'x'.repeat(1025) }, { action: 'show', orderId: 'o1', version: 1 }, { action: 'complete', orderId: 'o1' },
     { action: 'complete', orderId: 'o1', version: 0 }, { action: 'complete', orderId: 'o1', version: '1' },
     // A misspelt field is refused rather than ignored, so tracking is never silently dropped.

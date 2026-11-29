@@ -166,7 +166,7 @@ Once the order is paid, `data.checkout.order.contact` carries the order's email,
 
 A cart read of a paid order also carries where the order is now, from Orders: `data.checkout.order.number` is the short order number when assigned (or `null` before numbering; omitted when Orders cannot answer), `data.checkout.order.test` is `true` for a test order and `false` for a live order (from the paid order itself, never inferred from current store settings), `data.checkout.order.status` is `processing` or `completed`, and `data.checkout.order.completed` is `{ at, carrier, tracking }` (carrier and tracking only when the owner recorded them) or `null`. Completed means the owner marked it shipped, not that it was delivered. Reopening an order clears its tracking, so the next read shows Processing with no tracking. The same cart-key rule applies, and the payment and receipt facts never change.
 
-Agents and command-line tools read and complete orders through the private `orders` route with an EmDash API token of an Editor or Administrator (EmDash still requires the token's `admin` scope). Each order carries `shipTo` and `billTo` as full addresses and `billToMatchesShipTo`, true when the two are the same. The `address` action is the Orders page's Correct address: it replaces `shipTo` on a Processing order at the order version it read, with the same checks as checkout and only to a country the store ships to, and never changes billing. Move a Completed order back to Processing first.
+Agents and command-line tools read and complete orders through the private `orders` route with an EmDash API token of an Editor or Administrator (EmDash still requires the token's `admin` scope). Its `list` action lists oldest first, in order-number order, 50 a page; send `"order": "newest"` (the CLI's `--order newest`) for the Orders page's newest-first order instead, or `"order": "oldest"` to name the default. Each order carries `shipTo` and `billTo` as full addresses and `billToMatchesShipTo`, true when the two are the same. The `address` action is the Orders page's Correct address: it replaces `shipTo` on a Processing order at the order version it read, with the same checks as checkout and only to a country the store ships to, and never changes billing. Move a Completed order back to Processing first.
 
 Agents and command-line tools manage products through the private `catalog` route (POST) with an EmDash API token that can edit content. Each request names one `op` and runs the same checks as the product page panels:
 
@@ -254,7 +254,9 @@ Open **Orders**, then **Inspect #N**. The list shows the newest order first, by
 when Orders kept it, 25 orders a page, and reads only the page it shows, so a
 store with any number of orders can open it. Orders kept before Commerce
 recorded that time (before 22 November 2026) list first. The private Orders API
-lists oldest first, so in order-number order, 50 a page.
+lists oldest first by default, so in order-number order, 50 a page; a caller can
+ask for this same newest-first order with `"order": "newest"`, legacy orders
+first included.
 
 Addresses read as parcel lines and long IDs, contact details and item choices wrap rather than being cut off. **Create shipping label** (when the store has Ship) or **Complete order** sits on the ready-to-ship line under the addresses. New orders are **Processing**;
 **Completed** means shipped, not delivered. Test orders stay in the normal list

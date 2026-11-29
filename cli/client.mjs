@@ -236,9 +236,9 @@ export function createCommerceClient({ siteUrl, siteUrlSource, pluginId, pluginI
 			return data;
 		},
 
-		async listOrders({ status, offset }) {
+		async listOrders({ status, offset, order }) {
 			const what = "Listing orders";
-			const data = await ordersCall({ action: "list", ...(status === undefined ? {} : { status }), ...(offset ? { offset } : {}) }, what);
+			const data = await ordersCall({ action: "list", ...(status === undefined ? {} : { status }), ...(order === undefined ? {} : { order }), ...(offset ? { offset } : {}) }, what);
 			if (!Array.isArray(data.orders) || !Number.isSafeInteger(data.total) || (data.next !== undefined && !Number.isSafeInteger(data.next))) {
 				throw contractError(what, "orders is not a page of orders.");
 			}

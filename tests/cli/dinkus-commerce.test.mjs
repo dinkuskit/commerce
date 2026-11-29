@@ -478,7 +478,19 @@ test("orders list sends one private POST per page and --all follows the next pag
   const next = await run(["--url", SITE, "orders", "list", "--cursor", "50", "--plain"], { routes, env });
   assert.match(next.stdout, /\trecord=order\torderId=order:1051\tnumber=1051\tversion=1\tstatus=processing\ttest=true\t/);
 
-  for (const argv of [["--status", "shipped"], ["--cursor", "abc"], ["--cursor", "-1"]]) {
+  bodies.splice(0);
+  const newestAll = await run(["--url", SITE, "orders", "list", "--order", "newest", "--all", "--json"], { routes, env });
+  assert.equal(newestAll.code, 0, newestAll.stderr);
+  assert.deepEqual(bodies.splice(0), [{ action: "list", order: "newest" }, { action: "list", order: "newest", offset: 50 }], "every page asks for newest");
+  assert.deepEqual(singleJson(newestAll.stdout).data.orders.map((order) => order.number), [1001, 1002, 1051], "the CLI prints pages in the order the route sent them");
+  const oldest = await run(["--url", SITE, "orders", "list", "--order", "oldest", "--status", "completed", "--json"], { routes, env });
+  assert.equal(oldest.code, 0, oldest.stderr);
+  assert.deepEqual(bodies.splice(0), [{ action: "list", status: "completed", order: "oldest" }]);
+  const newestHuman = await run(["--url", SITE, "orders", "list", "--order", "newest"], { routes, env });
+  assert.match(newestHuman.stderr, /More orders: dinkus-commerce orders list --order newest --cursor 50/);
+  bodies.splice(0);
+
+  for (const argv of [["--status", "shipped"], ["--cursor", "abc"], ["--cursor", "-1"], ["--order", "recent"], ["--order", "desc"]]) {
     const refused = await run(["--url", SITE, "orders", "list", ...argv], { routes, env });
     assert.equal(refused.code, 2, argv.join(" "));
     assert.equal(refused.calls.length, 0);
