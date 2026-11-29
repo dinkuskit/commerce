@@ -336,6 +336,7 @@ export type GuestCheckoutErrorCode =
   | "PAYMENTS_UNAVAILABLE"
   | "PRODUCT_UNAVAILABLE"
   | "RETRY_REQUIRED"
+  | "REVIEWED_CART_MISMATCH"
   | "UNAVAILABLE";
 
 export interface GuestCheckoutLine {

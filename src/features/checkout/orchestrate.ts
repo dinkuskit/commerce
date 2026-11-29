@@ -17,6 +17,41 @@ import {
 export class CheckoutError extends Error {}
 function fail(message: string): never { throw new CheckoutError(message); }
 
+export const REVIEW_TOKEN_PATTERN = /^review:[0-9a-f]{8}:\d+$/u;
+const UNIT_MINOR_PATTERN = /^(0|[1-9][0-9]{0,15})$/u;
+
+export interface ReviewedCartLine {
+  catalogItemId: string;
+  quantity: number;
+}
+
+export function computeReviewedCartToken(
+  version: string | null,
+  lines: readonly ReviewedCartLine[],
+  unitMinors: readonly (string | undefined)[],
+): string {
+  const sorted = lines
+    .map((line, index) => ({ line, unit: unitMinors[index] }))
+    .sort((a, b) => a.line.catalogItemId.localeCompare(b.line.catalogItemId));
+  let subtotal = 0n;
+  let priced = true;
+  const parts: string[] = [];
+  for (const { line, unit: rawUnit } of sorted) {
+    const unit = typeof rawUnit === "string" && UNIT_MINOR_PATTERN.test(rawUnit) ? rawUnit : "unpriced";
+    if (unit === "unpriced") priced = false;
+    else subtotal += BigInt(unit) * BigInt(line.quantity);
+    parts.push(`${line.catalogItemId}:${line.quantity}:${unit}`);
+  }
+  const versionText = version === null || version === undefined ? "null" : String(version);
+  const canonical = `v1|${versionText}|USD|${parts.join("|")}|${priced ? subtotal.toString() : "unpriced"}`;
+  let hash = 2166136261;
+  for (let i = 0; i < canonical.length; i += 1) {
+    hash ^= canonical.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `review:${(hash >>> 0).toString(16).padStart(8, "0")}:${lines.length}`;
+}
+
 const QUOTE_FAILURES = {
   unavailable: "Product unavailable",
   unpriced: "Product unpriced",
@@ -42,6 +77,8 @@ async function freeze(
   e: CheckoutExecution,
   addons?: AddonAnswer[],
   rawContact?: unknown,
+  cartVersion?: string | null,
+  reviewToken?: string,
 ): Promise<CheckoutAttempt> {
   if (!e.loadCheckoutContactRequirements) throw new CheckoutContactError("REQUIREMENTS_UNAVAILABLE");
   const lines: CheckoutLine[] = [];
@@ -55,6 +92,10 @@ async function freeze(
   }
   const quote = await quoteCatalogBasket(e.catalog, cart.map(line => line.catalogItemId), e.availability);
   if (!quote.ok) fail(QUOTE_FAILURES[quote.reason]!);
+  if (reviewToken !== undefined) {
+    const computed = computeReviewedCartToken(cartVersion ?? null, cart, quote.lines.map(quoted => quoted.unitPrice?.minor));
+    if (reviewToken !== computed) fail("Reviewed cart mismatch");
+  }
   const shipsGoods = quote.lines.some(line => line.fulfillment === "physical");
   const contactSnapshot = await captureCheckoutContact(rawContact, e.loadCheckoutContactRequirements, shipsGoods);
   for (const [index, quoted] of quote.lines.entries()) {
@@ -131,7 +172,7 @@ export const currentAttempt = (attempts?: readonly CheckoutAttempt[]) => attempt
 /** `saved`: the lines were read from the saved cart, which must still hold them (the guest route). */
 /** `remind`: the left cart's fields, saved with the new attempt unless that cart was already left (or emailed by a 0.9.0 beta). */
 export async function startCheckout(e: CheckoutExecution, cartId: string, rawCart: unknown, retryAfter?: string, saved?: boolean,
-  remind?: Pick<CheckoutRecord, "remindAt" | "news">, fence?: (record?: CheckoutRecord) => void): Promise<CheckoutAttempt> {
+  remind?: Pick<CheckoutRecord, "remindAt" | "news">, fence?: (record?: CheckoutRecord) => void, reviewToken?: string): Promise<CheckoutAttempt> {
   if (!cartId.trim()) fail("Invalid cart identity");
   const body = isRecord(rawCart) ? rawCart as { lines: unknown; contact?: unknown; addons?: AddonAnswer[] } : undefined;
   if (!Array.isArray(rawCart) && !body || body && !/^(addons,)?(contact,)?lines$/.test(sortedKeys(body))) fail("Invalid cart");
@@ -155,6 +196,8 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
       e,
       requested,
       body?.contact,
+      stored?.version ?? null,
+      reviewToken,
     );
     // The saved cart's attributes are frozen with the attempt (commerce-cart-attributes-order-paid-20261123).
     const attributes = stored?.record.attributes;
