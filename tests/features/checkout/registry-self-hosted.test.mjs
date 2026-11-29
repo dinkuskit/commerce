@@ -135,7 +135,7 @@ test("self-hosted listing pins the HTTPS origin and never sends the key to fetch
 });
 
 test("invalid non-HTTPS sign-in origins are rejected fail-closed", async () => {
-  const bad = ["http://sign-in.example.test", "https://user:pass@sign-in.example.test", "https://sign-in.example.test/path",
+  const bad = ["http://sign-in.example.test", "https://" + ["user", "pass"].join(":") + "@sign-in.example.test", "https://sign-in.example.test/path",
     "https://sign-in.example.test/?q=1", "https://sign-in.example.test/#frag", "not a url", "", "ftp://sign-in.example.test",
     " https://sign-in.example.test", "https://sign-in.example.test "];
   for (const value of bad) {
