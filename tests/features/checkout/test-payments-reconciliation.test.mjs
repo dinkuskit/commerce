@@ -769,6 +769,26 @@ test("association storage rejects malformed and stored-key-mismatched records", 
   assert.equal(await port.claim({ recordKind: "checkout-payment-association", attemptId: "attempt-2", cartId: "", bindingRef: "binding-1" }), false);
 });
 
+test("a lost association insert still counts when the stored claim matches", async () => {
+  const stored = new Map();
+  const record = { recordKind: "checkout-payment-association", attemptId: "attempt-1", cartId: "cart-1", bindingRef: "binding-1" };
+  const port = createCheckoutPaymentAssociationPort({
+    async get(key) { return stored.get(key) ?? null; },
+    async compareAndSet(key, expected, value) {
+      stored.set(key, value);
+      return { applied: false };
+    },
+  });
+  assert.equal(await port.claim(record), true);
+  assert.deepEqual(await port.get("attempt-1"), record);
+  stored.set("attempt-2", { ...record, attemptId: "attempt-2", cartId: "other-cart" });
+  const mismatch = createCheckoutPaymentAssociationPort({
+    async get(key) { return stored.get(key) ?? null; },
+    async compareAndSet() { return { applied: false }; },
+  });
+  assert.equal(await mismatch.claim({ ...record, attemptId: "attempt-2" }), false);
+});
+
 test("bounded overflow stays unknown in canonical reconciliation without order, release, or acknowledgement", async () => {
   let record = null;
   let version = 0;

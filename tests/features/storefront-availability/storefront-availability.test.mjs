@@ -6,6 +6,7 @@ import {
   CatalogError,
   StorefrontAvailabilityError,
   STOREFRONT_AVAILABILITY_RESULT_SCHEMA,
+  loadCatalogItemBackorderPolicy,
   loadOutOfStockListing,
   resolveManagedStorefrontAvailability,
   resolveStorefrontAvailability,
@@ -955,4 +956,44 @@ test("concurrent backorder setters report a shared transition only once", async 
   assert.deepEqual(results.map((r) => r.changed).sort(), [false, true]);
   assert.equal(results.every((r) => r.policy.allowBackorders === true), true);
   assert.equal(backorderPolicies.puts.length, 1);
+});
+
+test("a get/put-only backorder adapter updates a stored policy without versioned methods", async () => {
+  const catalog = new MemoryCollection([catalogItem()]);
+  const prior = backorderPolicy(false);
+  const policies = new MemoryCollection([prior]);
+  assert.equal(policies.getVersioned, undefined);
+  assert.equal(policies.compareAndSet, undefined);
+  assert.deepEqual(await loadCatalogItemBackorderPolicy(policies, "item-grill"), prior);
+  const updated = await setCatalogItemBackorders(
+    { catalog, policies },
+    { catalogItemId: "item-grill", allowBackorders: true },
+  );
+  assert.equal(updated.changed, true);
+  assert.equal(updated.policy.allowBackorders, true);
+  assert.equal((await policies.get("item-grill")).allowBackorders, true);
+  const same = await setCatalogItemBackorders(
+    { catalog, policies },
+    { catalogItemId: "item-grill", allowBackorders: true },
+  );
+  assert.equal(same.changed, false);
+  assert.equal(policies.puts.length, 1);
+});
+
+test("a stored v0.8.0 backorder policy loads and updates through a versioned adapter", async () => {
+  const catalog = new MemoryCollection([catalogItem()]);
+  const prior = backorderPolicy(true);
+  const policies = versionedPolicies(new MemoryCollection([structuredClone(prior)]));
+  assert.deepEqual(await loadCatalogItemBackorderPolicy(policies, "item-grill"), prior);
+  const updated = await setCatalogItemBackorders(
+    { catalog, policies },
+    { catalogItemId: "item-grill", allowBackorders: false },
+  );
+  assert.equal(updated.changed, true);
+  assert.equal(updated.policy.allowBackorders, false);
+  assert.equal(updated.policy.recordKind, "catalog-backorder-policy");
+  assert.equal(updated.policy.catalogItemId, "item-grill");
+  assert.equal((await policies.get("item-grill")).allowBackorders, false);
+  const reread = await loadCatalogItemBackorderPolicy(policies, "item-grill");
+  assert.equal(reread.allowBackorders, false);
 });

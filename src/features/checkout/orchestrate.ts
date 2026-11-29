@@ -172,8 +172,15 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
           const mine = latest?.record.attempts.find(a => a.attemptId === attempt.attemptId);
           if (!latest || !mine) return true;
           if (mine.phase !== "reserving" || mine.session || mine.order) return false;
-          if (await e.store.compareAndSet(cartId, latest.version,
-            { ...latest.record, attempts: latest.record.attempts.filter(a => a.attemptId !== attempt.attemptId) })) return true;
+          const attempts = latest.record.attempts.filter(a => a.attemptId !== attempt.attemptId);
+          // A library start on a missing cart stored only this attempt. Leaving
+          // `{ attempts: [] }` with no cart is not a record read() accepts, so
+          // drop the new row through the storage owner instead.
+          if (!attempts.length && !latest.record.cart) {
+            if (e.store.compareAndDelete && await e.store.compareAndDelete(cartId, latest.version)) return true;
+            continue;
+          }
+          if (await e.store.compareAndSet(cartId, latest.version, { ...latest.record, attempts })) return true;
         }
         return false;
       };
@@ -213,6 +220,28 @@ export async function reconcileCheckout(
   wake?: WakeProbe,
 ): Promise<CheckoutAttempt> {
   return drive(e, cartId, attemptId, false, wake);
+}
+
+/** True when this driver may reserve stock or open a payment session. */
+async function claimedForDrive(e: CheckoutExecution, cartId: string, attempt: CheckoutAttempt): Promise<boolean> {
+  const port = e.paymentAssociations;
+  if (!port) return true;
+  const expected = {
+    recordKind: "checkout-payment-association" as const,
+    attemptId: attempt.attemptId,
+    cartId,
+    bindingRef: attempt.payment.bindingRef,
+  };
+  if (typeof port.get === "function") {
+    const existing = await port.get(attempt.attemptId);
+    if (existing) {
+      return existing.recordKind === expected.recordKind &&
+        existing.attemptId === expected.attemptId &&
+        existing.cartId === expected.cartId &&
+        existing.bindingRef === expected.bindingRef;
+    }
+  }
+  return port.claim(expected);
 }
 
 function samePaymentSession(left: PaymentSession, right: PaymentSession): boolean {
@@ -304,6 +333,8 @@ async function drive(
       next.contactSnapshot = freezeCheckoutContactSnapshot(attempt.contactSnapshot);
     }
     if (attempt.phase === "reserving") {
+      // Claim before a hold, including a start that resumed this appended attempt.
+      if (!await claimedForDrive(e, cartId, attempt)) continue;
       if (!REGISTRY_BUILD && attempt.stock) {
         const provider = await e.resolveInventory(attempt.stock.binding);
         if (!provider) return attempt;
@@ -333,6 +364,8 @@ async function drive(
       // never initiate another payment for this cart.
       const paidSibling = create ? stored.record.attempts.find(a => a.phase === "paid" && a.attemptId !== attemptId) : undefined;
       if (paidSibling) return finishPaid(e, cartId, paidSibling, wake);
+      // Resuming an appended attempt opens a payment session only after the same claim.
+      if (create && !await claimedForDrive(e, cartId, attempt)) continue;
       if (attempt.payment.total.currency === "USD" && attempt.payment.total.minor === "0") {
         completeOrder(e, next, attempt, attemptId);
       } else {

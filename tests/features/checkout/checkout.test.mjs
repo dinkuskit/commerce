@@ -516,6 +516,184 @@ test('a lost attempt append leaves no payment association claim for the unpersis
   assert.deepEqual([...claims.keys()], persisted);
 });
 
+function holdClaim(f) {
+  let claims = 0;
+  let releaseFirst, releaseSecond, markSecond;
+  const firstHeld = new Promise(resolve => { releaseFirst = resolve; });
+  const secondHeld = new Promise(resolve => { releaseSecond = resolve; });
+  const secondEntered = new Promise(resolve => { markSecond = resolve; });
+  f.execution.paymentAssociations = {
+    async get() { return null; },
+    async claim() {
+      claims += 1;
+      if (claims === 1) await firstHeld;
+      if (claims === 2) { markSecond(); await secondHeld; }
+      return 'pending';
+    },
+  };
+  return {
+    claims: () => claims,
+    secondEntered: Promise.race([
+      secondEntered,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('resumed start drove before the association claim')), 1000)),
+    ]),
+    releaseSecond: () => releaseSecond(),
+    releaseFirst: () => releaseFirst(),
+  };
+}
+
+test('a resumed start reserves and opens payment only after the association claim', async t => {
+  const f = setup(t);
+  const gate = holdClaim(f);
+  const associations = new Map();
+  const claim = f.execution.paymentAssociations.claim;
+  f.execution.paymentAssociations.claim = async rec => {
+    const gateResult = await claim();
+    if (gateResult === 'pending') {
+      const existing = associations.get(rec.attemptId);
+      if (existing) return existing.cartId === rec.cartId && existing.bindingRef === rec.bindingRef;
+      associations.set(rec.attemptId, structuredClone(rec));
+      return true;
+    }
+    return false;
+  };
+  const reserve = f.inventory.reserve.bind(f.inventory);
+  f.inventory.reserve = async request => {
+    assert.equal(associations.has(request.operationId), true);
+    return reserve(request);
+  };
+  const ensure = f.execution.payments.ensureSession.bind(f.execution.payments);
+  f.execution.payments.ensureSession = async request => {
+    assert.equal(associations.has(request.attemptId), true);
+    return ensure(request);
+  };
+  const runs = Promise.all([
+    startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart)),
+    startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart)),
+  ]);
+  await gate.secondEntered;
+  assert.equal(f.counts().reserveCalls, 0);
+  assert.equal(f.sessions.size, 0);
+  gate.releaseSecond();
+  gate.releaseFirst();
+  const results = await runs;
+  assert.equal(results[0].attemptId, results[1].attemptId);
+  assert.equal(results[0].phase, 'paying');
+  assert.equal(f.holds.size, 1);
+  assert.equal(f.sessions.size, 1);
+  assert.equal(associations.size, 1);
+});
+
+test('a resumed start does not reserve or open payment when the association claim fails, and the new cart stays readable', async t => {
+  const f = setup(t);
+  let claims = 0;
+  let release, markSecond;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const secondEntered = new Promise(resolve => { markSecond = resolve; });
+  f.execution.paymentAssociations = {
+    async get() { return null; },
+    async claim() {
+      claims += 1;
+      if (claims === 2) markSecond();
+      await blocked;
+      throw new Error('association storage down');
+    },
+  };
+  const runs = Promise.allSettled([
+    startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart)),
+    startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart)),
+  ]);
+  await Promise.race([
+    secondEntered,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('resumed start drove before the association claim')), 1000)),
+  ]);
+  assert.equal(f.counts().reserveCalls, 0);
+  assert.equal(f.sessions.size, 0);
+  assert.equal(f.holds.size, 0);
+  release();
+  const settled = await runs;
+  assert.deepEqual(settled.map(result => result.status), ['rejected', 'rejected']);
+  assert.equal(f.counts().reserveCalls, 0);
+  assert.equal(f.sessions.size, 0);
+  assert.equal(f.holds.size, 0);
+  assert.equal(await f.execution.store.read('guest-cart'), null);
+  f.execution.paymentAssociations = {
+    async get() { return null; },
+    async claim() { return true; },
+  };
+  const started = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart));
+  assert.equal(started.phase, 'paying');
+  assert.equal(f.holds.size, 1);
+  assert.equal(f.sessions.size, 1);
+  assert.equal((await f.execution.store.read('guest-cart')).record.attempts.length, 1);
+});
+
+test('rolling back the only attempt on a previously absent cart leaves storage readable for a retry', async t => {
+  const f = setup(t);
+  f.execution.paymentAssociations = {
+    async get() { return null; },
+    async claim() { return false; },
+  };
+  await assert.rejects(
+    startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart)),
+    /Checkout contention; retry/,
+  );
+  assert.equal(f.holds.size, 0);
+  assert.equal(f.sessions.size, 0);
+  assert.equal(await f.execution.store.read('guest-cart'), null);
+  f.execution.paymentAssociations = {
+    async get() { return null; },
+    async claim() { return true; },
+  };
+  const started = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart));
+  assert.equal(started.phase, 'paying');
+  assert.equal((await f.execution.store.read('guest-cart')).record.attempts.length, 1);
+});
+
+test('a v0.8.0 stored checkout aggregate with an existing attempt loads and updates', async t => {
+  const f = setup(t);
+  const attemptId = 'att-v080';
+  const session = {
+    sessionId: 'session-' + attemptId,
+    redirectUrl: 'https://checkout.stripe.com/test',
+    createdAt: 1000,
+    expiresAt: 2800,
+  };
+  const lines = [{ catalogItemId: 'one', quantity: 1 }];
+  const record = {
+    attempts: [{
+      attemptId,
+      cart: lines,
+      phase: 'paying',
+      payment: {
+        attemptId,
+        bindingRef: 'stripe-test-binding',
+        lines: [{ catalogItemId: 'one', quantity: 1, name: 'one', unitPrice: { currency: 'USD', minor: '75' } }],
+        total: { currency: 'USD', minor: '75' },
+        paymentWindow: { minSeconds: 1800, maxSeconds: 1860 },
+        paymentMethods: ['card'],
+      },
+      session,
+    }],
+    cart: { lines },
+    cartExpires: '2000000000',
+  };
+  f.opened.db.prepare('INSERT INTO checkout VALUES (?,?,?)').run('legacy-cart', 'rev-v080', JSON.stringify(record));
+  const loaded = await f.execution.store.read('legacy-cart');
+  assert.equal(loaded.version, 'rev-v080');
+  assert.equal(loaded.record.attempts[0].attemptId, attemptId);
+  assert.equal(loaded.record.attempts[0].phase, 'paying');
+  const resumed = await startCheckout(f.execution, 'legacy-cart', withSyntheticCheckoutContact(lines));
+  assert.equal(resumed.attemptId, attemptId);
+  assert.equal(resumed.phase, 'paying');
+  assert.deepEqual(resumed.session, session);
+  f.setPayment('paid');
+  const paid = await reconcileCheckout(f.execution, 'legacy-cart', attemptId);
+  assert.equal(paid.phase, 'paid');
+  assert.equal(paid.order.attemptId, attemptId);
+  assert.equal((await f.execution.store.read('legacy-cart')).record.attempts[0].phase, 'paid');
+});
+
 test('confirming an unchanged open session does not consume a cart version', async t => {
   const f = setup(t);
   const a = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart));

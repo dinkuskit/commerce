@@ -166,9 +166,14 @@ export type CatalogBackorderPolicyStorage = Pick<
 
 export interface SetCatalogItemBackordersStorage {
   catalog: CatalogItemReadStorage;
-  policies: Pick<
-    StorageCollection<CatalogBackorderPolicyRecord>,
-    "compareAndSet" | "getVersioned"
+  /**
+   * `get` and `put` are the original policy contract and remain sufficient.
+   * When `getVersioned` and `compareAndSet` are both present, the setter uses
+   * them so one of two racing updates wins. Add those two methods to an older
+   * adapter to take that path; until then `get` and `put` still apply the change.
+   */
+  policies: CatalogBackorderPolicyStorage & Partial<
+    Pick<StorageCollection<CatalogBackorderPolicyRecord>, "compareAndSet" | "getVersioned">
   >;
 }
 
