@@ -36,9 +36,9 @@ export function admitCredential(
 
 
 /**
- * Trades the store key at DinkusKit.com for a fresh pass for one service, admitted like any pass.
- * The key goes only to this fixed address, never to one named in the settings (GrillTrack
- * commerce-store-key-001). Any refusal leaves the call it was for unmade.
+ * Trades the store key at the sign-in origin for a fresh pass for one service, admitted like any pass.
+ * The key goes only to the pinned sign-in origin, never to one named in the settings (GrillTrack
+ * commerce-store-key-001, self-host-store-key-003). Any refusal leaves the call it was for unmade.
  */
 export async function tradeStoreKey(
   key: string,
@@ -46,8 +46,10 @@ export async function tradeStoreKey(
   fetch: (url: string, init: RequestInit) => Promise<Response>,
   scope: string,
   audience: string,
+  signInOrigin = "https://dinkuskit.com",
 ): Promise<string> {
-  const response = await fetch("https://dinkuskit.com/api/store-passes", {
+  if (typeof signInOrigin !== "string" || !signInOrigin.startsWith("https://") || signInOrigin.includes("@")) unavailable();
+  const response = await fetch(signInOrigin + "/api/store-passes", {
     method: "POST", ...DIRECT,
     headers: { accept: "application/json", authorization: "Bearer " + key, "content-type": "application/json" },
     body: JSON.stringify({ site_id: config.siteId, scope, audience }),

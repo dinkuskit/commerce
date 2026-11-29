@@ -34,7 +34,7 @@ const requiredPublicManifest = {
     type: "git",
     url: "git+https://github.com/dinkuskit/commerce.git",
   },
-  files: ["dist", "emdash-plugin.jsonc", "cli"],
+  files: ["dist", "emdash-plugin.jsonc", "emdash-plugin.self-hosted.jsonc", "cli"],
   peerDependencies: {
     emdash: "1.6.0",
   },

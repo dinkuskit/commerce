@@ -13,6 +13,15 @@ Commerce adds products, prices, cart and checkout orchestration, receipts, order
 
 This reference describes Commerce `{{version}}`, released on the EmDash Registry as `dinkus-commerce` on {{release_date}} (tag `v{{version}}`). It is built and tested on EmDash `1.6.0` and also runs on `1.5.0`. Changes merged after that release are not described here until they ship in a stable release.
 
+## Two listings: standard and self-hosted
+
+Commerce ships from one source as two Registry listings, both built in one build and each backend under the 128 KB Registry limit:
+
+- **DinkusKit Commerce** (`dinkus-commerce`) is the standard listing. It declares `network:request` with exactly four fixed `allowedHosts`: `dinkuskit.com`, `payments.dinkuskit.com`, `ship.dinkuskit.com` and `catalog.dinkuskit.com`. On this listing the store key goes only to `https://dinkuskit.com`, and Connect accepts no custom sign-in origin.
+- **DinkusKit Commerce (self-hosted)** (`dinkus-commerce-self-hosted`) is the self-hosted listing. It declares `network:request:unrestricted` with no fixed `allowedHosts`, so it can reach the owner's own pass service, Payments Worker and Ship Worker addresses. At Connect the owner enters their own HTTPS sign-in origin once; Commerce validates it strictly (HTTPS, no credentials, path, query or fragment, fail closed) and pins it in the encrypted connection setting alongside the Store ID and store key. On this listing the store key goes only to that pinned origin — never to an address read from fetched checkout settings.
+
+Install the standard listing when your pass service, Payments and Ship run at DinkusKit.com. Install the self-hosted listing when you host those services yourself. The two listings are separate installs: moving between them means uninstalling one and installing the other, then connecting again so Commerce makes its own store and key at the chosen sign-in origin.
+
 ## Connect to DinkusKit
 
 Commerce connects to DinkusKit.com with a button, and nothing is pasted. An Administrator opens **Store > Commerce settings** and, under **Connect Commerce**, presses **Connect**. The business owner opens the link it shows, signs in at DinkusKit.com and presses **Approve**; anyone helping can send the owner the same link. Commerce then gets its own store key and keeps it, with the Store ID, in its encrypted DinkusKit connection setting.
@@ -22,6 +31,8 @@ Commerce connects first: its Connect makes the store at DinkusKit.com, and Payme
 Once connected, Commerce settings names the business the store is connected to on DinkusKit and the DinkusKit plugins on this store. To disconnect one, open Your stores at DinkusKit.com. Uninstalling Commerce cancels only Commerce's store key at DinkusKit.com; the store, its Store ID and the other plugins' keys stay.
 
 Stores that upgraded from `0.4.0` press Connect once; the old Checkout settings and Store key boxes are gone. Connect accepts only Registry installs.
+
+Self-hosted stores follow the same steps, except the **Connect Commerce (self-hosted)** form asks for the sign-in origin once (for example `https://sign-in.example.com`) and the button reads **Connect**. Commerce pins that origin and every later store-key call uses it. The self-hosting checklist is in `docs/self-hosting.md` in the repository.
 
 ## Admin screens
 

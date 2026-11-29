@@ -178,7 +178,7 @@ export {
   resolveRegistryShip,
 } from "../registry-services.js";
 export type { RegistryCheckoutConfig } from "../registry-services.js";
-export { cancelConnect, cancelKey, connectedTo, connectState, refreshCheckoutSettings, startConnect, storeProof, type ConnectState } from "../registry-connect.js";
+export { cancelConnect, cancelKey, connectedTo, connectState, refreshCheckoutSettings, startConnect, storeProof, validateSignInOrigin, type ConnectState } from "../registry-connect.js";
 export {
   admitRegistryCheckoutConfig,
   trustedPaymentsHostConfig,

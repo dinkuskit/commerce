@@ -14,6 +14,7 @@
   "files": [
     "dist",
     "emdash-plugin.jsonc",
+    "emdash-plugin.self-hosted.jsonc",
     "cli"
   ],
   "exports": {
@@ -48,6 +49,8 @@
     "./sandbox": "./dist/sandbox/plugin.mjs",
     "./descriptor": "./dist/sandbox/index.mjs",
     "./route-manifest": "./dist/sandbox/route-manifest.json",
+    "./sandbox-self-hosted": "./dist/sandbox-self-hosted/plugin.mjs",
+    "./descriptor-self-hosted": "./dist/sandbox-self-hosted/index.mjs",
     "./features/checkout": {
       "types": "./dist/features/checkout/index.d.ts",
       "default": "./dist/features/checkout/index.js"
@@ -123,7 +126,7 @@
     "audit:repo": "node scripts/repo-contract.mjs && npm run audit:features",
     "verify:quick": "bin/verify-commerce quick",
     "verify:full": "bin/verify-commerce full",
-    "build:sandbox": "emdash-plugin validate && node scripts/build-sandbox.mjs && node scripts/check-registry-bundle.mjs",
+    "build:sandbox": "emdash-plugin validate && emdash-plugin validate emdash-plugin.self-hosted.jsonc && node scripts/build-sandbox.mjs && node scripts/check-registry-bundle.mjs",
     "test:sandbox": "playwright test",
     "test:product-cards": "playwright test --config=tests/product-card-state.playwright.config.mjs",
     "test:sandbox:orders": "playwright test --config=tests/orders-blocks.playwright.config.mjs",
