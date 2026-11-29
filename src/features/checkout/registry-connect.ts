@@ -29,9 +29,6 @@ export function validateSignInOrigin(value: unknown): string | null {
   return parsed.origin;
 }
 const selfHosted = (ctx: PluginContext) => isCommerceSelfHostedId(ctx.plugin?.id);
-/** The only origin the store key may go to: pinned on self-hosted, DINKUS otherwise. */
-const signInBase = (ctx: PluginContext, value: Saved): string | null =>
-  selfHosted(ctx) ? validateSignInOrigin(value.signInOrigin) : DINKUS;
 export const CONNECTION_SETTING = "connection";
 /** The fetched checkout settings, written by Commerce only. */
 export const CHECKOUT_SETTING = "installedCheckout";
@@ -39,6 +36,14 @@ export const CHECKOUT_SETTING = "installedCheckout";
 const CONTROL = (flowId: string) => "state:connect:" + flowId;
 const KEY = /^dk_store_[A-Za-z0-9_-]{43}$/, ID = /^[A-Za-z0-9_-]{1,200}$/;
 
+/**
+ * Saved holds the active (signInOrigin, storeKey) pair only, and the pair is always
+ * coherent: the key was issued by that origin. A proposed replacement origin lives
+ * solely in the pending Control until approval swaps origin and key together in one
+ * write, so the active key can never be read out paired with an unapproved origin.
+ * Every field stays optional, so records saved before the pending-origin split (a
+ * settled pair, or a first Connect still waiting) load exactly as they did.
+ */
 interface Saved { siteId?: string; storeKey?: string; signInOrigin?: string; flow?: { id: string; verifier: string } }
 interface Control { flowId: string; expiresAt: number; nextPollAt: number; interval: number; uri: string; signInOrigin: string; receipt: Record<string, unknown> & { connection_id: string; site_id: string; site_origin: string } }
 export type ConnectState =
@@ -102,8 +107,11 @@ export async function connectState(ctx: PluginContext, check = false): Promise<C
     return connected(rest) ?? { state: "disconnected", failure };
   };
   if (!control || control.flowId !== flow.id || control.expiresAt <= Date.now()) return restart();
+  // The pending origin is read from the control record alone, never from the active
+  // pair: while this Connect waits, `value` still points at the origin that issued
+  // the current key (or, on a first Connect, at no origin at all).
   const base = selfHosted(ctx) ? validateSignInOrigin(control.signInOrigin) : DINKUS;
-  if (!base || base !== signInBase(ctx, value)) return restart();
+  if (!base) return restart();
   if (!check && Date.now() < control.nextPollAt) return { state: "pending", uri: control.uri };
   let answer;
   try {
@@ -120,13 +128,22 @@ export async function connectState(ctx: PluginContext, check = false): Promise<C
     return restart(body.error === "access_denied" ? "The business owner did not approve Commerce at DinkusKit.com. Press Connect to ask again." : FIRST);
   }
   if (body.site_id !== control.receipt.site_id || typeof body.store_key !== "string" || !KEY.test(body.store_key)) return restart();
+  // Approval is the one moment the active pair changes: the new origin and the key
+  // it just issued replace the old pair together in this single compareAndSet, and
+  // the pending record goes with them. A lost race keeps the old pair whole.
   const next: Saved = selfHosted(ctx) ? { siteId: control.receipt.site_id, storeKey: body.store_key, signInOrigin: base } : { siteId: control.receipt.site_id, storeKey: body.store_key };
   if (!(await write(ctx, revision, next)).applied) return restart();
   await ctx.kv.delete(CONTROL(flow.id));
   return { state: "connected", siteId: next.siteId!, key: next.storeKey!, ...(next.signInOrigin ? { signInOrigin: next.signInOrigin } : {}), finished: true };
 }
 
-/** Connect, or Connect again: the current key keeps working until the sign-in origin hands over the next one. */
+/**
+ * Connect, or Connect again: the active origin and key keep working as a pair until
+ * the proposed origin hands over the next key. Starting a reconnect never re-pins
+ * the saved origin; the proposal is carried only by the pending control record, so
+ * checkout and Settings keep trading the current key at its own origin throughout,
+ * and a cancelled, denied or expired attempt leaves that pair exactly as it was.
+ */
 export async function startConnect(ctx: PluginContext, signInInput?: unknown): Promise<ConnectState> {
   const site = origin(ctx), id = installed(ctx);
   if (!site || !site.startsWith("https://") || !id || !ctx.http || !ctx.settings) {
@@ -138,9 +155,6 @@ export async function startConnect(ctx: PluginContext, signInInput?: unknown): P
     ? "Enter your sign-in origin as an https origin with no path, then press Connect again."
     : "Connect did not finish. Press Connect to start again." };
   const { value, revision } = await saved(ctx);
-  if (self && value.siteId && value.signInOrigin && value.signInOrigin !== base) {
-    /* A reconnect may re-pin to the new origin; the old key is kept until handover. */
-  }
   const verifier = random(32), callback = `${site}/_emdash/admin/plugins/${id}/settings`;
   // What Connect asks for is also what its receipt repeats, in the same order.
   const asked = { client_id: CLIENT_ID, service: "commerce", site_origin: site, callback_uri: callback, code_challenge: b64(await sha256(verifier)) };
@@ -155,11 +169,11 @@ export async function startConnect(ctx: PluginContext, signInInput?: unknown): P
       typeof interval !== "number" || !Number.isInteger(interval) || interval < 1 || interval > 60 || body.verification_uri !== uri ||
       value.siteId && value.siteId !== siteId) return { state: "disconnected", failure: FIRST };
   const flowId = random(18);
-  const pinned = self ? base : undefined;
   // The waiting record goes first, so the flow is never saved without it; the proof route vouches for it only once the flow is saved.
+  // It is also the only place the proposed origin is kept: the saved active pair below is spread unchanged, never re-pinned.
   await ctx.kv.set(CONTROL(flowId), { flowId, expiresAt, interval, nextPollAt: now + interval * 1000, uri, signInOrigin: base,
     receipt: { version: 2, site_id: siteId, connection_id: connectionId, challenge: body.challenge, ...asked, expires_at: expiresAt } } satisfies Control);
-  if (!(await write(ctx, revision, { ...value, ...(pinned ? { signInOrigin: pinned } : {}), flow: { id: flowId, verifier } })).applied) {
+  if (!(await write(ctx, revision, { ...value, flow: { id: flowId, verifier } })).applied) {
     await ctx.kv.delete(CONTROL(flowId));
     return { state: "disconnected", failure: FIRST };
   }
