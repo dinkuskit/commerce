@@ -95,7 +95,7 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
     } else throw new Error('Invalid interaction');
     // Labels bought in Ship complete their orders, and Ship gets each change, when the page opens and after a saved change.
     if (input.type === 'page_load' || saved === 'saved') await services.ship?.().catch(() => {});
-    // One order is read by id. The list page is not rebuilt, and Ship is not asked again.
+    // One order is read by id. The list page is not rebuilt, and Ship is not asked again here: a saved change already synced above.
     // Orders kept before numbering have no paidKey, so this visit still numbers that fixed set, oldest payment first.
     // One kept with a paidKey and no number is numbered with the first page, as the list does.
     if (selected !== undefined) {
