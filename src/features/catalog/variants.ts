@@ -38,6 +38,14 @@ export interface UpdateCatalogVariantLabelsInput {
 }
 /** parent is the product record a choice belongs to; its name and Draft state speak for every choice. */
 export interface CatalogVariantResolution { item: CatalogItemRecord; product: CatalogVariantProduct | null; member: CatalogVariantMember | null; parent?: CatalogItemRecord }
+/** A catalog read. getMany is optional so adapters written with get only keep working. */
+export interface CatalogVariantReader {
+  get(id: string): Promise<CatalogStorageRecord | null>;
+  getMany?(ids: string[]): Promise<Map<string, CatalogStorageRecord>>;
+}
+// D1 allows 100 bound parameters per statement, and the statement also binds the
+// plugin and collection. Stay under that when one order names many catalog ids.
+const CATALOG_READ_CHUNK = 80;
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,159}$/;
 const id = (v: unknown, field: string) => {
@@ -100,12 +108,16 @@ function valid(raw: unknown, productId: string): CatalogVariantProduct {
   return p;
 }
 
-export async function resolveCatalogVariantMember(
-  catalog: Pick<CatalogVariantStorage["catalog"], "get">, catalogItemId: string,
-): Promise<CatalogVariantResolution | null> {
-  const raw = await catalog.get(catalogItemId);
+function variantParentId(raw: CatalogStorageRecord | null | undefined, catalogItemId: string): string | undefined {
+  if (!raw || raw.recordKind !== "catalog-item" || raw.itemId !== catalogItemId || !raw.variantProductId) return undefined;
+  return raw.variantProductId;
+}
+
+function resolvedMember(
+  raw: CatalogStorageRecord | null | undefined, catalogItemId: string, parent: CatalogStorageRecord | null | undefined,
+): CatalogVariantResolution | null {
   if (!raw || raw.recordKind !== "catalog-item" || raw.itemId !== catalogItemId) return null;
-  let item = raw as CatalogItemRecord;
+  let item = raw;
   if (!item.variantProductId) {
     item = catalogItemState(item, item);
     if (item.variantProduct) {
@@ -116,14 +128,57 @@ export async function resolveCatalogVariantMember(
     if (item.variantSelections || item.variantFulfillment) catalogFail("STORAGE_UNAVAILABLE", "variant member linkage is incomplete");
     return { item, product: null, member: null };
   }
-  const parent = await catalog.get(item.variantProductId);
   if (!parent || parent.recordKind !== "catalog-item" || parent.itemId !== item.variantProductId || !parent.variantProduct) return null;
   const product = valid(parent.variantProduct, item.variantProductId);
   item = catalogItemState(item, parent);
   const found = product.members.find(m => m.catalogItemId === item.itemId) ?? null;
   const own = item.variantSelections ?? [];
   return found && own.length > 0 && own.every(s => found.selections.some(f => f.optionId === s.optionId && f.valueId === s.valueId))
-    ? { item, product, member: found, parent: parent as CatalogItemRecord } : null;
+    ? { item, product, member: found, parent } : null;
+}
+
+async function readCatalogRows(catalog: CatalogVariantReader, ids: readonly string[]): Promise<Map<string, CatalogStorageRecord>> {
+  const unique = [...new Set(ids)];
+  const found = new Map<string, CatalogStorageRecord>();
+  if (!unique.length) return found;
+  if (catalog.getMany) {
+    for (let start = 0; start < unique.length; start += CATALOG_READ_CHUNK) {
+      for (const [id, row] of await catalog.getMany(unique.slice(start, start + CATALOG_READ_CHUNK))) found.set(id, row);
+    }
+    return found;
+  }
+  for (const id of unique) {
+    const row = await catalog.get(id);
+    if (row) found.set(id, row);
+  }
+  return found;
+}
+
+export async function resolveCatalogVariantMember(
+  catalog: Pick<CatalogVariantStorage["catalog"], "get">, catalogItemId: string,
+): Promise<CatalogVariantResolution | null> {
+  const raw = await catalog.get(catalogItemId);
+  const parentId = variantParentId(raw, catalogItemId);
+  return resolvedMember(raw, catalogItemId, parentId ? await catalog.get(parentId) : undefined);
+}
+
+/** Every id on one order, each variant and its parent included, without reading an id twice. */
+export async function resolveCatalogVariantMembers(
+  catalog: CatalogVariantReader, catalogItemIds: readonly string[],
+): Promise<Map<string, CatalogVariantResolution | null>> {
+  const ids = [...new Set(catalogItemIds)];
+  const rows = await readCatalogRows(catalog, ids);
+  const parents: string[] = [];
+  for (const id of ids) {
+    const parentId = variantParentId(rows.get(id), id);
+    if (parentId && !rows.has(parentId) && !parents.includes(parentId)) parents.push(parentId);
+  }
+  if (parents.length) for (const [id, row] of await readCatalogRows(catalog, parents)) rows.set(id, row);
+  return new Map(ids.map(id => {
+    const raw = rows.get(id);
+    const parentId = variantParentId(raw, id);
+    return [id, resolvedMember(raw, id, parentId ? rows.get(parentId) : undefined)] as const;
+  }));
 }
 
 /**
