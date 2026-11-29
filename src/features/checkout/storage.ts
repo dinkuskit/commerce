@@ -36,8 +36,7 @@ export function createCheckoutStore(collection: CheckoutAggregateCollection): Ch
     },
   };
   if (typeof collection.compareAndDelete === "function") {
-    const remove = collection.compareAndDelete;
-    store.compareAndDelete = async (cartId, version) => (await remove(cartId, version)).applied;
+    store.compareAndDelete = async (cartId, version) => (await collection.compareAndDelete!(cartId, version)).applied;
   }
   return store;
 }
