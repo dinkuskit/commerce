@@ -195,9 +195,15 @@ read (`null` for a cart never saved):
   `store-emails-plugin-20261122` the link reaches the shopper through the
   Store emails plugin's abandoned cart email, from the courier's `cart.left`).
   Since `cart-email-stop-at-send-20261123` Commerce's `email:beforeSend` hook
-  also refuses, with `CART_EMAIL_STOPPED`, any email carrying a cart stop link
+  also refuses, with `CART_EMAIL_STOPPED`, an email carrying a cart stop link
   to a stopped address, so a cart email already waiting or being retried when
-  the shopper stops is never sent.
+  the shopper stops is never sent. The same hook refuses a paid, empty, expired,
+  or missing cart with `CART_EMAIL_FINISHED` (do not send, do not retry) and,
+  when the stop list or the cart cannot be read, with `CART_EMAIL_UNREAD`
+  (do not send; ask again later). Order confirmations are not refused.
+  `POST checkout/cart-email` (`{ to, text, html? }`, private, nobody signed in)
+  answers the same check for the store's own code: `{ send: true }`,
+  `{ send: false, terminal: true, code }`, or `CART_EMAIL_UNREAD` at status 503.
 
 The answer carries `data.cart`:
 `{ lines: [{ catalogItemId, quantity }], version, expiresAt }`, with

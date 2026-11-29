@@ -3,7 +3,7 @@ import { mintGuestCapability } from "./capability.js";
 import { cartLines, stopKey } from "./guest.js";
 import { currentAttempt } from "./orchestrate.js";
 import { canonicalizeHttpOrigin } from "./site-scope.js";
-import type { CheckoutRecord } from "./types.js";
+import type { CheckoutRecord, GuestCapabilityRecord } from "./types.js";
 
 export const CART_EMAIL_STOPS = "cart_email_stops";
 
@@ -44,13 +44,64 @@ export async function remindCarts(ctx: PluginContext, now: number): Promise<void
   }
 }
 
+/** A cart email: the store's cart link and its stop link, in the text or the HTML (`&amp;` included). */
+const CART_STOP = /\/cart\/c\/([^/?#\s"'<>]+)[^\s"'<>]*?[?&](?:amp;)?stop=1(?![0-9A-Za-z])/;
+
+function door(code: string, words: string, status: number): never {
+  throw Object.assign(new Error(`${code}: ${words}`), { name: "PluginRouteError", code, status });
+}
+
 /**
- * A cart email still waiting or being retried when its shopper stops cart emails is refused at send time
- * (cart-email-stop-at-send-20261123), as Klaviyo re-checks before each send. Only an email carrying the store's
- * cart stop link is looked at. It throws rather than returning false, which EmDash would report as sent.
+ * The last check before a cart reminder is sent (commerce-abandoned-cart-email-20261122,
+ * cart-email-stop-at-send-20261123). Only an email carrying the store's cart stop link is looked at, so an order
+ * confirmation is left alone. It throws rather than returning false, which EmDash would report as sent.
+ * `CART_EMAIL_STOPPED` (the shopper stopped) and `CART_EMAIL_FINISHED` (paid, empty, expired, or gone) are terminal:
+ * do not send and do not retry. `CART_EMAIL_UNREAD` means the stop list or the cart could not be read: do not send,
+ * and retry the check later. `now` is Unix seconds, overridable in tests whose clock is not the wall clock.
  */
-export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, ctx: PluginContext): Promise<EmailMessage> {
-  if (/\/cart\/c\/[^\s"'<>]*?[?&](?:amp;)?stop=1(?![0-9A-Za-z])/.test(message.text + message.html) && await ctx.storage[CART_EMAIL_STOPS]!.get(await stopKey(message.to)))
-    throw Error("CART_EMAIL_STOPPED: This shopper stopped cart emails.");
+export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, ctx: PluginContext, now = Math.floor(Date.now() / 1000)): Promise<EmailMessage> {
+  const id = CART_STOP.exec(message.text + message.html)?.[1];
+  if (id === undefined) return message;
+  let stopped = false, lines = 0;
+  try {
+    stopped = !!(await ctx.storage[CART_EMAIL_STOPS]!.get(await stopKey(message.to)));
+    if (!stopped) {
+      const cap = await (ctx.storage.checkout_guest_capabilities as StorageCollection<GuestCapabilityRecord>).get(id);
+      const cart = cap?.cartId ? await (ctx.storage.checkout_carts as StorageCollection<CheckoutRecord>).get(cap.cartId) : undefined;
+      lines = cartLines(cart ?? undefined, now).length;
+    }
+  } catch {
+    throw Error("CART_EMAIL_UNREAD: This cart could not be read.");
+  }
+  if (stopped) throw Error("CART_EMAIL_STOPPED: This shopper stopped cart emails.");
+  if (!lines) throw Error("CART_EMAIL_FINISHED: This cart is paid or empty.");
   return message;
+}
+
+function mailOf(input: unknown): { to: string; text: string; html?: string } | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return;
+  const body = input as Record<string, unknown>;
+  const keys = Object.keys(body).sort().join(",");
+  if ((keys !== "text,to" && keys !== "html,text,to") || typeof body.to !== "string" || typeof body.text !== "string" || body.html !== undefined && typeof body.html !== "string") return;
+  return { to: body.to, text: body.text, ...(typeof body.html === "string" ? { html: body.html } : {}) };
+}
+
+/**
+ * `POST checkout/cart-email`. The store's own code asks the same question the send-time hook answers, with nobody
+ * signed in. `{ send: true }` may go. `{ send: false, terminal: true, code }` must not be retried.
+ * A cart that cannot be read fails with `CART_EMAIL_UNREAD` (503): do not send, and ask again later.
+ */
+export async function checkCartEmail(route: { input: unknown; user?: unknown }, ctx: PluginContext) {
+  if (route.user) door("STORE_ONLY", "Only the store's own code may use this door.", 403);
+  const mail = mailOf(route.input);
+  if (!mail) door("BAD_CART_EMAIL", "Name the recipient and the email.", 400);
+  try {
+    await refuseStoppedCartEmail({ message: { ...mail, subject: "" }, source: "store" }, ctx);
+    return { send: true };
+  } catch (error) {
+    const code = error instanceof Error ? error.message.split(":")[0] : "";
+    if (code === "CART_EMAIL_UNREAD") door("CART_EMAIL_UNREAD", "This cart could not be read.", 503);
+    if (code === "CART_EMAIL_FINISHED" || code === "CART_EMAIL_STOPPED") return { send: false, terminal: true, code };
+    throw error;
+  }
 }
