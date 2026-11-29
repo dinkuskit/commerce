@@ -749,6 +749,8 @@ test("failed association claim makes no payment session or inventory hold", asyn
   await assert.rejects(() => startCheckout(f.execution, "association-failure-cart", withSyntheticCheckoutContact(cart)), /association CAS unavailable/);
   assert.equal(f.sessions.size, 0);
   assert.equal(f.holds.size, 0);
+  assert.equal(saved.attempts.length, 1);
+  assert.equal(saved.attempts[0].phase, "reserving");
 });
 
 test("association storage rejects malformed and stored-key-mismatched records", async () => {

@@ -992,8 +992,12 @@ test("a stored v0.8.0 backorder policy loads and updates through a versioned ada
   assert.equal(updated.changed, true);
   assert.equal(updated.policy.allowBackorders, false);
   assert.equal(updated.policy.recordKind, "catalog-backorder-policy");
+  assert.equal(updated.policy.recordId, prior.recordId);
   assert.equal(updated.policy.catalogItemId, "item-grill");
   assert.equal((await policies.get("item-grill")).allowBackorders, false);
   const reread = await loadCatalogItemBackorderPolicy(policies, "item-grill");
+  assert.equal(reread.recordKind, "catalog-backorder-policy");
+  assert.equal(reread.recordId, "item-grill");
+  assert.equal(reread.catalogItemId, "item-grill");
   assert.equal(reread.allowBackorders, false);
 });

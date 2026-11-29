@@ -7,7 +7,7 @@ import { composeCheckoutPricing, taxAddress } from "./pricing.js";
 import { handOffPaidOrder, type PaidOrderHandoffResult } from "./paid-orders.js";
 import { cut, lineOptions } from "../../shared/line-text.js";
 import { CHECKOUT_PRICING_SCHEMA, CHECKOUT_VARIANT_SELECTION_SCHEMA } from "./types.js";
-import type { AddonAnswer, AddonUse, CartLine, CheckoutAttempt, CheckoutExecution, CheckoutRecord, CheckoutLine, CheckoutVariantSelectionSnapshot, PaymentOutcome, PaymentSession, StockRequest } from "./types.js";
+import type { AddonAnswer, AddonUse, CartLine, CheckoutAttempt, CheckoutExecution, CheckoutPaymentAssociation, CheckoutRecord, CheckoutLine, CheckoutVariantSelectionSnapshot, PaymentOutcome, PaymentSession, StockRequest } from "./types.js";
 import {
   captureCheckoutContact,
   CheckoutContactError,
@@ -165,13 +165,29 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
       continue;
     }
     if (e.paymentAssociations) {
-      // An unclaimed attempt must not be driven: take it back out before retrying or failing.
+      const association: CheckoutPaymentAssociation = {
+        recordKind: "checkout-payment-association",
+        attemptId: attempt.attemptId,
+        cartId,
+        bindingRef: attempt.payment.bindingRef,
+      };
+      // True when the stored row is this attempt's association. A resumed start
+      // can be inside Inventory.reserve while the phase is still "reserving",
+      // so the phase alone cannot prove the attempt is free to delete.
+      const ownsAttempt = async (): Promise<boolean> => {
+        const port = e.paymentAssociations;
+        if (!port || typeof port.get !== "function") return false;
+        const existing = await port.get(attempt.attemptId);
+        return !!existing && sameAssociation(existing, association);
+      };
+      // Drop the append only after a deterministic miss with no matching association.
       const removeAppended = async (): Promise<boolean> => {
         for (let undo = 0; undo < 20; undo++) {
           const latest = await e.store.read(cartId);
           const mine = latest?.record.attempts.find(a => a.attemptId === attempt.attemptId);
           if (!latest || !mine) return true;
           if (mine.phase !== "reserving" || mine.session || mine.order) return false;
+          if (await ownsAttempt()) return false;
           const attempts = latest.record.attempts.filter(a => a.attemptId !== attempt.attemptId);
           // A library start on a missing cart stored only this attempt. Leaving
           // `{ attempts: [] }` with no cart is not a record read() accepts, so
@@ -186,18 +202,23 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
       };
       let claimed: boolean;
       try {
-        claimed = await e.paymentAssociations.claim({
-          recordKind: "checkout-payment-association",
-          attemptId: attempt.attemptId,
-          cartId,
-          bindingRef: attempt.payment.bindingRef,
-        });
+        claimed = await e.paymentAssociations.claim(association);
       } catch (error) {
-        await removeAppended().catch(() => false);
+        // A thrown claim leaves ownership unknown. Keep the attempt: a resumed
+        // start may already have claimed it and entered Inventory.reserve.
         throw error;
       }
       if (!claimed) {
-        if (!await removeAppended()) fail("Checkout contention; retry");
+        // False is a miss only when no stored row matches this attempt. The
+        // association port reports that same row as claimed, so a false result
+        // while the row matches means another driver owns it and must drive it.
+        // A different cart on this attempt id is a real miss: nobody can reserve
+        // under that row, so the append can be removed and retried.
+        if (await ownsAttempt()) return drive(e, cartId, attempt.attemptId, true);
+        if (!await removeAppended()) {
+          if (await ownsAttempt()) return drive(e, cartId, attempt.attemptId, true);
+          fail("Checkout contention; retry");
+        }
         continue;
       }
     }
@@ -222,24 +243,26 @@ export async function reconcileCheckout(
   return drive(e, cartId, attemptId, false, wake);
 }
 
+function sameAssociation(existing: CheckoutPaymentAssociation, expected: CheckoutPaymentAssociation): boolean {
+  return existing.recordKind === expected.recordKind &&
+    existing.attemptId === expected.attemptId &&
+    existing.cartId === expected.cartId &&
+    existing.bindingRef === expected.bindingRef;
+}
+
 /** True when this driver may reserve stock or open a payment session. */
 async function claimedForDrive(e: CheckoutExecution, cartId: string, attempt: CheckoutAttempt): Promise<boolean> {
   const port = e.paymentAssociations;
   if (!port) return true;
-  const expected = {
-    recordKind: "checkout-payment-association" as const,
+  const expected: CheckoutPaymentAssociation = {
+    recordKind: "checkout-payment-association",
     attemptId: attempt.attemptId,
     cartId,
     bindingRef: attempt.payment.bindingRef,
   };
   if (typeof port.get === "function") {
     const existing = await port.get(attempt.attemptId);
-    if (existing) {
-      return existing.recordKind === expected.recordKind &&
-        existing.attemptId === expected.attemptId &&
-        existing.cartId === expected.cartId &&
-        existing.bindingRef === expected.bindingRef;
-    }
+    if (existing) return sameAssociation(existing, expected);
   }
   return port.claim(expected);
 }

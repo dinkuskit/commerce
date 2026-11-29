@@ -584,7 +584,7 @@ test('a resumed start reserves and opens payment only after the association clai
   assert.equal(associations.size, 1);
 });
 
-test('a resumed start does not reserve or open payment when the association claim fails, and the new cart stays readable', async t => {
+test('a thrown association claim reserves nothing and keeps the appended attempt for a later start', async t => {
   const f = setup(t);
   let claims = 0;
   let release, markSecond;
@@ -616,12 +616,15 @@ test('a resumed start does not reserve or open payment when the association clai
   assert.equal(f.counts().reserveCalls, 0);
   assert.equal(f.sessions.size, 0);
   assert.equal(f.holds.size, 0);
-  assert.equal(await f.execution.store.read('guest-cart'), null);
+  const kept = await f.execution.store.read('guest-cart');
+  assert.equal(kept.record.attempts.length, 1);
+  assert.equal(kept.record.attempts[0].phase, 'reserving');
   f.execution.paymentAssociations = {
     async get() { return null; },
     async claim() { return true; },
   };
   const started = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart));
+  assert.equal(started.attemptId, kept.record.attempts[0].attemptId);
   assert.equal(started.phase, 'paying');
   assert.equal(f.holds.size, 1);
   assert.equal(f.sessions.size, 1);
@@ -648,6 +651,128 @@ test('rolling back the only attempt on a previously absent cart leaves storage r
   const started = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart));
   assert.equal(started.phase, 'paying');
   assert.equal((await f.execution.store.read('guest-cart')).record.attempts.length, 1);
+});
+
+test('a thrown claim keeps an attempt another driver has already started reserving', async t => {
+  const f = setup(t);
+  const associations = new Map();
+  let claims = 0;
+  let releaseAppender;
+  let releaseReserve;
+  let markInReserve;
+  const appenderHeld = new Promise(resolve => { releaseAppender = resolve; });
+  const reserveHeld = new Promise(resolve => { releaseReserve = resolve; });
+  const reserveEntered = new Promise(resolve => { markInReserve = resolve; });
+  f.execution.paymentAssociations = {
+    async get(id) { return structuredClone(associations.get(id) ?? null); },
+    async claim(rec) {
+      claims += 1;
+      if (claims === 1) {
+        await appenderHeld;
+        throw new Error('association claim timed out');
+      }
+      const existing = associations.get(rec.attemptId);
+      if (existing) return existing.cartId === rec.cartId && existing.bindingRef === rec.bindingRef;
+      associations.set(rec.attemptId, structuredClone(rec));
+      return true;
+    },
+  };
+  const reserve = f.inventory.reserve.bind(f.inventory);
+  f.inventory.reserve = async request => {
+    markInReserve(request);
+    await reserveHeld;
+    return reserve(request);
+  };
+  const tracked = [0, 1].map(() => startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart)).then(
+    value => ({ status: 'fulfilled', value }),
+    error => ({ status: 'rejected', error }),
+  ));
+  const inReserve = await Promise.race([
+    reserveEntered,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('resumed start did not enter stock reservation')), 1000)),
+  ]);
+  const during = await f.execution.store.read('guest-cart');
+  assert.equal(during.record.attempts.length, 1);
+  assert.equal(during.record.attempts[0].phase, 'reserving');
+  assert.equal(during.record.attempts[0].attemptId, inReserve.operationId);
+  assert.equal(associations.has(inReserve.operationId), true);
+  assert.equal(f.holds.size, 0);
+  releaseAppender();
+  const appender = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('appender did not reject while stock reservation was in flight')), 1000);
+    for (const promise of tracked) {
+      promise.then(result => {
+        if (result.status !== 'rejected') return;
+        clearTimeout(timer);
+        resolve(result);
+      });
+    }
+  });
+  assert.match(appender.error.message, /association claim timed out/);
+  const kept = await f.execution.store.read('guest-cart');
+  assert.equal(kept.record.attempts.length, 1);
+  assert.equal(kept.record.attempts[0].attemptId, inReserve.operationId);
+  assert.equal(kept.record.attempts[0].phase, 'reserving');
+  assert.equal(associations.size, 1);
+  releaseReserve();
+  const settled = await Promise.all(tracked);
+  const fulfilled = settled.filter(result => result.status === 'fulfilled');
+  const rejected = settled.filter(result => result.status === 'rejected');
+  assert.equal(fulfilled.length, 1);
+  assert.equal(rejected.length, 1);
+  assert.equal(fulfilled[0].value.attemptId, inReserve.operationId);
+  assert.equal(fulfilled[0].value.phase, 'paying');
+  assert.equal(f.holds.size, 1);
+  assert.equal(f.holds.get(inReserve.operationId).state, 'reserved');
+  assert.equal(f.sessions.size, 1);
+  const done = await f.execution.store.read('guest-cart');
+  assert.equal(done.record.attempts.length, 1);
+  assert.equal(done.record.attempts[0].attemptId, inReserve.operationId);
+  assert.equal(done.record.attempts[0].phase, 'paying');
+  assert.equal(associations.size, 1);
+});
+
+test('a false claim drives the attempt when the stored association matches it', async t => {
+  const f = setup(t);
+  const associations = new Map();
+  f.execution.paymentAssociations = {
+    async get(id) { return structuredClone(associations.get(id) ?? null); },
+    async claim(rec) {
+      associations.set(rec.attemptId, structuredClone(rec));
+      return false;
+    },
+  };
+  const started = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart));
+  assert.equal(started.phase, 'paying');
+  assert.equal(f.holds.size, 1);
+  assert.equal(f.sessions.size, 1);
+  assert.equal(associations.has(started.attemptId), true);
+  const stored = await f.execution.store.read('guest-cart');
+  assert.equal(stored.record.attempts.length, 1);
+  assert.equal(stored.record.attempts[0].attemptId, started.attemptId);
+  assert.equal(stored.record.attempts[0].phase, 'paying');
+});
+
+test('a false claim rolls back when the association belongs to a different attempt', async t => {
+  const f = setup(t);
+  f.execution.paymentAssociations = {
+    async get() {
+      return {
+        recordKind: 'checkout-payment-association',
+        attemptId: 'other-attempt',
+        cartId: 'other-cart',
+        bindingRef: 'stripe-test-binding',
+      };
+    },
+    async claim() { return false; },
+  };
+  await assert.rejects(
+    startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart)),
+    /Checkout contention; retry/,
+  );
+  assert.equal(f.holds.size, 0);
+  assert.equal(f.sessions.size, 0);
+  assert.equal(await f.execution.store.read('guest-cart'), null);
 });
 
 test('a v0.8.0 stored checkout aggregate with an existing attempt loads and updates', async t => {
@@ -691,7 +816,12 @@ test('a v0.8.0 stored checkout aggregate with an existing attempt loads and upda
   const paid = await reconcileCheckout(f.execution, 'legacy-cart', attemptId);
   assert.equal(paid.phase, 'paid');
   assert.equal(paid.order.attemptId, attemptId);
-  assert.equal((await f.execution.store.read('legacy-cart')).record.attempts[0].phase, 'paid');
+  assert.deepEqual(paid.cart, lines);
+  const updated = await f.execution.store.read('legacy-cart');
+  assert.equal(updated.record.attempts.length, 1);
+  assert.equal(updated.record.attempts[0].attemptId, attemptId);
+  assert.equal(updated.record.attempts[0].phase, 'paid');
+  assert.deepEqual(updated.record.cart.lines, lines);
 });
 
 test('confirming an unchanged open session does not consume a cart version', async t => {
