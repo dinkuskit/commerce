@@ -1,15 +1,39 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
 import test from "node:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import BetterSqlite3 from "better-sqlite3";
+import { PluginStorageRepository } from "emdash";
+import { Kysely, SqliteDialect } from "kysely";
 
 import {
+  CATALOG_COLLECTION,
+  COMMERCE_PLUGIN_ID,
   InventorySetupError,
+  MANAGED_SKU_REGISTRATION_CLAIMS_COLLECTION,
+  STOREFRONT_OUT_OF_STOCK_LISTING_COLLECTION,
+  STORE_INVENTORY_CONFIGURATIONS_COLLECTION,
   configureCatalogItemInventory,
+  createCatalogItem,
   createStoreInventoryConfiguration,
   loadOutOfStockListing,
   loadStoreInventoryConfiguration,
   setOutOfStockListing,
   storeInventoryConfigurationUniqueIndexName,
 } from "../../../dist/index.js";
+import {
+  initializeCatalogDatabase,
+  initializeClaimDatabase,
+  initializeStoreInventoryConfigurationDatabase,
+  openCatalogRepository,
+  openClaimRepository,
+  openStoreInventoryConfigurationRepository,
+  readCatalogItems,
+  readClaimRecords,
+  readStoreInventoryConfigurations,
+} from "../../integration/sqlite-fixture.mjs";
 
 const binding = {
   providerRef: "dinkuskit.inventory",
@@ -518,4 +542,418 @@ test("a partial out-of-stock listing save keeps a concurrent catalog choice", as
   assert.equal(hidden.listing.offCatalog, true);
   assert.equal(storage.records.get(recordId).hideOutOfStock, true);
   assert.equal(storage.records.get(recordId).offCatalog, true);
+});
+
+function openOutOfStockListingRepository(databasePath) {
+  const database = new BetterSqlite3(databasePath);
+  database.pragma("journal_mode = WAL");
+  database.pragma("busy_timeout = 5000");
+  const db = new Kysely({ dialect: new SqliteDialect({ database }) });
+  const storage = new PluginStorageRepository(
+    db,
+    COMMERCE_PLUGIN_ID,
+    STOREFRONT_OUT_OF_STOCK_LISTING_COLLECTION,
+    [],
+  );
+  return { db, storage };
+}
+
+function readStoredRows(databasePath, collection) {
+  const sqlite = new BetterSqlite3(databasePath, { readonly: true });
+  try {
+    return sqlite.prepare(
+      "SELECT id, data, revision FROM _plugin_storage WHERE plugin_id = ? AND collection = ? ORDER BY id",
+    ).all(COMMERCE_PLUGIN_ID, collection);
+  } finally {
+    sqlite.close();
+  }
+}
+
+function insertStoredRow(databasePath, collection, id, data, revision) {
+  const sqlite = new BetterSqlite3(databasePath);
+  sqlite.prepare(
+    "INSERT INTO _plugin_storage (plugin_id, collection, id, data, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  ).run(
+    COMMERCE_PLUGIN_ID,
+    collection,
+    id,
+    JSON.stringify(data),
+    revision,
+    "2026-08-01T00:00:00.000Z",
+    "2026-08-01T00:00:00.000Z",
+  );
+  sqlite.close();
+}
+
+function persistedInventorySnapshot(databasePath) {
+  return {
+    configurations: readStoredRows(databasePath, STORE_INVENTORY_CONFIGURATIONS_COLLECTION),
+    catalog: readStoredRows(databasePath, CATALOG_COLLECTION),
+    listings: readStoredRows(databasePath, STOREFRONT_OUT_OF_STOCK_LISTING_COLLECTION),
+    claims: readStoredRows(databasePath, MANAGED_SKU_REGISTRATION_CLAIMS_COLLECTION),
+  };
+}
+
+async function createRealInventoryDatabase(t, prefix) {
+  const directory = await mkdtemp(join(tmpdir(), prefix));
+  t.after(() => rm(directory, { force: true, recursive: true }));
+  const databasePath = join(directory, "commerce.db");
+  initializeCatalogDatabase(databasePath);
+  initializeClaimDatabase(databasePath);
+  initializeStoreInventoryConfigurationDatabase(databasePath);
+  return databasePath;
+}
+
+function openRealInventoryRepositories(t, databasePath) {
+  const catalog = openCatalogRepository(databasePath);
+  const claims = openClaimRepository(databasePath);
+  const configurations = openStoreInventoryConfigurationRepository(databasePath);
+  const listings = openOutOfStockListingRepository(databasePath);
+  t.after(() => Promise.all([
+    catalog.db.destroy(),
+    claims.db.destroy(),
+    configurations.db.destroy(),
+    listings.db.destroy(),
+  ]));
+  return { catalog, claims, configurations, listings };
+}
+
+function preUpgradeCatalogItem(itemId, sku, inventorySkuId) {
+  return {
+    recordKind: "catalog-item",
+    itemId,
+    commandId: `cmd:${itemId}`,
+    creationIntent: { manageStock: true },
+    kind: "simple-product",
+    name: sku,
+    sku,
+    skuKey: sku,
+    stockManagement: {
+      mode: "managed",
+      status: "active",
+      inventorySkuId,
+    },
+    state: "draft",
+    createdAt: "2026-08-01T00:00:00.000Z",
+  };
+}
+
+test("real sqlite fresh install persists the inventory binding, sku identity, and listing choice", async (t) => {
+  const databasePath = await createRealInventoryDatabase(t, "commerce-inventory-fresh-");
+  const { catalog, claims, configurations, listings } = openRealInventoryRepositories(t, databasePath);
+  const created = await createCatalogItem(
+    catalog.storage,
+    {
+      commandId: "cmd:fresh-install-grill",
+      name: "Fresh Install Grill",
+      sku: "FRESH-INSTALL-GRILL",
+      manageStock: true,
+    },
+    {
+      createId: () => "catalog-fresh-install-grill",
+      now: () => new Date("2026-08-30T00:00:00.000Z"),
+    },
+  );
+  const configured = await createStoreInventoryConfiguration(
+    configurations.storage,
+    binding,
+    configurationOptions({
+      createRecordId: () => "configuration-fresh-install",
+      createSiteId: () => "site-fresh-install",
+      now: () => new Date("2026-08-30T01:00:00.000Z"),
+    }),
+  );
+  const registered = await configureCatalogItemInventory(
+    {
+      catalog: catalog.storage,
+      configurations: configurations.storage,
+      claims: claims.storage,
+    },
+    { catalogItemId: created.item.itemId },
+    {
+      createClaimRecordId: () => "claim-fresh-install",
+      createOperationId: () => "operation-fresh-install",
+      now: () => new Date("2026-08-30T02:00:00.000Z"),
+      resolveProvider: async (configuration) => {
+        assert.equal(configuration.siteId, "site-fresh-install");
+        assert.deepEqual(configuration.binding, binding);
+        return {
+          async registerManagedSku(registration) {
+            return {
+              outcome: "registered",
+              inventorySku: {
+                inventorySkuId: "inventory-fresh-install-grill",
+                sku: registration.request.sku,
+                displayName: registration.request.displayNameIfNew,
+              },
+            };
+          },
+        };
+      },
+    },
+  );
+  const listing = await setOutOfStockListing(
+    listings.storage,
+    { hideOutOfStock: true, offCatalog: true },
+    { now: () => new Date("2026-08-30T03:00:00.000Z") },
+  );
+
+  assert.equal(configured.outcome, "created");
+  assert.equal(registered.outcome, "inventory-active");
+  assert.equal(registered.item.stockManagement.inventorySkuId, "inventory-fresh-install-grill");
+  assert.equal(listing.changed, true);
+  assert.equal(listing.listing.hideOutOfStock, true);
+  assert.equal(listing.listing.offCatalog, true);
+
+  const configurationRows = readStoredRows(databasePath, STORE_INVENTORY_CONFIGURATIONS_COLLECTION);
+  assert.equal(configurationRows.length, 1);
+  assert.equal(configurationRows[0].id, "configuration-fresh-install");
+  const storedConfiguration = JSON.parse(configurationRows[0].data);
+  assert.equal(storedConfiguration.siteId, "site-fresh-install");
+  assert.deepEqual(storedConfiguration.binding, binding);
+  assert.equal(storedConfiguration.configuredAt, "2026-08-30T01:00:00.000Z");
+
+  const items = readCatalogItems(databasePath);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].itemId, "catalog-fresh-install-grill");
+  assert.equal(items[0].sku, "FRESH-INSTALL-GRILL");
+  assert.equal(items[0].skuKey, "FRESH-INSTALL-GRILL");
+  assert.deepEqual(items[0].stockManagement, {
+    mode: "managed",
+    status: "active",
+    inventorySkuId: "inventory-fresh-install-grill",
+  });
+
+  const claimsRows = readClaimRecords(databasePath);
+  assert.equal(claimsRows.length, 1);
+  assert.equal(claimsRows[0].catalogItemId, "catalog-fresh-install-grill");
+  assert.equal(claimsRows[0].request.sku, "FRESH-INSTALL-GRILL");
+  assert.equal(claimsRows[0].request.poolId, binding.poolId);
+
+  const listingRows = readStoredRows(databasePath, STOREFRONT_OUT_OF_STOCK_LISTING_COLLECTION);
+  assert.equal(listingRows.length, 1);
+  assert.equal(listingRows[0].id, "active");
+  const storedListing = JSON.parse(listingRows[0].data);
+  assert.equal(storedListing.recordKind, "storefront-out-of-stock-listing");
+  assert.equal(storedListing.hideOutOfStock, true);
+  assert.equal(storedListing.offCatalog, true);
+  assert.equal(storedListing.updatedAt, "2026-08-30T03:00:00.000Z");
+  assert.deepEqual(readStoreInventoryConfigurations(databasePath), [storedConfiguration]);
+});
+
+test("real sqlite v0.8.0 state preserves bindings, sku identities, and listing choices", async (t) => {
+  const databasePath = await createRealInventoryDatabase(t, "commerce-inventory-v080-");
+  const legacyBinding = {
+    providerRef: "dinkuskit.inventory",
+    poolId: "pool-v080",
+    defaultFulfillmentLocationId: "murphy-nc",
+  };
+  insertStoredRow(databasePath, STORE_INVENTORY_CONFIGURATIONS_COLLECTION, "configuration-v080", {
+    recordKind: "store-inventory-configuration",
+    recordId: "configuration-v080",
+    configurationKey: "active",
+    binding: legacyBinding,
+    configuredAt: "2026-08-01T00:00:00.000Z",
+    updatedAt: "2026-08-01T00:00:00.000Z",
+  }, "v080-configuration");
+  insertStoredRow(
+    databasePath,
+    CATALOG_COLLECTION,
+    "item-grill",
+    preUpgradeCatalogItem("item-grill", "SMOKY-GRILL", "inventory-sku-grill"),
+    "v080-grill",
+  );
+  insertStoredRow(
+    databasePath,
+    CATALOG_COLLECTION,
+    "item-tongs",
+    preUpgradeCatalogItem("item-tongs", "SMOKY-TONGS", "inventory-sku-tongs"),
+    "v080-tongs",
+  );
+  insertStoredRow(databasePath, STOREFRONT_OUT_OF_STOCK_LISTING_COLLECTION, "active", {
+    recordKind: "storefront-out-of-stock-listing",
+    recordId: "active",
+    hideOutOfStock: false,
+    offCatalog: true,
+    updatedAt: "2026-08-01T00:00:00.000Z",
+  }, "v080-listing");
+  const seeded = persistedInventorySnapshot(databasePath);
+  assert.equal(Object.hasOwn(JSON.parse(seeded.configurations[0].data), "siteId"), false);
+  assert.equal(seeded.catalog.length, 2);
+  assert.equal(JSON.parse(seeded.listings[0].data).offCatalog, true);
+
+  const { catalog, claims, configurations, listings } = openRealInventoryRepositories(t, databasePath);
+  const refused = await createStoreInventoryConfiguration(
+    configurations.storage,
+    {
+      providerRef: "other.inventory",
+      poolId: "pool-other",
+      defaultFulfillmentLocationId: "other-dock",
+    },
+    configurationOptions({
+      createRecordId: () => {
+        throw new Error("mismatched provider must not mint a configuration row");
+      },
+      createSiteId: () => {
+        throw new Error("mismatched provider must not mint a site id");
+      },
+    }),
+  );
+  assert.equal(refused.outcome, "migration-required");
+  assert.equal(refused.configuration.siteId, "");
+  assert.equal(refused.configuration.recordId, "configuration-v080");
+  assert.deepEqual(refused.configuration.binding, legacyBinding);
+  assert.deepEqual(persistedInventorySnapshot(databasePath), seeded);
+
+  const repaired = await createStoreInventoryConfiguration(
+    configurations.storage,
+    legacyBinding,
+    configurationOptions({
+      createRecordId: () => {
+        throw new Error("site repair must keep the stored configuration row");
+      },
+      createSiteId: () => "site-repaired-from-v080",
+      now: () => new Date("2026-11-30T00:00:00.000Z"),
+    }),
+  );
+  assert.equal(repaired.outcome, "existing");
+  assert.equal(repaired.configuration.siteId, "site-repaired-from-v080");
+  assert.equal(repaired.configuration.recordId, "configuration-v080");
+  assert.equal(repaired.configuration.configuredAt, "2026-08-01T00:00:00.000Z");
+  assert.equal(repaired.configuration.updatedAt, "2026-11-30T00:00:00.000Z");
+  assert.deepEqual(repaired.configuration.binding, legacyBinding);
+  const repairedRows = readStoredRows(databasePath, STORE_INVENTORY_CONFIGURATIONS_COLLECTION);
+  assert.equal(repairedRows.length, 1);
+  assert.equal(repairedRows[0].id, "configuration-v080");
+  assert.notEqual(repairedRows[0].revision, "v080-configuration");
+  const repairedConfiguration = JSON.parse(repairedRows[0].data);
+  assert.equal(repairedConfiguration.siteId, "site-repaired-from-v080");
+  assert.deepEqual(repairedConfiguration.binding, legacyBinding);
+  assert.deepEqual(
+    readStoredRows(databasePath, CATALOG_COLLECTION),
+    seeded.catalog,
+  );
+  assert.deepEqual(
+    readStoredRows(databasePath, STOREFRONT_OUT_OF_STOCK_LISTING_COLLECTION),
+    seeded.listings,
+  );
+
+  let providerCalls = 0;
+  for (const itemId of ["item-grill", "item-tongs"]) {
+    const reopened = await configureCatalogItemInventory(
+      {
+        catalog: catalog.storage,
+        configurations: configurations.storage,
+        claims: claims.storage,
+      },
+      { catalogItemId: itemId },
+      {
+        resolveProvider: async () => {
+          providerCalls += 1;
+          throw new Error("provider must stay unused");
+        },
+      },
+    );
+    assert.equal(reopened.outcome, "inventory-active");
+  }
+  assert.equal(providerCalls, 0);
+  assert.deepEqual(readStoredRows(databasePath, CATALOG_COLLECTION), seeded.catalog);
+  assert.deepEqual(readClaimRecords(databasePath), []);
+  const identities = readCatalogItems(databasePath).map((item) => ({
+    itemId: item.itemId,
+    sku: item.sku,
+    skuKey: item.skuKey,
+    inventorySkuId: item.stockManagement.inventorySkuId,
+  }));
+  assert.deepEqual(identities, [
+    {
+      itemId: "item-grill",
+      sku: "SMOKY-GRILL",
+      skuKey: "SMOKY-GRILL",
+      inventorySkuId: "inventory-sku-grill",
+    },
+    {
+      itemId: "item-tongs",
+      sku: "SMOKY-TONGS",
+      skuKey: "SMOKY-TONGS",
+      inventorySkuId: "inventory-sku-tongs",
+    },
+  ]);
+
+  const racer = openOutOfStockListingRepository(databasePath);
+  t.after(() => racer.db.destroy());
+  let raced = false;
+  const getVersioned = listings.storage.getVersioned.bind(listings.storage);
+  listings.storage.getVersioned = async (id) => {
+    const row = await getVersioned(id);
+    if (!raced && row && id === "active") {
+      raced = true;
+      // Return the pre-write revision so the in-flight save loses compare-and-set and retries.
+      await racer.storage.put("active", {
+        recordKind: "storefront-out-of-stock-listing",
+        recordId: "active",
+        hideOutOfStock: false,
+        offCatalog: true,
+        updatedAt: "2026-11-30T01:00:00.000Z",
+      });
+    }
+    return row;
+  };
+  let conflicts = 0;
+  const compareAndSet = listings.storage.compareAndSet.bind(listings.storage);
+  listings.storage.compareAndSet = async (...args) => {
+    const result = await compareAndSet(...args);
+    if (!result.applied) conflicts += 1;
+    return result;
+  };
+  const updatedListing = await setOutOfStockListing(
+    listings.storage,
+    { hideOutOfStock: true },
+    { now: () => new Date("2026-11-30T02:00:00.000Z") },
+  );
+  assert.equal(raced, true);
+  assert.equal(conflicts, 1);
+  assert.equal(updatedListing.changed, true);
+  assert.equal(updatedListing.listing.hideOutOfStock, true);
+  assert.equal(updatedListing.listing.offCatalog, true);
+  const listingRows = readStoredRows(databasePath, STOREFRONT_OUT_OF_STOCK_LISTING_COLLECTION);
+  assert.equal(listingRows.length, 1);
+  const storedListing = JSON.parse(listingRows[0].data);
+  assert.equal(storedListing.hideOutOfStock, true);
+  assert.equal(storedListing.offCatalog, true);
+  assert.equal(storedListing.updatedAt, "2026-11-30T02:00:00.000Z");
+  assert.notEqual(listingRows[0].revision, "v080-listing");
+  assert.deepEqual(readStoredRows(databasePath, CATALOG_COLLECTION), seeded.catalog);
+  assert.deepEqual(
+    readStoredRows(databasePath, STORE_INVENTORY_CONFIGURATIONS_COLLECTION),
+    repairedRows,
+  );
+
+  const preserved = persistedInventorySnapshot(databasePath);
+  const refusedAgain = await createStoreInventoryConfiguration(
+    configurations.storage,
+    {
+      providerRef: "other.inventory",
+      poolId: "pool-other",
+      defaultFulfillmentLocationId: "other-dock",
+    },
+    configurationOptions({
+      createRecordId: () => {
+        throw new Error("mismatched provider must not replace the repaired row");
+      },
+      createSiteId: () => {
+        throw new Error("mismatched provider must not replace the repaired site id");
+      },
+    }),
+  );
+  assert.equal(refusedAgain.outcome, "migration-required");
+  assert.equal(refusedAgain.configuration.siteId, "site-repaired-from-v080");
+  assert.deepEqual(refusedAgain.configuration.binding, legacyBinding);
+  assert.deepEqual(persistedInventorySnapshot(databasePath), preserved);
+  const loaded = await loadStoreInventoryConfiguration(configurations.storage);
+  const loadedListing = await loadOutOfStockListing(listings.storage);
+  assert.equal(loaded.siteId, "site-repaired-from-v080");
+  assert.deepEqual(loaded.binding, legacyBinding);
+  assert.equal(loadedListing.hideOutOfStock, true);
+  assert.equal(loadedListing.offCatalog, true);
 });
