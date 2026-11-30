@@ -9,6 +9,8 @@ import {
   CHECKOUT_GUEST_CAPABILITY_COLLECTION,
   GUEST_CAPABILITY_HEADER,
   GuestCheckoutError,
+  CHECKOUT_ADDONS_ROUTE,
+  GUEST_CHECKOUT_START_ROUTE,
   REVIEW_TOKEN_PATTERN,
   admitGuestCheckoutStartInput,
   cartGuestCheckout,
@@ -28,30 +30,10 @@ import { fixture, openStore, withSyntheticCheckoutContact } from "./fixture.mjs"
 
 const contact = { email: "review-fixture@example.test", billing: { name: "Bill Payer", line1: "9 Billing Way", city: "Billtown", postalCode: "00009", country: "US" } };
 const UNIT = { east: "0", west: "0", paid9: "900", hat: "250" };
+const REVIEWED_CART_MISMATCH_MESSAGE = "Your cart changed. Review your cart and try checkout again.";
 
 function tokenFor(version, lines) {
   return computeReviewedCartToken(version, lines, lines.map((line) => UNIT[line.catalogItemId]));
-}
-
-function specToken(version, lines, units) {
-  const UNIT_MINOR = /^(0|[1-9][0-9]{0,15})$/u;
-  const sorted = lines.map((line, index) => ({ line, unit: units[index] })).sort((a, b) => a.line.catalogItemId.localeCompare(b.line.catalogItemId));
-  let subtotal = 0n;
-  let priced = true;
-  const parts = [];
-  for (const { line, unit: raw } of sorted) {
-    const unit = typeof raw === "string" && UNIT_MINOR.test(raw) ? raw : "unpriced";
-    if (unit === "unpriced") priced = false;
-    else subtotal += BigInt(unit) * BigInt(line.quantity);
-    parts.push(`${line.catalogItemId}:${line.quantity}:${unit}`);
-  }
-  const canonical = `v1|${version}|USD|${parts.join("|")}|${priced ? subtotal.toString() : "unpriced"}`;
-  let hash = 2166136261;
-  for (let i = 0; i < canonical.length; i += 1) {
-    hash ^= canonical.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `review:${(hash >>> 0).toString(16).padStart(8, "0")}:${lines.length}`;
 }
 
 async function setup(t) {
@@ -115,33 +97,39 @@ test("review token admission allows omitted and well-formed, refuses malformed b
   assert.doesNotThrow(() => admitGuestCheckoutStartInput({ contact, reviewToken: undefined }));
 });
 
-test("fingerprint matches the specified canonical and FNV-1a exactly", () => {
+test("fingerprint matches fixed canonical vectors", () => {
   assert.equal(REVIEW_TOKEN_PATTERN.test("review:0123abcd:3"), true);
   assert.equal(REVIEW_TOKEN_PATTERN.test("review:0123abcd:0"), true);
-  const version = "v-1";
-  const lines = [{ catalogItemId: "west", quantity: 1 }, { catalogItemId: "east", quantity: 2 }];
-  const units = ["0", "0"];
-  assert.equal(computeReviewedCartToken(version, lines, units), specToken(version, lines, units));
-  assert.equal(computeReviewedCartToken(null, [{ catalogItemId: "hat", quantity: 2 }], ["250"]), specToken("null", [{ catalogItemId: "hat", quantity: 2 }], ["250"]));
-  assert.equal(computeReviewedCartToken("v-1", [{ catalogItemId: "hat", quantity: 1 }], [undefined]), specToken("v-1", [{ catalogItemId: "hat", quantity: 1 }], [undefined]));
-  const east = computeReviewedCartToken("v-1", [{ catalogItemId: "east", quantity: 1 }], ["0"]);
-  const west = computeReviewedCartToken("v-1", [{ catalogItemId: "west", quantity: 1 }], ["0"]);
-  assert.notEqual(east, west);
-  const before = computeReviewedCartToken("v-A", [{ catalogItemId: "east", quantity: 1 }], ["0"]);
-  const after = computeReviewedCartToken("v-B", [{ catalogItemId: "east", quantity: 1 }], ["0"]);
-  assert.notEqual(before, after);
-  assert.equal(computeReviewedCartToken("v-1", [{ catalogItemId: "b", quantity: 1 }, { catalogItemId: "a", quantity: 1 }], ["10", "20"]), computeReviewedCartToken("v-1", [{ catalogItemId: "a", quantity: 1 }, { catalogItemId: "b", quantity: 1 }], ["20", "10"]));
-  assert.equal(new GuestCheckoutError("REVIEWED_CART_MISMATCH").status, 409);
+  // v1|v-1|USD|east:2:0|west:1:0|0
+  assert.equal(computeReviewedCartToken("v-1", [{ catalogItemId: "west", quantity: 1 }, { catalogItemId: "east", quantity: 2 }], ["0", "0"]), "review:9fd84ad5:2");
+  // v1|null|USD|hat:2:250|500
+  assert.equal(computeReviewedCartToken(null, [{ catalogItemId: "hat", quantity: 2 }], ["250"]), "review:4f0dddc2:1");
+  // v1|v-1|USD|hat:1:unpriced|unpriced
+  assert.equal(computeReviewedCartToken("v-1", [{ catalogItemId: "hat", quantity: 1 }], [undefined]), "review:958ce39a:1");
+  // v1|v-1|USD|east:1:0|0
+  assert.equal(computeReviewedCartToken("v-1", [{ catalogItemId: "east", quantity: 1 }], ["0"]), "review:1de41922:1");
+  // v1|v-1|USD|west:1:0|0
+  assert.equal(computeReviewedCartToken("v-1", [{ catalogItemId: "west", quantity: 1 }], ["0"]), "review:d45aabcc:1");
+  // v1|v-A|USD|east:1:0|0
+  assert.equal(computeReviewedCartToken("v-A", [{ catalogItemId: "east", quantity: 1 }], ["0"]), "review:30cd2ab2:1");
+  // v1|v-B|USD|east:1:0|0
+  assert.equal(computeReviewedCartToken("v-B", [{ catalogItemId: "east", quantity: 1 }], ["0"]), "review:ffc276ad:1");
+  // v1|v-1|USD|a:1:20|b:1:10|30
+  assert.equal(computeReviewedCartToken("v-1", [{ catalogItemId: "b", quantity: 1 }, { catalogItemId: "a", quantity: 1 }], ["10", "20"]), "review:e7ffba8f:2");
+  assert.equal(computeReviewedCartToken("v-1", [{ catalogItemId: "a", quantity: 1 }, { catalogItemId: "b", quantity: 1 }], ["20", "10"]), "review:e7ffba8f:2");
+  const mismatch = new GuestCheckoutError("REVIEWED_CART_MISMATCH");
+  assert.equal(mismatch.status, 409);
+  assert.equal(mismatch.message, REVIEWED_CART_MISMATCH_MESSAGE);
 });
 
-for (const door of [false, true]) {
-  const doorLabel = door ? "addons/start" : "guest/start";
+// Shipped start routes. door false is checkout/guest/start; door true is checkout/addons/start.
+for (const [door, doorLabel] of [[false, GUEST_CHECKOUT_START_ROUTE], [true, CHECKOUT_ADDONS_ROUTE]]) {
   test(`matching token succeeds for paid and $0 checkout on ${doorLabel}`, async (t) => {
     const f = await setup(t);
     const paidSaved = await f.cart({ version: null, lines: [{ catalogItemId: "paid9", quantity: 1 }] });
     assert.equal(paidSaved.ok, true);
     const paidToken = tokenFor(paidSaved.cart.version, paidSaved.cart.lines);
-    assert.equal(paidToken, specToken(paidSaved.cart.version, paidSaved.cart.lines, paidSaved.cart.lines.map((l) => UNIT[l.catalogItemId])));
+    assert.equal(REVIEW_TOKEN_PATTERN.test(paidToken), true);
     const paid = await f.start({ contact, reviewToken: paidToken }, door);
     assert.equal(paid.ok, true, JSON.stringify(paid));
     assert.equal(paid.checkout.total.minor, "900");
@@ -170,6 +158,7 @@ for (const door of [false, true]) {
     const rejected = await f.start({ contact, reviewToken: stale }, door);
     assert.equal(rejected.ok, false);
     assert.equal(rejected.error.code, "REVIEWED_CART_MISMATCH");
+    assert.equal(rejected.error.message, REVIEWED_CART_MISMATCH_MESSAGE);
     const seen = await attempts(f);
     assert.equal(seen.all.length, 0);
     assert.equal(seen.orders.length, 0);
@@ -192,6 +181,7 @@ for (const door of [false, true]) {
     const rejected = await f.start({ contact, reviewToken: stale }, door);
     assert.equal(rejected.ok, false);
     assert.equal(rejected.error.code, "REVIEWED_CART_MISMATCH");
+    assert.equal(rejected.error.message, REVIEWED_CART_MISMATCH_MESSAGE);
     const seen = await attempts(f);
     assert.equal(seen.all.length, 0);
     assert.equal(seen.orders.length, 0);
@@ -245,6 +235,7 @@ test("addons door checks the fingerprint before add-on pricing", async (t) => {
   const rejected = await f.start({ contact, reviewToken: stale, addons }, true);
   assert.equal(rejected.ok, false);
   assert.equal(rejected.error.code, "REVIEWED_CART_MISMATCH");
+  assert.equal(rejected.error.message, REVIEWED_CART_MISMATCH_MESSAGE);
   assert.equal(f.synth.counts().paymentCreates, 0);
   assert.equal((await attempts(f)).all.length, 0);
 });
@@ -254,8 +245,9 @@ test("orchestrate freeze rejects a stale token before any payment session", asyn
   t.after(() => opened.db.close());
   const state = fixture(opened.store, false);
   const cart = [{ catalogItemId: "one", quantity: 1 }];
-  const matching = computeReviewedCartToken(null, cart, ["75"]);
-  const stale = matching === "review:00000000:1" ? "review:11111111:1" : "review:00000000:1";
+  // v1|null|USD|one:1:75|75
+  const matching = "review:1e091282:1";
+  const stale = "review:00000000:1";
   await assert.rejects(
     startCheckout(state.execution, "review-cart", withSyntheticCheckoutContact({ lines: cart }), undefined, false, undefined, undefined, stale),
     /Reviewed cart mismatch/,

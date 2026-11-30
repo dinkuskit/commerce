@@ -27,7 +27,7 @@ const MESSAGE_BY_CODE: Record<GuestCheckoutErrorCode, string> = {
   PAYMENTS_UNAVAILABLE: "Payments are unavailable",
   PRODUCT_UNAVAILABLE: "Product unavailable",
   RETRY_REQUIRED: "Retry requires the released attempt identity",
-  REVIEWED_CART_MISMATCH: "Reviewed cart mismatch",
+  REVIEWED_CART_MISMATCH: "Your cart changed. Review your cart and try checkout again.",
   UNAVAILABLE: "Checkout is unavailable",
 };
 
