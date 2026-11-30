@@ -5,6 +5,8 @@ import {
   InventorySetupError,
   configureCatalogItemInventory,
   createStoreInventoryConfiguration,
+  loadOutOfStockListing,
+  loadStoreInventoryConfiguration,
   setOutOfStockListing,
   storeInventoryConfigurationUniqueIndexName,
 } from "../../../dist/index.js";
@@ -244,6 +246,235 @@ test("an incomplete active store configuration can be repaired into one site ide
   assert.equal(stored[0].siteId, left.configuration.siteId);
   assert.equal(typeof stored[0].siteId, "string");
   assert.equal(stored[0].siteId.length > 0, true);
+});
+
+function countWrites(storage) {
+  let writes = 0;
+  const put = storage.put.bind(storage);
+  storage.put = async (...args) => {
+    writes += 1;
+    return put(...args);
+  };
+  return () => writes;
+}
+
+test("a stored binding missing its fulfillment location is refused without replacing provider or pool", async () => {
+  const storage = new MemoryCollection({
+    configurationKey: storeInventoryConfigurationUniqueIndexName("configurationKey"),
+  });
+  const stored = {
+    recordKind: "store-inventory-configuration",
+    recordId: "active-configuration",
+    configurationKey: "active",
+    siteId: "site-kept",
+    binding: {
+      providerRef: "provider-a",
+      poolId: "pool-a",
+    },
+    configuredAt: "2026-08-30T01:00:00.000Z",
+    updatedAt: "2026-08-30T01:00:00.000Z",
+  };
+  storage.records.set("active-configuration", stored);
+  storage.revisions.set("active-configuration", "rev-stored");
+  const before = structuredClone(stored);
+  const writes = countWrites(storage);
+  let siteIds = 0;
+  let caught;
+  try {
+    await createStoreInventoryConfiguration(
+      storage,
+      {
+        providerRef: "provider-b",
+        poolId: "pool-b",
+        defaultFulfillmentLocationId: "loc-b",
+      },
+      configurationOptions({
+        createRecordId: () => "must-not-replace-the-row",
+        createSiteId: () => `site-${++siteIds}`,
+      }),
+    );
+  } catch (error) {
+    caught = error;
+  }
+
+  assert.equal(writes(), 0);
+  assert.equal(siteIds, 0);
+  assert.deepEqual(storage.records.get("active-configuration"), before);
+  assert.equal(storage.records.get("active-configuration").binding.providerRef, "provider-a");
+  assert.equal(storage.records.get("active-configuration").binding.poolId, "pool-a");
+  assert.equal(
+    Object.hasOwn(storage.records.get("active-configuration").binding, "defaultFulfillmentLocationId"),
+    false,
+  );
+  assert.equal(storage.revisions.get("active-configuration"), "rev-stored");
+  assert.equal(caught instanceof InventorySetupError, true);
+  assert.equal(caught.code, "STORAGE_CONSTRAINTS_UNAVAILABLE");
+});
+
+test("missing site identity repairs a matching binding and refuses a different provider and pool", async () => {
+  const storedBinding = {
+    providerRef: "provider-a",
+    poolId: "pool-a",
+    defaultFulfillmentLocationId: "loc-1",
+  };
+  const stored = {
+    recordKind: "store-inventory-configuration",
+    recordId: "active-configuration",
+    configurationKey: "active",
+    binding: storedBinding,
+    configuredAt: "2026-08-30T01:00:00.000Z",
+    updatedAt: "2026-08-30T01:00:00.000Z",
+  };
+  const matching = new MemoryCollection({
+    configurationKey: storeInventoryConfigurationUniqueIndexName("configurationKey"),
+  });
+  matching.records.set("active-configuration", structuredClone(stored));
+  matching.revisions.set("active-configuration", "rev-matching");
+  const matchingWrites = countWrites(matching);
+  const repaired = await createStoreInventoryConfiguration(
+    matching,
+    storedBinding,
+    configurationOptions({
+      createRecordId: () => "must-not-replace-the-row",
+      createSiteId: () => "site-repaired",
+    }),
+  );
+
+  assert.equal(repaired.outcome, "existing");
+  assert.equal(repaired.configuration.siteId, "site-repaired");
+  assert.equal(repaired.configuration.recordId, "active-configuration");
+  assert.deepEqual(repaired.configuration.binding, storedBinding);
+  assert.equal(matchingWrites(), 1);
+  assert.equal(matching.records.get("active-configuration").siteId, "site-repaired");
+  assert.deepEqual(matching.records.get("active-configuration").binding, storedBinding);
+  assert.equal(
+    matching.records.get("active-configuration").configuredAt,
+    "2026-08-30T01:00:00.000Z",
+  );
+
+  const mismatched = new MemoryCollection({
+    configurationKey: storeInventoryConfigurationUniqueIndexName("configurationKey"),
+  });
+  mismatched.records.set("active-configuration", structuredClone(stored));
+  mismatched.revisions.set("active-configuration", "rev-mismatched");
+  const before = structuredClone(mismatched.records.get("active-configuration"));
+  const mismatchedWrites = countWrites(mismatched);
+  let siteIds = 0;
+  const refused = await createStoreInventoryConfiguration(
+    mismatched,
+    {
+      providerRef: "provider-b",
+      poolId: "pool-b",
+      defaultFulfillmentLocationId: "loc-b",
+    },
+    configurationOptions({
+      createRecordId: () => "must-not-replace-the-row",
+      createSiteId: () => `site-${++siteIds}`,
+    }),
+  );
+
+  assert.equal(refused.outcome, "migration-required");
+  assert.deepEqual(refused.configuration.binding, storedBinding);
+  assert.equal(refused.configuration.siteId, "");
+  assert.equal(siteIds, 0);
+  assert.equal(mismatchedWrites(), 0);
+  assert.deepEqual(mismatched.records.get("active-configuration"), before);
+  assert.equal(mismatched.records.get("active-configuration").binding.providerRef, "provider-a");
+  assert.equal(mismatched.records.get("active-configuration").binding.poolId, "pool-a");
+  assert.equal(mismatched.revisions.get("active-configuration"), "rev-mismatched");
+  assert.equal(Object.hasOwn(mismatched.records.get("active-configuration"), "siteId"), false);
+});
+
+test("an existing active configuration, catalog state, and listing choice reopen without writes", async () => {
+  const storedBinding = {
+    providerRef: "provider-a",
+    poolId: "pool-a",
+    defaultFulfillmentLocationId: "loc-1",
+  };
+  const configurations = new MemoryCollection({
+    configurationKey: storeInventoryConfigurationUniqueIndexName("configurationKey"),
+  });
+  configurations.records.set("active-configuration", {
+    recordKind: "store-inventory-configuration",
+    recordId: "active-configuration",
+    configurationKey: "active",
+    siteId: "site-kept",
+    binding: storedBinding,
+    configuredAt: "2026-08-30T01:00:00.000Z",
+    updatedAt: "2026-08-30T01:00:00.000Z",
+  });
+  configurations.revisions.set("active-configuration", "rev-configuration");
+  const catalog = new MemoryCollection();
+  catalog.records.set("item-grill", {
+    ...managedItem(),
+    stockManagement: {
+      mode: "managed",
+      status: "active",
+      inventorySkuId: "inventory-sku-grill",
+    },
+  });
+  catalog.revisions.set("item-grill", "rev-catalog");
+  const listings = new MemoryCollection();
+  listings.records.set("active", {
+    recordKind: "storefront-out-of-stock-listing",
+    recordId: "active",
+    hideOutOfStock: true,
+    offCatalog: true,
+    updatedAt: "2026-08-30T04:00:00.000Z",
+  });
+  listings.revisions.set("active", "rev-listing");
+  const configurationWrites = countWrites(configurations);
+  const catalogWrites = countWrites(catalog);
+  const listingWrites = countWrites(listings);
+  const before = {
+    configuration: structuredClone(configurations.records.get("active-configuration")),
+    catalog: structuredClone(catalog.records.get("item-grill")),
+    listing: structuredClone(listings.records.get("active")),
+  };
+  let providerCalls = 0;
+
+  const loaded = await loadStoreInventoryConfiguration(configurations);
+  const listing = await loadOutOfStockListing(listings);
+  const reopened = await configureCatalogItemInventory(
+    { catalog, configurations, claims: new MemoryCollection() },
+    { catalogItemId: "item-grill" },
+    {
+      resolveProvider: async () => {
+        providerCalls += 1;
+        throw new Error("provider must stay unused");
+      },
+    },
+  );
+  const again = await createStoreInventoryConfiguration(
+    configurations,
+    storedBinding,
+    configurationOptions({
+      createRecordId: () => "must-not-replace-the-row",
+      createSiteId: () => "must-not-mint-a-site",
+    }),
+  );
+  const listingAgain = await loadOutOfStockListing(listings);
+
+  assert.equal(loaded.siteId, "site-kept");
+  assert.deepEqual(loaded.binding, storedBinding);
+  assert.equal(listing.hideOutOfStock, true);
+  assert.equal(listing.offCatalog, true);
+  assert.equal(reopened.outcome, "inventory-active");
+  assert.equal(reopened.item.stockManagement.inventorySkuId, "inventory-sku-grill");
+  assert.equal(again.outcome, "existing");
+  assert.deepEqual(again.configuration, loaded);
+  assert.equal(listingAgain.hideOutOfStock, true);
+  assert.equal(listingAgain.offCatalog, true);
+  assert.equal(providerCalls, 0);
+  assert.equal(configurationWrites(), 0);
+  assert.equal(catalogWrites(), 0);
+  assert.equal(listingWrites(), 0);
+  assert.deepEqual(configurations.records.get("active-configuration"), before.configuration);
+  assert.deepEqual(catalog.records.get("item-grill"), before.catalog);
+  assert.deepEqual(listings.records.get("active"), before.listing);
+  assert.equal(configurations.revisions.get("active-configuration"), "rev-configuration");
+  assert.equal(catalog.revisions.get("item-grill"), "rev-catalog");
+  assert.equal(listings.revisions.get("active"), "rev-listing");
 });
 
 test("a partial out-of-stock listing save keeps a concurrent catalog choice", async () => {

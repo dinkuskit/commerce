@@ -301,19 +301,49 @@ async function repairIncompleteConfiguration(
       "store inventory configuration winner could not be loaded",
     );
   }
+  // Site identity is the only gap this write may fill. A stored provider and pool
+  // stay as stored; a missing or different binding is refused before the write.
   const preservedBinding = usableBinding(record.binding);
+  if (
+    preservedBinding &&
+    (preservedBinding.providerRef !== requested.providerRef ||
+      preservedBinding.poolId !== requested.poolId)
+  ) {
+    return {
+      outcome: "migration-required",
+      configuration: {
+        recordKind: "store-inventory-configuration",
+        recordId: storedText(record.recordId) || raw.id,
+        configurationKey: CONFIGURATION_KEY,
+        siteId: storedText(record.siteId),
+        binding: preservedBinding,
+        configuredAt: storedText(record.configuredAt),
+        updatedAt: storedText(record.updatedAt),
+      },
+    };
+  }
+  if (
+    !preservedBinding ||
+    storedText(record.siteId).length > 0 ||
+    storedText(record.configuredAt).length === 0 ||
+    storedText(record.updatedAt).length === 0
+  ) {
+    throw fail(
+      "STORAGE_CONSTRAINTS_UNAVAILABLE",
+      "stored inventory configuration is incomplete",
+    );
+  }
   const timestamp = now().toISOString();
-  const siteId = storedText(record.siteId) || asNonEmptyString(
-    (options.createSiteId ?? (() => globalThis.crypto.randomUUID()))(),
-    "siteId",
-  );
   const repaired: StoreInventoryConfigurationRecord = {
     recordKind: "store-inventory-configuration",
     recordId: raw.id,
     configurationKey: CONFIGURATION_KEY,
-    siteId,
-    binding: preservedBinding ?? requested,
-    configuredAt: storedText(record.configuredAt) || timestamp,
+    siteId: asNonEmptyString(
+      (options.createSiteId ?? (() => globalThis.crypto.randomUUID()))(),
+      "siteId",
+    ),
+    binding: preservedBinding,
+    configuredAt: storedText(record.configuredAt),
     updatedAt: timestamp,
   };
   let applied;
