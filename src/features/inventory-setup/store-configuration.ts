@@ -3,6 +3,7 @@ import { namesIndex, uniqueIndexNames } from "../../shared/unique-index.js";
 import {
   InventoryProviderBindingError,
   normalizeInventoryProviderBinding,
+  type InventoryProviderBinding,
 } from "../inventory-provider/kernel/index.js";
 import { InventorySetupError } from "./errors.js";
 import { loadStoreInventoryConfiguration } from "./store-configuration-read.js";
@@ -206,6 +207,159 @@ function resolveExisting(
     });
 }
 
+interface VersionedConfigurationStorage {
+  getVersioned(id: string): Promise<{ value: unknown; revision: string } | null>;
+  compareAndSet(
+    id: string,
+    expectedRevision: string | null,
+    data: StoreInventoryConfigurationRecord,
+  ): Promise<{ applied: boolean }>;
+}
+
+function versionedConfigurationStorage(
+  storage: StoreInventoryConfigurationStorage,
+): VersionedConfigurationStorage | null {
+  const candidate: unknown = storage;
+  if (!isRecord(candidate)) return null;
+  if (typeof candidate.getVersioned !== "function" || typeof candidate.compareAndSet !== "function") {
+    return null;
+  }
+  return candidate as unknown as VersionedConfigurationStorage;
+}
+
+function storedText(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+async function readActiveConfigurationRow(
+  storage: StoreInventoryConfigurationStorage,
+): Promise<{ id: string; data: unknown } | null> {
+  let result;
+  try {
+    result = await storage.query({ where: { configurationKey: CONFIGURATION_KEY }, limit: 2 });
+  } catch (error) {
+    throw fail("STORAGE_UNAVAILABLE", "inventory configuration lookup failed", error);
+  }
+  if (result.hasMore || result.items.length > 1) {
+    throw fail("STORAGE_CONSTRAINTS_UNAVAILABLE", "inventory configuration is ambiguous");
+  }
+  const row = result.items[0];
+  if (!row) return null;
+  if (typeof row.id !== "string" || row.id.trim().length === 0) {
+    throw fail(
+      "STORAGE_CONSTRAINTS_UNAVAILABLE",
+      "store inventory configuration winner could not be loaded",
+    );
+  }
+  return { id: row.id, data: row.data };
+}
+
+function usableBinding(value: unknown): InventoryProviderBinding | null {
+  try {
+    return normalizeInventoryProviderBinding(value);
+  } catch (error) {
+    if (error instanceof InventoryProviderBindingError) return null;
+    throw error;
+  }
+}
+
+async function repairIncompleteConfiguration(
+  storage: StoreInventoryConfigurationStorage,
+  raw: { id: string; data: unknown },
+  requested: InventoryProviderBinding,
+  options: CreateStoreInventoryConfigurationOptions,
+  now: () => Date,
+): Promise<CreateStoreInventoryConfigurationResult> {
+  const versioned = versionedConfigurationStorage(storage);
+  if (!versioned) {
+    throw fail(
+      "STORAGE_CONSTRAINTS_UNAVAILABLE",
+      "store inventory configuration winner could not be loaded",
+    );
+  }
+  let latest;
+  try {
+    latest = await versioned.getVersioned(raw.id);
+  } catch (error) {
+    throw fail("STORAGE_UNAVAILABLE", "inventory configuration lookup failed", error);
+  }
+  const repairedAlready = await loadStoreInventoryConfiguration(storage);
+  if (repairedAlready) return resolveExisting(repairedAlready, requested, storage, now);
+  if (!latest || !isRecord(latest.value) || typeof latest.revision !== "string" || latest.revision.length === 0) {
+    throw fail(
+      "STORAGE_CONSTRAINTS_UNAVAILABLE",
+      "store inventory configuration winner could not be loaded",
+    );
+  }
+  const record = latest.value;
+  if (
+    record.recordKind !== "store-inventory-configuration" ||
+    record.configurationKey !== CONFIGURATION_KEY
+  ) {
+    throw fail(
+      "STORAGE_CONSTRAINTS_UNAVAILABLE",
+      "store inventory configuration winner could not be loaded",
+    );
+  }
+  const preservedBinding = usableBinding(record.binding);
+  const timestamp = now().toISOString();
+  const siteId = storedText(record.siteId) || asNonEmptyString(
+    (options.createSiteId ?? (() => globalThis.crypto.randomUUID()))(),
+    "siteId",
+  );
+  const repaired: StoreInventoryConfigurationRecord = {
+    recordKind: "store-inventory-configuration",
+    recordId: raw.id,
+    configurationKey: CONFIGURATION_KEY,
+    siteId,
+    binding: preservedBinding ?? requested,
+    configuredAt: storedText(record.configuredAt) || timestamp,
+    updatedAt: timestamp,
+  };
+  let applied;
+  try {
+    applied = await versioned.compareAndSet(raw.id, latest.revision, repaired);
+  } catch (error) {
+    throw fail("STORAGE_UNAVAILABLE", "store inventory configuration write failed", error);
+  }
+  if (!applied.applied) {
+    const winner = await loadStoreInventoryConfiguration(storage);
+    if (!winner) {
+      throw fail(
+        "STORAGE_UNAVAILABLE",
+        "store inventory configuration update lost to a concurrent write",
+      );
+    }
+    return resolveExisting(winner, requested, storage, now);
+  }
+  const confirmed = await loadStoreInventoryConfiguration(storage);
+  if (!confirmed) {
+    throw fail(
+      "STORAGE_CONSTRAINTS_UNAVAILABLE",
+      "store inventory configuration winner could not be loaded",
+    );
+  }
+  return resolveExisting(confirmed, requested, storage, now);
+}
+
+async function adoptUnreadableConfiguration(
+  storage: StoreInventoryConfigurationStorage,
+  requested: InventoryProviderBinding,
+  options: CreateStoreInventoryConfigurationOptions,
+  now: () => Date,
+  cause: unknown,
+): Promise<CreateStoreInventoryConfigurationResult> {
+  const raw = await readActiveConfigurationRow(storage);
+  if (!raw) {
+    throw fail(
+      "STORAGE_CONSTRAINTS_UNAVAILABLE",
+      "store inventory configuration winner could not be loaded",
+      cause,
+    );
+  }
+  return repairIncompleteConfiguration(storage, raw, requested, options, now);
+}
+
 export async function createStoreInventoryConfiguration(
   storage: StoreInventoryConfigurationStorage,
   rawBinding: unknown,
@@ -215,6 +369,10 @@ export async function createStoreInventoryConfiguration(
   const now = options.now ?? (() => new Date());
   const existing = await loadStoreInventoryConfiguration(storage);
   if (existing) return resolveExisting(existing, requested, storage, now);
+  const incomplete = await readActiveConfigurationRow(storage);
+  if (incomplete) {
+    return repairIncompleteConfiguration(storage, incomplete, requested, options, now);
+  }
 
   await assertConfigurationKeyConstraint(storage);
   const timestamp = now().toISOString();
@@ -242,13 +400,7 @@ export async function createStoreInventoryConfiguration(
       throw fail("STORAGE_UNAVAILABLE", "store inventory configuration write failed", error);
     }
     const winner = await loadStoreInventoryConfiguration(storage);
-    if (!winner) {
-      throw fail(
-        "STORAGE_CONSTRAINTS_UNAVAILABLE",
-        "store inventory configuration winner could not be loaded",
-        error,
-      );
-    }
+    if (!winner) return adoptUnreadableConfiguration(storage, requested, options, now, error);
     return resolveExisting(winner, requested, storage, now);
   }
 }
