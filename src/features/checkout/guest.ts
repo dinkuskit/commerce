@@ -1,6 +1,7 @@
+import { wholeEpochSeconds } from "../../shared/clock.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
-import { isRecord, jsonBytes, sortedKeys } from "../../shared/record.js";
-import { GuestCheckoutError, guestCheckoutErrorMessage } from "./errors.js";
+import { catalogItemIdOf, isRecord, jsonBytes, sortedKeys } from "../../shared/record.js";
+import { failGuestCheckout as fail, GuestCheckoutError, guestCheckoutErrorMessage } from "./errors.js";
 import { cartInput, currentAttempt, startCheckout, reconcileCheckout } from "./orchestrate.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
 import { resolveCatalogVariantMember, variantSelections } from "../catalog/kernel/index.js";
@@ -12,6 +13,7 @@ import { reconcilePaymentWakes } from "./wake.js";
 import { resolveTrustedSiteOrigin } from "./site-scope.js";
 import {
   CheckoutContactError,
+  validateContactRequirements,
   type CheckoutContactRequirements,
 } from "../checkout-contact/index.js";
 import type {
@@ -25,10 +27,6 @@ import type {
 } from "./types.js";
 import type { CommercePaymentWakePort } from "./wake.js";
 import type { StorageCollection } from "emdash";
-
-function fail(code: GuestCheckoutError["code"]): never {
-  throw new GuestCheckoutError(code);
-}
 
 function asObject(value: unknown): Record<string, unknown> {
   if (!isRecord(value)) fail("INVALID_CART");
@@ -114,7 +112,7 @@ export async function cartGuestCheckout(
       if (version !== (stored?.version ?? null)) fail("CONTENTION");
       const merged = lines.length ? cartInput(await Promise.all(lines.map(line => cartLine(runtime, line)))) : [];
       // Stock is checked again when checkout starts; any refusal here reads as unavailable.
-      if (!(await quoteCatalogBasket(runtime.catalog, merged.map(line => line.catalogItemId),
+      if (!(await quoteCatalogBasket(runtime.catalog, merged.map(catalogItemIdOf),
         { resolveProvider: runtime.host.resolveAvailabilityProvider })).ok) fail("PRODUCT_UNAVAILABLE");
       if (!await store.compareAndSet(authorized.cartId, stored?.version ?? null, {
         ...stored?.record, attempts: stored?.record.attempts ?? [], cart: { lines: merged, ...(key ? { key } : {}) }, ...(bag ? { attributes: bag } : {}), cartExpires: String(now + CART_SECONDS),
@@ -153,18 +151,7 @@ function contactRequirements(
   if (!runtime.host.loadCheckoutContactRequirements) {
     return Promise.reject(new CheckoutContactError("REQUIREMENTS_UNAVAILABLE"));
   }
-  return runtime.host.loadCheckoutContactRequirements().then((value) => {
-    if (
-      !isRecord(value) ||
-      sortedKeys(value) !== "requirePhoneNumber,revision,shippingCountries" ||
-      typeof value.requirePhoneNumber !== "boolean" ||
-      !Array.isArray(value.shippingCountries) ||
-      (value.revision !== null && typeof value.revision !== "string")
-    ) {
-      throw new CheckoutContactError("REQUIREMENTS_UNAVAILABLE");
-    }
-    return { requirePhoneNumber: value.requirePhoneNumber, shippingCountries: [...value.shippingCountries], revision: value.revision };
-  }).catch((error) => {
+  return runtime.host.loadCheckoutContactRequirements().then(value => validateContactRequirements(value, false)).catch((error) => {
     if (error instanceof CheckoutContactError) throw error;
     throw new CheckoutContactError("REQUIREMENTS_UNAVAILABLE");
   });
@@ -175,7 +162,7 @@ function mapCheckoutError(error: unknown): never {
   if (error instanceof CheckoutContactError) {
     if (error.code === "REQUIREMENTS_UNAVAILABLE") fail("UNAVAILABLE");
     // Address problems say what to fix; other contact problems stay generic.
-    if (/^(DELIVERY|BILLING)_/.test(error.code)) throw new GuestCheckoutError("INVALID_CART", error.message);
+    if (/^(DELIVERY|BILLING)_/.test(error.code)) fail("INVALID_CART", error.message);
     fail("INVALID_CART");
   }
   const message = error instanceof Error ? error.message : "";
@@ -236,7 +223,7 @@ export async function reconcileGuestPaymentWakes(
 }
 
 function nowSeconds(runtime: GuestCheckoutRuntime): number {
-  return runtime.host.now?.() ?? Math.floor(Date.now() / 1000);
+  return runtime.host.now?.() ?? wholeEpochSeconds();
 }
 
 /**
@@ -246,8 +233,12 @@ function nowSeconds(runtime: GuestCheckoutRuntime): number {
 const checkNewest = async (runtime: GuestCheckoutRuntime, cartId: string, attempts: CheckoutAttempt[]) =>
   currentAttempt([...attempts, await reconcileCheckout(executionOf(runtime), cartId, attempts.at(-1)!.attemptId)])!;
 
+function checkoutFailure(code: GuestCheckoutError["code"], message: string): GuestCheckoutResult {
+  return { ok: false, error: { code, message } };
+}
+
 function guestSafeError(error: GuestCheckoutError): GuestCheckoutResult {
-  return { ok: false, error: { code: error.code, message: error.message } };
+  return checkoutFailure(error.code, error.message);
 }
 
 function guestSafeResult(error: unknown): GuestCheckoutResult {
@@ -360,5 +351,5 @@ export async function statusGuestCheckout(
 export function guestCheckoutFailure(
   code: GuestCheckoutError["code"],
 ): GuestCheckoutResult {
-  return { ok: false, error: { code, message: guestCheckoutErrorMessage(code) } };
+  return checkoutFailure(code, guestCheckoutErrorMessage(code));
 }

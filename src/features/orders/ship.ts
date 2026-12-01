@@ -1,3 +1,5 @@
+import { utcTimestamp } from "../../shared/clock.js";
+import { authenticatedJsonHeaders, DIRECT } from "../../shared/json-request.js";
 import { isRecord } from "../../shared/record.js";
 import { completeOrder, orderFacts, walkOrders, type OrdersCollection } from "./store.js";
 import { cut, lineOptions, oneLine } from "../../shared/line-text.js";
@@ -52,8 +54,8 @@ export async function syncShip(collection: OrdersCollection, ship: ShipConnectio
     // with no further await before dispatch. Already dispatched requests still drain.
     if (!await active()) unavailable();
     return ship.fetch(new URL(ship.origin).origin + path, {
-      method: body ? "POST" : "GET", cache: "no-store", redirect: "error",
-      headers: { accept: "application/json", authorization: "Bearer " + token, "content-type": "application/json" },
+      method: body ? "POST" : "GET", ...DIRECT,
+      headers: authenticatedJsonHeaders("Bearer " + token),
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
   };
@@ -67,7 +69,7 @@ export async function syncShip(collection: OrdersCollection, ship: ShipConnectio
     if (record?.shipPin) continue;
     if (!await active()) unavailable();
     // A label for an order Orders does not have, an older version or a Completed order changes nothing.
-    if (record) await completeOrder(collection, label.orderId as string, label.version as number, label, new Date().toISOString());
+    if (record) await completeOrder(collection, label.orderId as string, label.version as number, label, utcTimestamp());
     if (!(await call("/v1/labels/ack", { eventId: label.eventId })).ok) unavailable();
   }
   // Each order carries the store's name for Ship's emails: one line, at most 200 UTF-16 units

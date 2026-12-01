@@ -1,5 +1,6 @@
 import type { PluginContext, StorageCollection } from "emdash";
 import { admitSameOriginWrite, resolveTrustedSiteOrigin } from "../checkout/kernel/index.js";
+import { wholeEpochSeconds } from "../../shared/clock.js";
 import { isRecord } from "../../shared/record.js";
 import { sha256Hex } from "../../shared/secret.js";
 import { ORDERS_COLLECTION, findOrderByNumberAndEmail, projectShopperOrder, type OrdersCollection, type ShopperOrderSummary } from "./store.js";
@@ -76,7 +77,7 @@ async function returnTry(guesses: Guesses, id: string): Promise<void> {
 
 /** One order for its number and checkout email, from a same-origin write on the store's own server page. */
 export async function lookUpOrder(route: { input: unknown; request: { url: string; headers?: Headers | Record<string, string> } },
-  ctx: PluginContext, now = Math.floor(Date.now() / 1000)): Promise<OrderLookupResult> {
+  ctx: PluginContext, now = wholeEpochSeconds()): Promise<OrderLookupResult> {
   try {
     const site = resolveTrustedSiteOrigin({ runtimeSiteUrl: ctx.site?.url });
     const orders = ctx.storage[ORDERS_COLLECTION] as OrdersCollection | undefined;
@@ -106,7 +107,7 @@ export async function lookUpOrder(route: { input: unknown; request: { url: strin
 }
 
 /** Deletes up to 100 guess counts whose hour is over, each only at the revision it read and while still over. */
-export async function clearOldLookupGuesses(ctx: PluginContext, now = Math.floor(Date.now() / 1000)): Promise<void> {
+export async function clearOldLookupGuesses(ctx: PluginContext, now = wholeEpochSeconds()): Promise<void> {
   const guesses = ctx.storage[ORDER_LOOKUP_GUESSES_COLLECTION] as Guesses | undefined;
   if (!guesses) return;
   const old = await guesses.query({ where: { expiresAt: { lte: now } }, limit: 100 });

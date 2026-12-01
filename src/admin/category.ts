@@ -1,6 +1,7 @@
 import type { BlockResponse } from "@emdash-cms/blocks";
 import type { PluginContext, SandboxedRouteContext } from "emdash/plugin";
 import { button, fresh, input, note, object, submit, text } from "./common.js";
+import { formBlock } from "../shared/admin-blocks.js";
 
 type Category = { id: string; name: string };
 const words = (value: unknown) => typeof value === "string" ? value : "";
@@ -35,7 +36,7 @@ export async function productCategoryPanel(route: SandboxedRouteContext, ctx: Pl
       note(pick ? pick.name + ". Save the page to keep it." : suggest ? "Uncategorized. Suggested from its title and description:"
         : saved ? "Category: " + (found.find(c => c.id === saved)?.name ?? saved) : "Uncategorized"),
       ...suggest ? [use(suggest)] : [],
-      { type: "form", block_id: fresh("c"), fields: [input("q", "Search categories")], submit: submit("Search", "find") },
+      formBlock(fresh("c"), [input("q", "Search categories")], submit("Search", "find")),
       ...find ? found.map(use) : [],
     ],
     ...pick && { patch: { type: "editor-draft-patch", operations: [{ op: "set", field: "product_category", value: pick.id }] } },
