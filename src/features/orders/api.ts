@@ -1,7 +1,8 @@
 import type { PluginContext, SandboxedRouteContext } from "emdash/plugin";
+import { utcTimestamp } from "../../shared/clock.js";
 import { isRecord } from "../../shared/record.js";
 import { loadCheckoutContactRequirements } from "../store-settings/kernel/index.js";
-import { billingMatchesDelivery, billingOf, completeOrder, correctDelivery, orderFacts, pageOrders, ORDERS_COLLECTION, reopenOrder, type OrderRecord, type OrdersCollection } from "./store.js";
+import { billingMatchesDelivery, billingOf, completeOrder, correctDelivery, orderContact, orderFacts, pageOrders, ORDERS_COLLECTION, reopenOrder, type OrderRecord, type OrdersCollection } from "./store.js";
 
 /** Private JSON route for agents and the CLI: the Orders page's reads and owner changes. */
 export const ORDERS_API_ROUTE = "orders";
@@ -12,7 +13,7 @@ function apiOrder(record: OrderRecord) {
   const order = record.paidOrder;
   return {
     ...orderFacts(record), paidAt: order.paidAt ?? null, total: order.total, lines: order.lines,
-    choices: order.variantSelections ?? [], phone: order.contactSnapshot?.contact?.phone ?? null,
+    choices: order.variantSelections ?? [], phone: orderContact(order)?.phone ?? null,
     billTo: billingOf(record) ?? null, billToMatchesShipTo: billingMatchesDelivery(record),
   };
 }
@@ -53,7 +54,7 @@ export async function ordersApi(route: SandboxedRouteContext, ctx: PluginContext
   if (!Number.isSafeInteger(version) || version < 1) invalid();
   if (!await collection.get(id)) return { result: "not_found" };
   const result = input.action === "complete"
-    ? await completeOrder(collection, id, version, input, new Date().toISOString())
+    ? await completeOrder(collection, id, version, input, utcTimestamp())
     : input.action === "address"
       ? await correctDelivery(collection, id, version, input.address, (await loadCheckoutContactRequirements(ctx.settings)).shippingCountries)
       : await reopenOrder(collection, id, version);

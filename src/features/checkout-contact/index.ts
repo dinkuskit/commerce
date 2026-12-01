@@ -131,14 +131,14 @@ export function isCheckoutContactSnapshot(value: unknown): boolean {
   }
 }
 
-function validateRequirements(value: unknown): CheckoutContactRequirements {
-  if (!isObject(value)) invalid("REQUIREMENTS_UNAVAILABLE");
-  const keys = sortedKeys(value);
-  if (keys !== "requirePhoneNumber,revision,shippingCountries" || typeof value.requirePhoneNumber !== "boolean" ||
-      !Array.isArray(value.shippingCountries) || !value.shippingCountries.every((c) => typeof c === "string")) {
-    invalid("REQUIREMENTS_UNAVAILABLE");
-  }
-  if (value.revision !== null && typeof value.revision !== "string") {
+/** Prepare shows only the phone requirement; capture also validates each country before using the list. */
+export function validateContactRequirements(value: unknown, checkCountryTypes: true): CheckoutContactRequirements;
+export function validateContactRequirements(value: CheckoutContactRequirements, checkCountryTypes: false): CheckoutContactRequirements;
+export function validateContactRequirements(value: unknown, checkCountryTypes: boolean): CheckoutContactRequirements {
+  if (!isObject(value) || sortedKeys(value) !== "requirePhoneNumber,revision,shippingCountries" ||
+      typeof value.requirePhoneNumber !== "boolean" || !Array.isArray(value.shippingCountries) ||
+      checkCountryTypes && !value.shippingCountries.every(country => typeof country === "string") ||
+      value.revision !== null && typeof value.revision !== "string") {
     invalid("REQUIREMENTS_UNAVAILABLE");
   }
   return {
@@ -167,12 +167,12 @@ export async function captureCheckoutContact(
   const contact = normalizeCheckoutContactInput(raw);
   let requirements: CheckoutContactRequirements;
   try {
-    requirements = validateRequirements(await loadRequirements());
+    requirements = validateContactRequirements(await loadRequirements(), true);
   } catch (error) {
     if (error instanceof CheckoutContactError && error.code === "REQUIREMENTS_UNAVAILABLE") {
       throw error;
     }
-    throw new CheckoutContactError("REQUIREMENTS_UNAVAILABLE");
+    invalid("REQUIREMENTS_UNAVAILABLE");
   }
 
   if (requirements.requirePhoneNumber && contact.phone === undefined) {

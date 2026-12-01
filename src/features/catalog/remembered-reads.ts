@@ -3,6 +3,10 @@ interface Readable {
   getMany?(ids: string[]): Promise<Map<string, unknown>>;
 }
 
+function missingIds(seen: ReadonlyMap<string, unknown>, ids: Iterable<string>): string[] {
+  return [...new Set(ids)].filter(id => !seen.has(id));
+}
+
 export interface RememberedReads {
   /** The same storage, except each collection's get answers each id once per request. */
   readonly storage: Record<string, unknown>;
@@ -35,6 +39,7 @@ export function rememberReads(storage: Record<string, unknown>): RememberedReads
       if (!remembered) {
         const seen = known(name);
         const versions = new Map<string, Promise<{ value: unknown; revision: string } | null>>();
+        const forget = (id: string) => { seen.delete(id); versions.delete(id); };
         const get = (id: string) => {
           let read = seen.get(id);
           if (!read) seen.set(id, (read = collection.get(id)));
@@ -46,7 +51,7 @@ export function rememberReads(storage: Record<string, unknown>): RememberedReads
             const method = Reflect.get(inner, key, innerReceiver);
             if (typeof method !== "function") return method;
             if (key === "getMany") return async (ids: string[]) => {
-              const missing = [...new Set(ids)].filter(id => !seen.has(id));
+              const missing = missingIds(seen, ids);
               if (missing.length) {
                 const found = await method.call(inner, missing);
                 for (const id of missing) seen.set(id, Promise.resolve(found.get(id) ?? null));
@@ -67,7 +72,7 @@ export function rememberReads(storage: Record<string, unknown>): RememberedReads
             };
             if (key === "compareAndSet") return async (id: string, revision: string | null, value: unknown) => {
               // Forget before issuing the write: even a rejected transport may have committed.
-              seen.delete(id); versions.delete(id);
+              forget(id);
               const result = await method.call(inner, id, revision, value);
               if (result.applied) {
                 seen.set(id, Promise.resolve(value));
@@ -76,7 +81,7 @@ export function rememberReads(storage: Record<string, unknown>): RememberedReads
               return result;
             };
             if (["put", "delete", "compareAndDelete", "updateIf"].includes(String(key))) return async (id: string, ...args: unknown[]) => {
-              seen.delete(id); versions.delete(id);
+              forget(id);
               return method.call(inner, id, ...args);
             };
             return method.bind(inner);
@@ -92,7 +97,7 @@ export function rememberReads(storage: Record<string, unknown>): RememberedReads
     async prefetch(name, ids) {
       const collection = storage[name] as Readable | undefined;
       const seen = known(name);
-      const wanted = [...new Set(ids)].filter((id) => !seen.has(id));
+      const wanted = missingIds(seen, ids);
       if (!wanted.length || typeof collection?.getMany !== "function") return;
       let found: Map<string, unknown>;
       try {

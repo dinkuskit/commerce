@@ -1,5 +1,7 @@
+import { wholeEpochSeconds } from "../../shared/clock.js";
 import { isRecord as object, parseUtf8Json } from "../../shared/record.js";
-import { DIRECT, registryUnavailable as unavailable, registryText as text } from "./registry-guards.js";
+import { authenticatedJsonHeaders, DIRECT } from "../../shared/json-request.js";
+import { registryUnavailable as unavailable, registryText as text } from "./registry-guards.js";
 import { readBoundedPaymentsJson } from "./test-payments.js";
 import type { RegistryCheckoutConfig } from "./registry-provider-admission.js";
 
@@ -27,7 +29,7 @@ export function admitCredential(
         !text(payload.sub) || payload.site_id !== config.siteId || typeof payload.scope !== "string" ||
         !payload.scope.split(" ").includes(scope) ||
         !Number.isSafeInteger(payload.iat) || !Number.isSafeInteger(payload.exp)) unavailable();
-    const now = Math.floor(Date.now() / 1000), issued = payload.iat as number, expires = payload.exp as number;
+    const now = wholeEpochSeconds(), issued = payload.iat as number, expires = payload.exp as number;
     if (issued < 0 || issued > now || expires <= now || expires <= issued || now - issued > 3600 ||
         payload.nbf !== undefined && (!Number.isSafeInteger(payload.nbf) || (payload.nbf as number) > now)) unavailable();
     return token;
@@ -49,7 +51,7 @@ export async function tradeStoreKey(
 ): Promise<string> {
   const response = await fetch("https://dinkuskit.com/api/store-passes", {
     method: "POST", ...DIRECT,
-    headers: { accept: "application/json", authorization: "Bearer " + key, "content-type": "application/json" },
+    headers: authenticatedJsonHeaders("Bearer " + key),
     body: JSON.stringify({ site_id: config.siteId, scope, audience }),
   });
   const body = response.ok ? await readBoundedPaymentsJson(response) : unavailable();
