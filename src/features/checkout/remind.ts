@@ -44,12 +44,17 @@ export async function remindCarts(ctx: PluginContext, now: number): Promise<void
   }
 }
 
-const ATTR = /^[a-z][\w-]*$/i;
+const LINK_ATTR = /^(?:href|action|formaction|src)$/i;
+const HTML_ATTR = /(?<=[\s/"'])([a-z][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s<>]+))/gi;
 
-const decodeHtml = (s: string) => s.replace(/&(?:amp(?:;|(?![0-9a-z=]))|#(\d+);?|#x([0-9a-f]+);?)/gi, (m, d, x) => {
-  const c = d ? +d : x ? parseInt(x, 16) : 38;
-  return c > 0 && c <= 0x10ffff ? String.fromCodePoint(c) : m;
-});
+const decodeHtml = (s: string) => s.replace(
+  /&(?:(amp(?:;|(?![0-9a-z=]))|(?:equals|sol|quest|num|colon);)|#(\d+);?|#x([0-9a-f]+);?)/gi,
+  (m: string, n?: string, d?: string, x?: string): string => {
+    if (n) return "&=/?#:"["aesqnc".indexOf(n[0]!.toLowerCase())]!;
+    const c = d ? +d : parseInt(x!, 16);
+    return c > 0 && c <= 0x10ffff ? String.fromCodePoint(c) : m;
+  },
+);
 
 /** Collects all unique local cart-stop capability IDs in O(n) time without regex backtracking. */
 function stopIds(message: EmailMessage, siteUrl: string | undefined): string[] {
@@ -64,42 +69,41 @@ function stopIds(message: EmailMessage, siteUrl: string | undefined): string[] {
       while (b > a && ")]}\"'.,;:!?>".includes(raw[b - 1]!)) b--;
       raw = raw.slice(a, b);
     }
+    if (!raw.includes("/cart/c/")) return;
+    if (!attr && !/^(?:\/cart\/c\/|(?:[a-z][a-z0-9+.-]*:)?\/\/)/i.test(raw)) {
+      const k = raw.indexOf("/"), m = raw.search(/https?:\/\//i);
+      if (m > 0 && m < k) raw = raw.slice(m);
+      else if (k > 0 && ":=([{\"'<".includes(raw[k - 1]!)) raw = raw.slice(k);
+    }
     const rel = raw.startsWith("/cart/c/");
-    if (!rel && (!raw.includes("/cart/c/") || !/^(?:https?:)?\/\//i.test(raw))) return;
+    if (!rel && !/^(?:https?:)?\/\//i.test(raw)) return;
     try {
       const u = new URL(raw, origin ?? "http://x");
-      const id = u.pathname.startsWith("/cart/c/") ? u.pathname.slice(8).split("/")[0] : "";
+      const id = /^\/cart\/c\/([^/]+)$/.exec(u.pathname)?.[1];
       if (!id || u.username || u.password || !u.searchParams.getAll("stop").includes("1")) return;
       if (rel || (origin && u.origin === origin)) ids.add(id);
       else if (!origin) unverified = true;
     } catch {}
   };
-  const emit = (s: string, isHtml: boolean) => { for (const t of s.split(/\s+/)) if (t) check(t, false, isHtml); };
+  const emit = (s: string, isHtml: boolean) => { for (const t of s.split(/\s+/)) check(t, false, isHtml); };
   if (typeof message.text === "string" && message.text.includes("/cart/c/")) emit(message.text, false);
   const html = message.html;
-  if (typeof html === "string" && (html.includes("/cart/c/") || html.includes("&#"))) {
+  if (typeof html === "string") {
     for (let i = 0, n = html.length; i < n;) {
       const lt = html.indexOf("<", i);
       emit(html.slice(i, lt < 0 ? n : lt), true);
       if (lt < 0) break;
       if (html.startsWith("<!--", lt)) { const e = html.indexOf("-->", lt + 4); i = e < 0 ? n : e + 3; continue; }
       if (!/[a-z/!]/i.test(html[lt + 1] ?? "")) { i = lt + 1; continue; }
-      for (i = lt + 1; i < n && html[i] !== ">" && html[i] !== "<";) {
+      let eq = 0;
+      for (i = lt + 1; i < n && html[i] !== ">" && html[i] !== "<"; i++) {
         const c = html[i]!;
-        if (c === '"' || c === "'") {
-          const e = html.indexOf(c, i + 1);
-          check(html.slice(i + 1, e < 0 ? n : e), true, true);
-          i = e < 0 ? n : e + 1;
-        } else if (c <= " ") i++;
-        else {
-          const a = i;
-          let eq = -1, attr = false;
-          while (i < n && html[i]! > " " && html[i] !== ">" && html[i] !== "<") {
-            if (html[i] === "=" && eq < 0 && (eq = i - a, attr = ATTR.test(html.slice(a, i))) && (html[i + 1] === '"' || html[i + 1] === "'")) { i++; eq = -2; break; }
-            i++;
-          }
-          if (eq !== -2) check(html.slice(attr ? a + eq + 1 : a, i), attr, true);
-        }
+        if (eq && (c === '"' || c === "'")) { const e = html.indexOf(c, i + 1); i = e < 0 ? n : e; eq = 0; }
+        else if (c === "=") eq = 1;
+        else if (c > " ") eq = 0;
+      }
+      for (const m of html.slice(lt + 1, i).matchAll(HTML_ATTR)) {
+        if (LINK_ATTR.test(m[1]!)) check(m[2] ?? m[3] ?? m[4]!, true, true);
       }
       if (html[i] === ">") i++;
     }
@@ -123,27 +127,24 @@ function door(code: string, words: string, status: number): never {
 export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, ctx: PluginContext, now?: number): Promise<EmailMessage> {
   const ids = stopIds(message, ctx.site?.url);
   if (!ids.length) return message;
-  let stopped = false;
-  const carts: (CheckoutRecord | undefined)[] = [];
-  const live = (c: CheckoutRecord | undefined) => cartLines(c, now ?? Math.floor(Date.now() / 1000)).length > 0;
-  const allLive = () => carts.length === ids.length && carts.every(live);
+  let stopped = false, ok = false;
+  const live = (c: CheckoutRecord | null | undefined) => cartLines(c ?? undefined, now ?? Math.floor(Date.now() / 1000)).length > 0;
   try {
     const key = await stopKey(message.to), stops = ctx.storage[CART_EMAIL_STOPS]!;
     stopped = !!(await stops.get(key));
-    if (!stopped) {
-      for (const id of ids) {
-        const cap = await (ctx.storage.checkout_guest_capabilities as StorageCollection<GuestCapabilityRecord>).get(id);
-        const cart = cap?.cartId ? (await (ctx.storage.checkout_carts as StorageCollection<CheckoutRecord>).get(cap.cartId)) ?? undefined : undefined;
-        carts.push(cart);
-        if (!live(cart)) break;
+    if (!stopped && ids.length === 1) {
+      const cap = await (ctx.storage.checkout_guest_capabilities as StorageCollection<GuestCapabilityRecord>).get(ids[0]!);
+      const carts = ctx.storage.checkout_carts as StorageCollection<CheckoutRecord>;
+      if (cap?.cartId && live(await carts.get(cap.cartId))) {
+        stopped = !!(await stops.get(key));
+        if (!stopped) ok = live(await carts.get(cap.cartId));
       }
-      if (allLive()) stopped = !!(await stops.get(key));
     }
   } catch {
     throw Error("CART_EMAIL_UNREAD: This cart could not be read.");
   }
   if (stopped) throw Error("CART_EMAIL_STOPPED: This shopper stopped cart emails.");
-  if (!allLive()) throw Error("CART_EMAIL_FINISHED: This cart is paid or empty.");
+  if (!ok) throw Error("CART_EMAIL_FINISHED: This cart is paid or empty.");
   return message;
 }
 

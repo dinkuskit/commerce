@@ -222,8 +222,11 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
   const foreignUrls = [
     "https://other-store.example/cart/c/missing?key=x&stop=1",
     "https://other-store.example/x'/cart/c/missing?key=x&stop=1",
+    "https://other-store.example/x:/cart/c/missing?key=x&stop=1",
+    "ftp://other-store.example/x:/cart/c/missing?key=x&stop=1",
     "https://other-store.example/sub/cart/c/missing?key=x&stop=1",
     `${TRUSTED_SITE}/sub/cart/c/missing?key=x&stop=1`,
+    `${TRUSTED_SITE}/cart/c/missing/receipt?key=x&stop=1`,
     "//other-store.example/cart/c/missing?key=x&stop=1",
     `http://user@${new URL(TRUSTED_SITE).host}/cart/c/missing?key=x&stop=1`,
   ];
@@ -232,12 +235,17 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     const allowed = await f.send(confirmation);
     assert.equal(allowed.subject, "Order #1041 confirmed", url);
   }
-  const spacedAttr = { ...orderEmail, html: '<a href="https://other-store.example/a /cart/c/missing?key=x&stop=1">Partner</a>' };
-  assert.equal((await f.send(spacedAttr)).subject, "Order #1041 confirmed");
-  const multilineForeign = { ...orderEmail, html: '<a href="https://other-store.example/\n/cart/c/missing?key=x&stop=1">Partner</a>' };
-  assert.equal((await f.send(multilineForeign)).subject, "Order #1041 confirmed");
-  const crlfForeign = { ...orderEmail, html: '<a href="https://other-store.example/\r\n/cart/c/missing?key=x&stop=1">Partner</a>' };
-  assert.equal((await f.send(crlfForeign)).subject, "Order #1041 confirmed");
+  for (const html of [
+    '<a href="https://other-store.example/a /cart/c/missing?key=x&stop=1">Partner</a>',
+    '<a href="https://other-store.example/\n/cart/c/missing?key=x&stop=1">Partner</a>',
+    '<a href="https://other-store.example/\r\n/cart/c/missing?key=x&stop=1">Partner</a>',
+    '<a href ="https://other-store.example/\r\n/cart/c/missing?key=x&stop=1">Partner</a>',
+    '<a href = "https://other-store.example/\n/cart/c/missing?key=x&stop=1">Partner</a>',
+    "<a href=https://other-store.example/x'/cart/c/missing?key=x&stop=1>Partner</a>",
+    `<div data-cart="/cart/c/missing?stop=1" data-url="${TRUSTED_SITE}/cart/c/missing?key=x&stop=1" data-receipt="/cart/c/missing/receipt?stop=1">Meta</div>`,
+  ]) {
+    assert.equal((await f.send({ ...orderEmail, html })).subject, "Order #1041 confirmed", html);
+  }
 
   // Long cart paths without stop=1, long punctuation runs followed by a letter, and repeated attr-like tokens run in linear time.
   const longPath = { ...orderEmail, text: `Track: ${TRUSTED_SITE}/cart/c/${"a".repeat(20_000)}?key=x` };
@@ -245,16 +253,23 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
   const punctRun = { ...orderEmail, text: `${TRUSTED_SITE}/cart/c/missing?key=x${".".repeat(50_000)}a`, html: `<a x=${'a="'.repeat(10_000)}>ok</a>` };
   assert.equal((await f.send(punctRun)).subject, "Order #1041 confirmed");
 
-  // Parenthesized plain-text (including trailing `)?`), protocol-relative, HTML numeric entities, and multiline local href are gated.
+  // Parenthesized plain-text (including `)?`), `Stop:<URL>`, protocol-relative, HTML entities (`&equals;`, numeric), whitespace before `=`, and CRLF inside `/cart/c/` are gated.
   const relative = new URL(f.news.data.link);
   const relPath = `${relative.pathname}${relative.search}`;
   const protoRel = `//${relative.host}${relPath}`;
   const encodedPath = f.news.data.link.replaceAll("/", "&#47;");
+  const crlfInPath = f.news.data.link.replace("/cart/c/", "/cart/\r\nc/");
   await cartGuestCheckout(f.runtime, { stop: true }, { [GUEST_CAPABILITY_HEADER]: linkKey(f.news.data.link) }, f.stops);
   for (const msg of [
     { to: contact.email, subject: "Reminder", text: `Stop: (${f.news.data.link}&stop=1).` },
     { to: contact.email, subject: "Reminder", text: `Stop? (${f.news.data.link}&stop=1)?` },
+    { to: contact.email, subject: "Reminder", text: `Stop:${f.news.data.link}&stop=1` },
+    { to: contact.email, subject: "Reminder", text: `Stop:(${f.news.data.link}&stop=1)?` },
+    { to: contact.email, subject: "Reminder", text: `Stop:${relPath}&stop=1` },
     { to: contact.email, subject: "Reminder", text: `Stop: ${protoRel}&stop=1` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href ="${f.news.data.link}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="${f.news.data.link}&amp;stop&equals;1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="${crlfInPath}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="${f.news.data.link}&#38;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="${f.news.data.link}&#0038;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="${f.news.data.link}&#x26;stop=1">Stop</a>` },
@@ -283,8 +298,18 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
   assert.match(String(refusedMixed?.message), /^CART_EMAIL_STOPPED: /);
 });
 
-test("a live cart link in plaintext cannot mask a finished cart link in HTML", async (t) => {
+test("multiple distinct local cart stop IDs fail closed with O(1) storage reads", async (t) => {
   const f = await left(t);
+  let capReads = 0;
+  const countedCtx = {
+    ...f.ctx,
+    storage: {
+      ...f.ctx.storage,
+      checkout_guest_capabilities: {
+        async get(id) { capReads += 1; return f.ctx.storage.checkout_guest_capabilities.get(id); },
+      },
+    },
+  };
   const paidLink = `${TRUSTED_SITE}/cart/c/cap_paid_${crypto.randomUUID().slice(0, 8)}?key=k1`;
   const mixed = {
     to: contact.email,
@@ -292,8 +317,12 @@ test("a live cart link in plaintext cannot mask a finished cart link in HTML", a
     text: `Stop: ${f.news.data.link}&stop=1`,
     html: `<a href="${paidLink}&amp;stop=1">Stop</a>`,
   };
-  const refused = await f.send(mixed).then(() => null, (error) => error);
+  const refused = await f.send(mixed, countedCtx).then(() => null, (error) => error);
   assert.match(String(refused?.message), /^CART_EMAIL_FINISHED: /);
+  const manyLinks = Array.from({ length: 50 }, (_, i) => `${TRUSTED_SITE}/cart/c/cap_${i}?key=k&stop=1`).join("\n");
+  const refusedMany = await f.send({ to: contact.email, subject: "Reminder", text: manyLinks }, countedCtx).then(() => null, (error) => error);
+  assert.match(String(refusedMany?.message), /^CART_EMAIL_FINISHED: /);
+  assert.equal(capReads, 0);
   assert.equal(f.delivered.length, 0);
 });
 
@@ -355,6 +384,34 @@ test("cart expiry uses wall clock after storage reads rather than before", async
   const refusedAfterFinalStop = await refuseStoppedCartEmail({ message: cartEmail(f.news.data.link), source: "dinkus-email" }, finalReadCtx).then(() => null, (error) => error);
   assert.match(String(refusedAfterFinalStop?.message), /^CART_EMAIL_FINISHED: /);
   assert.equal(finalStopReads, 2);
+});
+
+test("payment during the final consent read is caught before approval", async (t) => {
+  const fPaid = await left(t);
+  let payStopReads = 0;
+  const paidDuringFinalStopCtx = {
+    ...fPaid.ctx,
+    storage: {
+      ...fPaid.ctx.storage,
+      cart_email_stops: {
+        async get(key) {
+          payStopReads += 1;
+          const val = await fPaid.stops.get(key);
+          if (payStopReads === 2) {
+            const s = await fPaid.carts.getVersioned(fPaid.cartId);
+            const rec = structuredClone(s.value);
+            rec.attempts.at(-1).phase = "paid";
+            await fPaid.carts.compareAndSet(fPaid.cartId, s.revision, rec);
+          }
+          return val;
+        },
+      },
+    },
+  };
+  const refusedPaidLate = await fPaid.send(cartEmail(fPaid.news.data.link), paidDuringFinalStopCtx).then(() => null, (error) => error);
+  assert.match(String(refusedPaidLate?.message), /^CART_EMAIL_FINISHED: /);
+  assert.equal(payStopReads, 2);
+  assert.equal(fPaid.delivered.length, 0);
 });
 
 test("opt-out before or during cart refill cannot combine stale consent with refilled cart", async (t) => {
