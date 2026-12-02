@@ -195,7 +195,7 @@ Every checkout needs a billing address. The storefront asks for it with "Billing
 
 ## US delivery addresses
 
-A new checkout that ships a physical order to the United States needs a supported US state or the District of Columbia. Commerce accepts the two-letter abbreviation or the full name. Destinations outside the United States that the merchant configured, saved addresses and checkouts already started are not affected.
+A new checkout that ships a physical order to the United States needs a supported US state or the District of Columbia. Commerce accepts the two-letter abbreviation or the full name. The delivery ZIP must also be well-formed — five digits, or ZIP+4 — so Ship can rate and label the parcel; a malformed ZIP is refused before payment, and the cart stays editable. Destinations outside the United States that the merchant configured, saved addresses and checkouts already started are not affected.
 
 ## Order lookup
 
