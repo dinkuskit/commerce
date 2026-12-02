@@ -1,4 +1,5 @@
-import { adminAuthorized, pagination } from '../../../shared/admin-blocks.js';
+import { actionsBlock, adminAuthorized, bannerBlock, pagination } from '../../../shared/admin-blocks.js';
+import { utcTimestamp } from '../../../shared/clock.js';
 import type { Block, BlockResponse } from '@emdash-cms/blocks/server';
 import type { PluginContext, SandboxedRouteContext } from 'emdash/plugin';
 import type { PaidOrder } from '../../../handoffs/paid-order.js';
@@ -43,15 +44,15 @@ async function bringIn(collection: OrdersCollection, services: OrdersServices, n
     if (outcome === 'conflict') conflicts++;
   }
   return [
-    { type: 'banner', variant: 'default', title: stored ? 'Brought in ' + stored + ' missing order' + (stored === 1 ? '' : 's') : 'No missing orders' },
-    ...(conflicts ? [{ type: 'banner' as const, variant: 'error' as const, title: conflicts + ' order' + (conflicts === 1 ? ' differs' : 's differ') + ' from Checkout', description: 'Orders kept its first copy.' }] : []),
+    bannerBlock('default', stored ? 'Brought in ' + stored + ' missing order' + (stored === 1 ? '' : 's') : 'No missing orders'),
+    ...(conflicts ? [bannerBlock('error', conflicts + ' order' + (conflicts === 1 ? ' differs' : 's differ') + ' from Checkout', 'Orders kept its first copy.')] : []),
   ];
 }
 
 
 export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginContext, services: OrdersServices = {}): Promise<BlockResponse> {
   // Staff (Editors) work orders as well as the owner (commerce-orders-staff-access-001).
-  if (!adminAuthorized(route, 40)) return { blocks: [{ type: 'banner', variant: 'error', title: 'Orders require an Editor or Administrator' }] };
+  if (!adminAuthorized(route, 40)) return { blocks: [bannerBlock('error', 'Orders require an Editor or Administrator')] };
   let selected: string | undefined;
   let pack = false, form: typeof addressForm | undefined;
   let offset = 0;
@@ -80,7 +81,7 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
       if (kind === 'save') {
         const draft = Object.fromEntries(Object.entries(typed).filter(([key, value]) => value !== '' || (key !== 'line2' && key !== 'region')));
         saved = await correctDelivery(collection, selected, revision, draft, await services.shippingCountries!());
-      } else saved = kind === 'complete' ? await completeOrder(collection, selected, revision, typed, new Date().toISOString()) : await reopenOrder(collection, selected, revision);
+      } else saved = kind === 'complete' ? await completeOrder(collection, selected, revision, typed, utcTimestamp()) : await reopenOrder(collection, selected, revision);
       if (saved === 'invalid') form = kind === 'save' ? addressForm : completeForm;
     }
     else if (input.type === 'block_action' && input.action_id === 'orders.list') {
@@ -117,8 +118,8 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
       const view = ordersView({ status: 'available', orders: record ? [record] : [] }, selected, await services.labelPage?.(selected).catch(() => undefined));
       const [done, doneText, refused, refusedText] = OUTCOMES[kind] ?? [];
       if (saved) view.blocks.splice(2, 0, saved === 'saved'
-        ? { type: 'banner', variant: 'default', title: done, description: doneText }
-        : { type: 'banner', variant: 'error', title: refused, description: 'This order changed since you opened it. ' + refusedText });
+        ? bannerBlock('default', done, doneText)
+        : bannerBlock('error', refused, 'This order changed since you opened it. ' + refusedText));
       // The Registry build shows no Pack button (see view.ts), so Pack is unavailable there.
       if (!pack) return view;
       if (REGISTRY_BUILD) throw new Error('Pack unavailable');
@@ -151,7 +152,7 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
     }
     const response = ordersView({ status: 'available', orders });
     response.blocks.splice(1, 0, ...notices);
-    if (services.paidOrders) response.blocks.push({ type: 'actions', elements: [{ type: 'button', label: 'Bring in missing orders', action_id: 'orders.import' }] });
+    if (services.paidOrders) response.blocks.push(actionsBlock({ type: 'button', label: 'Bring in missing orders', action_id: 'orders.import' }));
     pagination(response.blocks, offset, total, 'orders.list');
     return response;
   } catch { return ordersView({ status: 'unavailable' }, selected); }

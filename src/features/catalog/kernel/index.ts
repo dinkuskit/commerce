@@ -59,6 +59,7 @@ export {
   addCatalogVariantMember,
   addCatalogVariantOption,
   resolveCatalogVariantMember,
+  resolveCatalogVariantMembers,
   updateCatalogVariantLabels,
   variantSelections,
 } from "../variants.js";
@@ -66,6 +67,7 @@ export type {
   AddCatalogVariantMemberInput,
   AddCatalogVariantOptionInput,
   UpdateCatalogVariantLabelsInput,
+  CatalogVariantReader,
   CatalogVariantMember,
   CatalogVariantOption,
   CatalogVariantOptionValue,

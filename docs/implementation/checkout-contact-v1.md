@@ -46,6 +46,12 @@ or full name, case-insensitively with surrounding whitespace trimmed. Alaska,
 Hawaii and DC are included; missing, unknown, territory and military regions are
 rejected with `DELIVERY_INVALID`. The accepted address text retains the existing
 normalization. Configured non-US destinations do not gain a region requirement.
+New physical checkout capture also requires a well-formed US ZIP in `postalCode`:
+five digits, or ZIP+4 as five digits, a hyphen and four digits (nine contiguous
+digits are accepted too), after the existing whitespace trim. Any other shape is
+rejected with `DELIVERY_INVALID` before an attempt is written or Payments is
+called, since Ship cannot rate a parcel without one. Billing, non-US delivery
+and digital-only checkouts keep their previous postal-code behavior.
 
 ## Requirements and snapshot
 
