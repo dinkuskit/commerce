@@ -3,9 +3,24 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+/** A string with at least one non-whitespace character. The original text stays untouched. */
+export function hasText(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/** Keep the type check and subsequent read separate for fields supplied by an adapter. */
+export function fieldHasText(read: () => string | undefined): boolean {
+  return typeof read() === "string" && read()!.trim() !== "";
+}
+
 /** The object's own enumerable keys, sorted and comma-joined, for exact-shape checks. */
 export function sortedKeys(value: object): string {
   return Object.keys(value).sort().join();
+}
+
+/** Maps lines and variant members to their concrete catalog IDs. */
+export function catalogItemIdOf(value: { catalogItemId: string }): string {
+  return value.catalogItemId;
 }
 
 /** How many bytes the value takes as JSON, for size limits. */

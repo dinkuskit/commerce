@@ -24,7 +24,7 @@ export { COURIER_OUTBOX_ROUTE, courierOutbox, refuse } from "./courier.js";
 export { ORDER_LOOKUP_GUESSES_COLLECTION, ORDER_LOOKUP_ROUTE, ORDER_LOOKUP_TRIES, ORDER_LOOKUP_WAIT_SECONDS, clearOldLookupGuesses, lookUpOrder } from "./lookup.js";
 export type { OrderLookupResult } from "./lookup.js";
 export { SHIP_ORDER_SCHEMA, SHIP_ORDERS_PER_SYNC, shipLabelPage, syncShip } from "./ship.js";
-export type { ShipConnection, ShipItemLookup } from "./ship.js";
+export type { ShipConnection, ShipItemFacts, ShipItemLookup } from "./ship.js";
 export type { OrdersServices } from "./admin/page.js";
 export { addressForm, completeForm, ordersView } from "./admin/view.js";
 export type { OrdersInspection } from "./admin/view.js";

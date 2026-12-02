@@ -1,4 +1,5 @@
 import type { StorageCollection } from "emdash";
+import { fieldHasText, hasText } from "../../shared/record.js";
 import type {
   CheckoutPaymentAssociation,
   CheckoutPaymentAssociationPort,
@@ -69,10 +70,10 @@ export function createCheckoutPaymentAssociationPort(
 ): CheckoutPaymentAssociationPort {
   const valid = (record: CheckoutPaymentAssociation, attemptId = record.attemptId) =>
     record.recordKind === "checkout-payment-association" &&
-    typeof record.attemptId === "string" && record.attemptId.trim() !== "" &&
+    fieldHasText(() => record.attemptId) &&
     record.attemptId === attemptId &&
-    typeof record.cartId === "string" && record.cartId.trim() !== "" &&
-    typeof record.bindingRef === "string" && record.bindingRef.trim() !== "";
+    fieldHasText(() => record.cartId) &&
+    fieldHasText(() => record.bindingRef);
   return {
     async claim(record) {
       if (!valid(record)) return false;
@@ -85,7 +86,7 @@ export function createCheckoutPaymentAssociationPort(
       return (await collection.compareAndSet(record.attemptId, null, record)).applied;
     },
     async get(attemptId) {
-      if (typeof attemptId !== "string" || attemptId.trim() === "") return null;
+      if (!hasText(attemptId)) return null;
       const record = await collection.get(attemptId);
       return record && valid(record, attemptId) ? record : null;
     },

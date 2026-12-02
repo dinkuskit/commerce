@@ -33,6 +33,10 @@ export interface SaveMerchantStoreSettingsInput extends MerchantStoreSettingsInp
 
 export type SettingsAccess = Pick<PluginContext["settings"], "getVersioned" | "compareAndSet">;
 
+export function invalidStoreSettings(message: string): never {
+  throw new StoreSettingsError("INVALID_INPUT", message);
+}
+
 export class StoreSettingsError extends Error {
   readonly code:
     | "INVALID_INPUT"

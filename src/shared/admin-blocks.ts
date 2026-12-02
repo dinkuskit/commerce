@@ -1,4 +1,4 @@
-import type { Block } from '@emdash-cms/blocks/server';
+import type { ActionsBlock, Block } from '@emdash-cms/blocks/server';
 import type { SandboxedRouteContext } from 'emdash/plugin';
 
 /** A trusted admin page opened by an Administrator, or by an Editor (40) where the screen allows staff. */
@@ -13,8 +13,31 @@ export function pagination(blocks: Block[], offset: number, count: number, actio
   const elements: { type: 'button'; label: string; action_id: string; value: number }[] = [];
   if (offset) elements.push({ type: 'button', label: previous, action_id, value: offset - 25 });
   if (offset + 25 < count) elements.push({ type: 'button', label: next, action_id, value: offset + 25 });
-  if (elements.length) blocks.push({ type: 'actions', elements });
+  if (elements.length) blocks.push(actionsBlock(...elements));
 }
+
+export function actionsBlock(...elements: ActionsBlock['elements']): ActionsBlock {
+  return { type: 'actions', elements };
+}
+
+export function header(text: string): Block {
+  return { type: 'header', text };
+}
+
+export function note(text: string): Block {
+  return { type: 'context', text };
+}
+
+type Banner = Extract<Block, { type: 'banner' }>;
+export function bannerBlock(variant: Banner['variant'], title: string, description?: string): Banner {
+  return { type: 'banner', variant, title, ...(description === undefined ? {} : { description }) };
+}
+
+type Form = Extract<Block, { type: 'form' }>;
+export function formBlock(block_id: string, fields: Form['fields'], submit: Form['submit']): Form {
+  return { type: 'form', block_id, fields, submit };
+}
+
 export function fields(...pairs: string[]): Block {
   const fields = [];
   for (let i = 0; i < pairs.length; i += 2) fields.push({ label: pairs[i], value: pairs[i + 1] });
@@ -22,8 +45,8 @@ export function fields(...pairs: string[]): Block {
 }
 
 export function navigation(): Block {
-  return { type: 'actions', elements: [
+  return actionsBlock(
     { type: 'link', label: 'Orders', target: { kind: 'plugin-page', path: '/orders' } },
     { type: 'link', label: 'Settings', target: { kind: 'plugin-page', path: '/settings' } },
-  ] };
+  );
 }
