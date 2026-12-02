@@ -44,21 +44,33 @@ export async function remindCarts(ctx: PluginContext, now: number): Promise<void
   }
 }
 
-/** A cart email: this store's cart link and its stop link, in the text or the HTML (`&amp;` included). */
-const CART_STOP = /([^\s"'<>]*\/cart\/c\/([^/?#\s"'<>]+)[^\s"'<>#]*?[?&](?:amp;)?stop=1(?![0-9A-Za-z]))/g;
+/** Linear-time token scan: quoted attribute values (`href="..."`) stay intact even with apostrophes/spaces. */
+const TOKEN = /(?:^|[\s<>])[a-z][a-z0-9_-]*\s*=\s*(?:"([^"\r\n<>]*)"|'([^'\r\n<>]*)')|"([^"\r\n\s<>]*)"|([^\s<>]+)/gi;
 
 function stopId(message: EmailMessage, siteUrl: string | undefined): string | undefined {
   const origin = canonicalizeHttpOrigin(siteUrl);
+  let unverified = false;
   for (const part of [message.text, message.html]) {
-    if (typeof part !== "string") continue;
-    for (const [, url, id] of part.matchAll(CART_STOP)) {
-      if (url.startsWith("/cart/c/")) return id;
+    if (typeof part !== "string" || !part.includes("/cart/c/")) continue;
+    for (const m of part.matchAll(TOKEN)) {
+      let raw = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? "").trim();
+      if (!raw.includes("/cart/c/")) continue;
+      if (m[4]) raw = raw.replace(/^href=/i, "").replace(/^[[(<"']+/, "").replace(/[\])>"'.,;!]+$/, "");
+      raw = raw.replaceAll("&amp;", "&");
+      const rel = raw.startsWith("/cart/c/");
+      if (!rel && !/^(?:https?:)?\/\//i.test(raw)) continue;
       try {
-        const parsed = new URL(url);
-        if (origin && parsed.origin === origin && !parsed.username && !parsed.password && parsed.pathname.startsWith("/cart/c/")) return id;
+        const parsed = new URL(raw, origin ?? "https://local.invalid");
+        if (parsed.username || parsed.password || !parsed.pathname.startsWith("/cart/c/") || parsed.searchParams.get("stop") !== "1") continue;
+        const id = parsed.pathname.slice(8).split("/")[0];
+        if (!id) continue;
+        if (rel) return id;
+        if (origin && parsed.origin === origin) return id;
+        if (!origin) unverified = true;
       } catch {}
     }
   }
+  if (unverified) throw Error("CART_EMAIL_UNREAD: This cart could not be read.");
 }
 
 function door(code: string, words: string, status: number): never {
@@ -70,10 +82,10 @@ function door(code: string, words: string, status: number): never {
  * cart-email-stop-at-send-20261123). Only an email carrying the store's cart stop link is looked at, so an order
  * confirmation is left alone. It throws rather than returning false, which EmDash would report as sent.
  * `CART_EMAIL_STOPPED` (the shopper stopped) and `CART_EMAIL_FINISHED` (paid, empty, expired, or gone) are terminal:
- * do not send and do not retry. `CART_EMAIL_UNREAD` means the stop list or the cart could not be read: do not send,
- * and retry the check later. `now` is Unix seconds, overridable in tests whose clock is not the wall clock.
+ * do not send and do not retry. `CART_EMAIL_UNREAD` means the stop list, cart, or site origin could not be read:
+ * do not send, and retry the check later. `now` is Unix seconds, overridable in tests whose clock is not the wall clock.
  */
-export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, ctx: PluginContext, now = Math.floor(Date.now() / 1000)): Promise<EmailMessage> {
+export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, ctx: PluginContext, now?: number): Promise<EmailMessage> {
   const id = stopId(message, ctx.site?.url);
   if (id === undefined) return message;
   let stopped = false, lines = 0;
@@ -83,7 +95,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
     if (!stopped) {
       const cap = await (ctx.storage.checkout_guest_capabilities as StorageCollection<GuestCapabilityRecord>).get(id);
       const cart = cap?.cartId ? await (ctx.storage.checkout_carts as StorageCollection<CheckoutRecord>).get(cap.cartId) : undefined;
-      lines = cartLines(cart ?? undefined, now).length;
+      lines = cartLines(cart ?? undefined, now ?? Math.floor(Date.now() / 1000)).length;
       if (lines) stopped = !!(await stops.get(key));
     }
   } catch {

@@ -217,35 +217,93 @@ test("text-only reminder ending in &stop=1 with undefined html is gated by stop 
   assert.equal(f.delivered.length, 1);
 });
 
-test("foreign-origin, subpath, protocol-relative, and userinfo stop links do not suppress confirmations", async (t) => {
+test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and userinfo stop links do not suppress confirmations", async (t) => {
   const f = await left(t);
   const foreignUrls = [
     "https://other-store.example/cart/c/missing?key=x&stop=1",
+    "https://other-store.example/x'/cart/c/missing?key=x&stop=1",
     "https://other-store.example/sub/cart/c/missing?key=x&stop=1",
-    "https://shop.test/sub/cart/c/missing?key=x&stop=1",
+    `${TRUSTED_SITE}/sub/cart/c/missing?key=x&stop=1`,
     "//other-store.example/cart/c/missing?key=x&stop=1",
-    "https://user@shop.test/cart/c/missing?key=x&stop=1",
+    `http://user@${new URL(TRUSTED_SITE).host}/cart/c/missing?key=x&stop=1`,
   ];
   for (const url of foreignUrls) {
     const confirmation = { ...orderEmail, text: `Partner notice: ${url}`, html: `<a href="${url}">Partner</a>` };
     const allowed = await f.send(confirmation);
     assert.equal(allowed.subject, "Order #1041 confirmed", url);
   }
+  const spacedAttr = { ...orderEmail, html: '<a href="https://other-store.example/a /cart/c/missing?key=x&stop=1">Partner</a>' };
+  assert.equal((await f.send(spacedAttr)).subject, "Order #1041 confirmed");
 
-  // Relative /cart/c/ links and local origin after a foreign URL are still gated; absent/malformed site.url ignores foreign absolute links.
+  // Long cart paths without stop=1 run in linear time without backtracking.
+  const longPath = { ...orderEmail, text: `Track: ${TRUSTED_SITE}/cart/c/${"a".repeat(20_000)}?key=x` };
+  assert.equal((await f.send(longPath)).subject, "Order #1041 confirmed");
+
+  // Parenthesized plain-text and same-store protocol-relative stop links are gated; relative paths work even without site.url.
   const relative = new URL(f.news.data.link);
   const relPath = `${relative.pathname}${relative.search}`;
+  const protoRel = `//${relative.host}${relPath}`;
   await cartGuestCheckout(f.runtime, { stop: true }, { [GUEST_CAPABILITY_HEADER]: linkKey(f.news.data.link) }, f.stops);
+  for (const msg of [
+    { to: contact.email, subject: "Reminder", text: `Stop: (${f.news.data.link}&stop=1).` },
+    { to: contact.email, subject: "Reminder", text: `Stop: ${protoRel}&stop=1` },
+  ]) {
+    const refused = await f.send(msg).then(() => null, (error) => error);
+    assert.match(String(refused?.message), /^CART_EMAIL_STOPPED: /);
+  }
+
+  // Absent or malformed site.url fails closed with CART_EMAIL_UNREAD for absolute/protocol-relative stop links, never silently approving.
   for (const siteUrl of ["", undefined, "not-a-url"]) {
     const ctx = { ...f.ctx, site: { ...f.ctx.site, url: siteUrl } };
-    const allowedForeign = await f.send({ ...orderEmail, text: `Other: https://shop.test/cart/c/missing?key=x&stop=1` }, ctx);
-    assert.equal(allowedForeign.subject, "Order #1041 confirmed");
+    const unreadAbs = await f.send({ ...cartEmail(f.news.data.link), html: undefined }, ctx).then(() => null, (error) => error);
+    assert.match(String(unreadAbs?.message), /^CART_EMAIL_UNREAD: /);
+    const unreadProto = await f.send({ to: contact.email, subject: "Reminder", text: `Stop: ${protoRel}&stop=1` }, ctx).then(() => null, (error) => error);
+    assert.match(String(unreadProto?.message), /^CART_EMAIL_UNREAD: /);
     const refusedRelative = await f.send({ ...cartEmail(f.news.data.link), text: `Stop: ${relPath}&stop=1`, html: undefined }, ctx).then(() => null, (error) => error);
     assert.match(String(refusedRelative?.message), /^CART_EMAIL_STOPPED: /);
   }
   const mixed = { ...cartEmail(f.news.data.link), text: `Other: https://other.example/cart/c/x?stop=1\nStop: ${f.news.data.link}&stop=1` };
   const refusedMixed = await f.send(mixed).then(() => null, (error) => error);
   assert.match(String(refusedMixed?.message), /^CART_EMAIL_STOPPED: /);
+});
+
+test("query-smuggled capability ID cannot override a finished cart pathname", async (t) => {
+  const live = await left(t);
+  const finishedCap = `cap_finished_${crypto.randomUUID().slice(0, 8)}`;
+  const liveCap = new URL(live.news.data.link).pathname.split("/").pop();
+  const smuggled = `${TRUSTED_SITE}/cart/c/${finishedCap}?key=k&next=/cart/c/${liveCap}&stop=1`;
+  const refused = await live.send({ to: contact.email, subject: "Reminder", text: `Stop: ${smuggled}` }).then(() => null, (error) => error);
+  assert.match(String(refused?.message), /^CART_EMAIL_FINISHED: /);
+  assert.equal(live.delivered.length, 0);
+});
+
+test("cart expiry uses wall clock after storage reads rather than before", async (t) => {
+  const f = await left(t);
+  const stored = await f.carts.getVersioned(f.cartId);
+  const record = structuredClone(stored.value);
+  record.cartExpires = String(NOW + 5);
+  assert.equal((await f.carts.compareAndSet(f.cartId, stored.revision, record)).applied, true);
+
+  let clockMs = (NOW + 1) * 1000;
+  const origNow = Date.now;
+  Date.now = () => clockMs;
+  t.after(() => { Date.now = origNow; });
+
+  const advancingCtx = {
+    ...f.ctx,
+    storage: {
+      ...f.ctx.storage,
+      cart_email_stops: {
+        async get(key) {
+          const val = await f.stops.get(key);
+          clockMs = (NOW + 10) * 1000;
+          return val;
+        },
+      },
+    },
+  };
+  const refused = await refuseStoppedCartEmail({ message: cartEmail(f.news.data.link), source: "dinkus-email" }, advancingCtx).then(() => null, (error) => error);
+  assert.match(String(refused?.message), /^CART_EMAIL_FINISHED: /);
 });
 
 test("opt-out before or during cart refill cannot combine stale consent with refilled cart", async (t) => {
