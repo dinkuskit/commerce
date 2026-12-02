@@ -383,45 +383,42 @@ async function drive(
       next.phase = "released";
     } else {
       // A sibling attempt already paid (a late payment can revive an earlier one):
-      // never initiate another payment; release any unstarted retry hold first.
-      if (paidSibling) {
-        if (attempt.session) return finishPaid(e, cartId, paidSibling, wake);
-        release(next, "never-started");
+      // never initiate another payment; retain paying retries until Payments
+      // authoritatively fences creation or confirms expiry.
+      if (paidSibling) return finishPaid(e, cartId, paidSibling, wake);
+      // Resuming an appended attempt opens a payment session only after the same claim.
+      if (create && e.paymentAssociations) {
+        if (!await claimedForDrive(e, cartId, attempt)) continue;
+        if (!attempt.session && (await e.store.read(cartId))?.version !== stored.version) continue;
+      }
+      if (attempt.payment.total.currency === "USD" && attempt.payment.total.minor === "0") {
+        completeOrder(e, next, attempt, attemptId);
       } else {
-        // Resuming an appended attempt opens a payment session only after the same claim.
-        if (create && e.paymentAssociations) {
-          if (!await claimedForDrive(e, cartId, attempt)) continue;
-          if (!attempt.session && (await e.store.read(cartId))?.version !== stored.version) continue;
+        // Current host support is not an authoritative provider creation fence.
+        if (attempt.payment.pricing && e.pricing?.paymentPricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
+        // Started in the other mode: wait until the store is back in it, so a test payment never becomes a live order or the reverse.
+        if ((attempt.paymentMode ?? "test") !== (e.paymentMode ?? "test")) return attempt;
+        let outcome: PaymentOutcome;
+        try {
+          const payments = await e.resolvePayments(attempt.payment.bindingRef);
+          if (!payments || attempt.payment.pricing && payments.pricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
+          outcome = await (create ? payments.ensureSession(structuredClone(attempt.payment)) : payments.lookup(structuredClone(attempt.payment)));
+        } catch { return attempt; }
+        validateOutcome(outcome, attempt);
+        if (attempt.phase === "released" && outcome.outcome !== "paid") {
+          if (outcome.outcome === "expired-unpaid") wake!.unpaid = true;
+          return attempt;
         }
-        if (attempt.payment.total.currency === "USD" && attempt.payment.total.minor === "0") {
-          completeOrder(e, next, attempt, attemptId);
-        } else {
-          // Current host support is not an authoritative provider creation fence.
-          if (attempt.payment.pricing && e.pricing?.paymentPricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
-          // Started in the other mode: wait until the store is back in it, so a test payment never becomes a live order or the reverse.
-          if ((attempt.paymentMode ?? "test") !== (e.paymentMode ?? "test")) return attempt;
-          let outcome: PaymentOutcome;
-          try {
-            const payments = await e.resolvePayments(attempt.payment.bindingRef);
-            if (!payments || attempt.payment.pricing && payments.pricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
-            outcome = await (create ? payments.ensureSession(structuredClone(attempt.payment)) : payments.lookup(structuredClone(attempt.payment)));
-          } catch { return attempt; }
-          validateOutcome(outcome, attempt);
-          if (attempt.phase === "released" && outcome.outcome !== "paid") {
-            if (outcome.outcome === "expired-unpaid") wake!.unpaid = true;
-            return attempt;
-          }
-          if (outcome.outcome === "unknown") return attempt;
-          if (outcome.outcome === "not-created") {
-            release(next, "not-created");
-          }
-          else {
-            next.session = outcome.session;
-            if (outcome.outcome === "paid") {
-              completeOrder(e, next, attempt, attemptId, outcome.paymentId);
-            } else if (outcome.outcome === "expired-unpaid") {
-              release(next, "expired-unpaid");
-            }
+        if (outcome.outcome === "unknown") return attempt;
+        if (outcome.outcome === "not-created") {
+          release(next, "not-created");
+        }
+        else {
+          next.session = outcome.session;
+          if (outcome.outcome === "paid") {
+            completeOrder(e, next, attempt, attemptId, outcome.paymentId);
+          } else if (outcome.outcome === "expired-unpaid") {
+            release(next, "expired-unpaid");
           }
         }
       }

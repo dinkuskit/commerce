@@ -4,7 +4,7 @@ import test from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startCheckout, reconcileCheckout } from '../../../dist/features/checkout/index.js';
+import { startCheckout, reconcileCheckout, reconcilePaymentWakes } from '../../../dist/features/checkout/index.js';
 import { openStore, fixture, cart } from './fixture.mjs';
 
 function setup(t,managed=true) {
@@ -493,7 +493,7 @@ test('a retry whose driver reads a paid sibling never initiates another payment 
   assert.equal(attempts.find(x => x.attemptId === retryId).session, undefined);
 });
 
-test('a sibling that pays during association claim in paying releases the retry hold and opens no second session', async t => {
+test('a sibling that pays during association claim in paying opens no second session and retains the retry until Payments confirms not-created', async t => {
   const f = setup(t);
   const associations = new Map();
   let siblingPaid = false;
@@ -529,10 +529,80 @@ test('a sibling that pays during association claim in paying releases the retry 
   assert.equal(result.phase, 'paid');
   const attempts = (await f.execution.store.read('guest-cart')).record.attempts;
   const retry = attempts.find(x => x.attemptId !== firstId);
-  assert.equal(retry.phase, 'released');
+  assert.equal(retry.phase, 'paying');
+  assert.equal(retry.paymentReleaseReason, undefined);
   assert.equal(retry.session, undefined);
   assert.equal(f.sessions.has(retry.attemptId), false);
+  assert.equal(f.holds.get(retry.attemptId)?.state, 'reserved');
+  // Once Payments authoritatively confirms not-created, reconciliation releases the retry hold.
+  f.setPayment('not-created');
+  const reconciled = await reconcileCheckout(f.execution, 'guest-cart', retry.attemptId);
+  assert.equal(reconciled.phase, 'released');
+  assert.equal(reconciled.paymentReleaseReason, 'not-created');
   assert.equal(f.holds.get(retry.attemptId)?.state, 'released');
+});
+
+test('a paying retry whose ensureSession loses CAS to a late-paid sibling is not marked never-started and still reconciles on payment wake', async t => {
+  const f = setup(t);
+  const associations = new Map();
+  f.execution.paymentAssociations = {
+    async claim(rec) {
+      if (!associations.has(rec.attemptId)) associations.set(rec.attemptId, structuredClone(rec));
+      return true;
+    },
+    async get(id) { return structuredClone(associations.get(id) ?? null); },
+  };
+  const first = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart));
+  f.setPayment('expired-unpaid');
+  assert.equal((await reconcileCheckout(f.execution, 'guest-cart', first.attemptId)).phase, 'released');
+  f.setPayment('open');
+  const basePayments = f.execution.payments;
+  let retryId;
+  let retrySessionCreated = false;
+  let retryLookupCalls = 0;
+  f.execution.payments = {
+    async ensureSession(request) {
+      const outcome = await basePayments.ensureSession(request);
+      if (request.attemptId !== first.attemptId && !retrySessionCreated) {
+        retrySessionCreated = true;
+        retryId = request.attemptId;
+        // Commit attempt 1 as paid before attempt 2 persists its session, so attempt 2's CAS loses.
+        f.setPayment('paid');
+        assert.equal((await reconcileCheckout(f.execution, 'guest-cart', first.attemptId, { handoff: 'stored' })).phase, 'paid');
+        f.setPayment('open');
+      }
+      return outcome;
+    },
+    async lookup(request) {
+      if (request.attemptId === retryId) retryLookupCalls++;
+      return basePayments.lookup(request);
+    },
+  };
+  const result = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(cart), first.attemptId);
+  assert.equal(retrySessionCreated, true);
+  assert.equal(result.attemptId, first.attemptId);
+  assert.equal(result.phase, 'paid');
+  assert.equal(f.sessions.has(retryId), true);
+  assert.equal(f.holds.get(retryId)?.state, 'reserved');
+  const storedRetry = (await f.execution.store.read('guest-cart')).record.attempts.find(x => x.attemptId === retryId);
+  assert.equal(storedRetry.phase, 'paying');
+  assert.equal(storedRetry.paymentReleaseReason, undefined);
+  assert.equal(storedRetry.session, undefined);
+  // A subsequent payment wake for attempt 2 must still query Payments and create its paid order.
+  f.setPayment('paid');
+  const wakes = [{ eventId: 'evt-retry-paid', attemptId: retryId, bindingRef: 'stripe-test-binding', deliveryGeneration: 1, wokeAt: 1005 }];
+  const acknowledged = [];
+  const wakeResults = await reconcilePaymentWakes(f.execution, f.execution.paymentAssociations, {
+    async list() { return [...wakes]; },
+    async acknowledge(wake) { acknowledged.push(wake.eventId); return true; },
+  });
+  assert.equal(retryLookupCalls, 1);
+  assert.equal(wakeResults.length, 1);
+  assert.equal(wakeResults[0].status, 'acknowledged');
+  assert.equal(wakeResults[0].attempt.phase, 'paid');
+  assert.equal(wakeResults[0].attempt.order?.attemptId, retryId);
+  assert.equal(wakeResults[0].attempt.order?.paymentId, `payment-${retryId}`);
+  assert.deepEqual(acknowledged, ['evt-retry-paid']);
 });
 
 test('a lost attempt append leaves no payment association claim for the unpersisted attempt', async t => {
