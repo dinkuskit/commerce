@@ -45,11 +45,13 @@ const post = async (ctx: PluginContext, url: string, body: unknown, key?: string
   return { ok: response.ok, body: object(value) ? value : {} };
 };
 /** Trades the store key for a pass of one scope and reads a DinkusKit.com address with it. A refused trade answers what DinkusKit.com gave as its error. */
-const read = async (ctx: PluginContext, found: { siteId: string; key: string }, scope: string, path: string): Promise<{ response?: Response; error?: unknown }> => {
-  const { ok, body } = await post(ctx, DINKUS + "/api/store-passes", { site_id: found.siteId, scope, audience: "dinkuskit" }, found.key);
-  return ok && text(body.access_token, 16384)
-    ? { response: await ctx.http!.fetch(DINKUS + path, { ...DIRECT, headers: { accept: "application/json", authorization: "Bearer " + body.access_token } }) }
-    : { error: body.error };
+const read = async (ctx: PluginContext, found: { siteId: string; key: string }, scope: string, path: string, token?: string): Promise<{ response?: Response; error?: unknown; token?: string }> => {
+  if (!token) {
+    const { ok, body } = await post(ctx, DINKUS + "/api/store-passes", { site_id: found.siteId, scope, audience: "dinkuskit" }, found.key);
+    if (!ok || !text(body.access_token, 16384)) return { error: body.error };
+    token = body.access_token;
+  }
+  return { token, response: await ctx.http!.fetch(DINKUS + path, { ...DIRECT, headers: { accept: "application/json", authorization: "Bearer " + token } }) };
 };
 
 async function saved(ctx: PluginContext) {
@@ -187,15 +189,22 @@ export async function refreshCheckoutSettings(ctx: PluginContext, known?: { site
   if (!found || !site) return "not_connected";
   try {
     // The revision is read before fetching, so a newer save made meanwhile is never overwritten by these settings.
-    const current = await ctx.settings!.getVersioned<unknown>(CHECKOUT_SETTING);
-    const { response, error } = await read(ctx, found, "commerce:settings", "/api/commerce-settings?shipping=free-over");
-    if (!response) return typeof error === "string" ? error : "unavailable";
-    const settings = (await response.text()).slice(0, 16385);
-    if (!response.ok) { try { return String(JSON.parse(settings).error); } catch { return "unavailable"; } }
-    // The settings must be this store's; the documented turned-off form (admitted as null) is saved as it is.
-    const admitted = admitRegistryCheckoutConfig(settings, site);
-    if (admitted && admitted.siteId !== found.siteId) return "unavailable";
-    if (current?.value !== settings) await ctx.settings!.compareAndSet(CHECKOUT_SETTING, current?.revision ?? null, settings);
-    return null;
+    let current = await ctx.settings!.getVersioned<unknown>(CHECKOUT_SETTING), token: string | undefined;
+    for (let attempt = 0; ; attempt++) {
+      const got = await read(ctx, found, "commerce:settings", "/api/commerce-settings?shipping=free-over", token);
+      token = got.token;
+      const { response, error } = got;
+      if (!response) return typeof error === "string" ? error : "unavailable";
+      const settings = (await response.text()).slice(0, 16385);
+      if (!response.ok) { try { return String(JSON.parse(settings).error); } catch { return "unavailable"; } }
+      // The settings must be this store's; the documented turned-off form (admitted as null) is saved as it is.
+      const admitted = admitRegistryCheckoutConfig(settings, site);
+      if (admitted && admitted.siteId !== found.siteId) return "unavailable";
+      if (current?.value !== settings && (await ctx.settings!.compareAndSet(CHECKOUT_SETTING, current?.revision ?? null, settings)).applied) return null;
+      // A pre-fetch match or CAS miss needs storage confirmed; if another save landed meanwhile, fetch once more with the same pass.
+      current = await ctx.settings!.getVersioned<unknown>(CHECKOUT_SETTING);
+      if (current?.value === settings) return null;
+      if (attempt) return "unavailable";
+    }
   } catch { return "unavailable"; }
 }
