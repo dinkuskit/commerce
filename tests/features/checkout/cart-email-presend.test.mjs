@@ -281,6 +281,18 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     `<svg><defs><text id="unused">${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1</text></defs><p>Thanks</p></svg>`,
     `<svg><defs><a id="unused_a" href="/cart/c/missing?key=x&amp;stop=1">Unused</a></defs><p>Thanks</p></svg>`,
     `<svg><defs><text id="t">https://other-store.example<tspan>/cart</tspan>/c/missing?key=x&amp;stop=1</text></defs><use href="#t"/></svg>`,
+    `<svg><defs><text id="t">https://other-store.example<tspan id="x">/cart/c/missing?key=x&amp;stop=1</tspan></text></defs><use href="#t"/></svg>`,
+    `<svg><defs><text id="t">https://other-store.example<a id="ax" href="https://other-store.example">/cart/c/missing?key=x&amp;stop=1</a></text></defs><use href="#t"/></svg>`,
+    `<svg><defs><a id="unused_t" href="/cart/c/missing?key=x&amp;stop=1">Unused</a></defs></svg><template><svg><defs><g id="outer_vis"><g id="unused_t"></g></g></defs></svg></template><svg><defs><g id="outer_vis"></g></defs><use href="#outer_vis"/></svg><p>Thanks</p>`,
+    `<svg><symbol id="sym_unused"><a href="/cart/c/missing?key=x&amp;stop=1">Unused</a></symbol><p>Thanks</p></svg>`,
+    `<svg><symbol id="sym_unused_t"><text>${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1</text></symbol><p>Thanks</p></svg>`,
+    `<p>https://other-store.example<br hidden>/cart/c/missing?key=x&amp;stop=1</p>`,
+    `<div>https://other-store.example<div hidden>ignored</div>/cart/c/missing?key=x&amp;stop=1</div>`,
+    `<div hidden><p>x<p><a href="/cart/c/missing?key=x&amp;stop=1">Still hidden</a></div><p>Thanks</p>`,
+    `<p hidden><button><p><a href="/cart/c/missing?key=x&amp;stop=1">Button scope</a></p></button></p><p>Thanks</p>`,
+    `<table hidden><tr><td>x<td><a href="/cart/c/missing?key=x&amp;stop=1">Still hidden</a></td></tr></table><p>Thanks</p>`,
+    `<div hidden><a href="https://other-store.example">x<a href="/cart/c/missing?key=x&amp;stop=1">Still hidden</a></div><p>Thanks</p>`,
+    `<a href="https://other-store.example">https://other-store.example<a href="https://other-store.example">/cart/c/missing?key=x&amp;stop=1</a>`,
     `<p>https://other-store.example<template>x</template>/cart/c/missing?key=x&amp;stop=1</p>`,
     `<p>https://other-store.example<template><svg><defs></defs></svg></template>/cart/c/missing?key=x&amp;stop=1</p>`,
     `<div hidden><a href="/cart/c/missing?key=x&amp;stop=1">Hidden preheader</a></div><p>Thanks</p>`,
@@ -322,7 +334,7 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
   // Long cart paths without stop=1, long punctuation runs followed by a letter, repeated attr-like tokens, deep SVG + unmatched closing tags, and long/deep <base> + many child links run in linear time.
   const longPath = { ...orderEmail, text: `Track: ${TRUSTED_SITE}/cart/c/${"a".repeat(20_000)}?key=x` };
   assert.equal((await f.send(longPath)).subject, "Order #1041 confirmed");
-  const punctRun = { ...orderEmail, text: `${TRUSTED_SITE}/cart/c/missing?key=x${".".repeat(50_000)}a`, html: `<a x=${'a="'.repeat(10_000)}>ok</a>${"<svg>".repeat(500)}${"</span>".repeat(10_000)}` };
+  const punctRun = { ...orderEmail, text: `${TRUSTED_SITE}/cart/c/missing?key=x${".".repeat(50_000)}a`, html: `<a x=${'a="'.repeat(10_000)}>ok</a><p><button>${"<div>".repeat(10_000)}</button></p>${"<svg>".repeat(500)}${"</span>".repeat(10_000)}` };
   assert.equal((await f.send(punctRun)).subject, "Order #1041 confirmed");
   const longBaseChildLinks = { ...orderEmail, html: `<base href="${TRUSTED_SITE}/cart/c/${"a".repeat(50_000)}/">${'<a href="x">x</a>'.repeat(5_000)}` };
   assert.equal((await f.send(longBaseChildLinks)).subject, "Order #1041 confirmed");
@@ -417,6 +429,22 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><defs><text id="target"><![CDATA[${f.news.data.link}&stop=1]]></text><use id="alias" href="#target"/></defs><use href="#alias"/></svg>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><defs><a id="used_a" href="${relPath}&amp;stop=1">Used</a></defs><use href="#used_a"/></svg>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<div hidden><a href="/cart/c/missing?key=x&amp;stop=1">Hidden</a></div><a href="${relPath}&amp;stop=1">Live</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p hidden>x<p><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p hidden>x<div><a href="${relPath}&amp;stop=1">Stop</a></div>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p hidden>x<form action="${relPath}&amp;stop=1"></form>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<ul><li hidden>x<li><a href="${relPath}&amp;stop=1">Stop</a></ul>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<dl><dt hidden>x<dd><a href="${relPath}&amp;stop=1">Stop</a></dl>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<table><tr hidden><td>x<tr><td><a href="${relPath}&amp;stop=1">Stop</a></table>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<div><span hidden>x</div><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<a hidden href="/x">x<a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<button hidden>x<button formaction="${relPath}&amp;stop=1">Stop</button>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>${TRUSTED_SITE}<br hidden>${relPath}&amp;stop=1</p>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<div>${TRUSTED_SITE}<div hidden>ignored</div>${relPath}&amp;stop=1</div>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>${f.news.data.link}&amp;stop=1<p hidden>x</p>moretext` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><symbol id="sym_used"><a href="${relPath}&amp;stop=1">Used</a></symbol><use href="#sym_used"/></svg>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><defs><a id="café" href="${relPath}&amp;stop=1">Stop</a></defs><use href="#caf%C3%A9"/></svg>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><defs><text id="t">${TRUSTED_SITE}<tspan id="x">${relPath}&amp;stop=1</tspan></text></defs><use href="#t"/></svg>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><defs><text id="t">https://other-store.example<a id="ax" href="${relPath}&amp;stop=1">/cart/c/missing?key=x&amp;stop=1</a></text></defs><use href="#t"/></svg>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>&ldquo;${f.news.data.link}&amp;stop=1&rdquo;</p>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>&lsquo;${f.news.data.link}&amp;stop=1&rsquo;</p>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>&bdquo;${f.news.data.link}&amp;stop=1&ldquo;</p>` },
