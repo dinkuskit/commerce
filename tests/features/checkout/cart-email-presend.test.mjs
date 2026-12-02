@@ -12,7 +12,7 @@ import {
   prepareGuestCheckout,
   startGuestCheckout,
 } from "../../../dist/features/checkout/index.js";
-import { refuseStoppedCartEmail, remindCarts } from "../../../dist/features/checkout/remind.js";
+import { checkCartEmail, refuseStoppedCartEmail, remindCarts } from "../../../dist/features/checkout/remind.js";
 import { courierOutbox } from "../../../dist/features/orders/index.js";
 import {
   TRUSTED_SITE,
@@ -195,4 +195,109 @@ test("an unreadable cart is not sent, and a later read can still send it", async
   const allowed = await f.send(cartEmail(f.news.data.link));
   assert.equal(allowed.to, contact.email);
   assert.equal(f.delivered.length, 1);
+});
+
+test("text-only reminder ending in &stop=1 with undefined html is gated by stop list and cart state", async (t) => {
+  const f = await left(t);
+  const textOnly = { to: contact.email, subject: "You left something in your cart", text: `Stop these emails: ${f.news.data.link}&stop=1` };
+  assert.equal((await f.send(textOnly)).subject, "You left something in your cart");
+
+  // Emptying the cart must refuse even when html is undefined and text ends right at &stop=1.
+  const seen = await cartGuestCheckout(f.runtime, {}, f.headers);
+  await cartGuestCheckout(f.runtime, { version: seen.cart.version, lines: [] }, f.headers);
+  const finished = await f.send(textOnly).then(() => null, (error) => error);
+  assert.match(String(finished?.message), /^CART_EMAIL_FINISHED: /);
+  assert.deepEqual(await checkCartEmail({ input: { to: textOnly.to, text: textOnly.text } }, f.ctx), { send: false, terminal: true, code: "CART_EMAIL_FINISHED" });
+
+  // Stopping must also refuse when html is undefined.
+  await cartGuestCheckout(f.runtime, { stop: true }, { [GUEST_CAPABILITY_HEADER]: linkKey(f.news.data.link) }, f.stops);
+  const stopped = await f.send(textOnly).then(() => null, (error) => error);
+  assert.match(String(stopped?.message), /^CART_EMAIL_STOPPED: /);
+  assert.deepEqual(await checkCartEmail({ input: { to: textOnly.to, text: textOnly.text } }, f.ctx), { send: false, terminal: true, code: "CART_EMAIL_STOPPED" });
+  assert.equal(f.delivered.length, 1);
+});
+
+test("foreign-origin, subpath, protocol-relative, and userinfo stop links do not suppress confirmations", async (t) => {
+  const f = await left(t);
+  const foreignUrls = [
+    "https://other-store.example/cart/c/missing?key=x&stop=1",
+    "https://other-store.example/sub/cart/c/missing?key=x&stop=1",
+    "https://shop.test/sub/cart/c/missing?key=x&stop=1",
+    "//other-store.example/cart/c/missing?key=x&stop=1",
+    "https://user@shop.test/cart/c/missing?key=x&stop=1",
+  ];
+  for (const url of foreignUrls) {
+    const confirmation = { ...orderEmail, text: `Partner notice: ${url}`, html: `<a href="${url}">Partner</a>` };
+    const allowed = await f.send(confirmation);
+    assert.equal(allowed.subject, "Order #1041 confirmed", url);
+  }
+
+  // Relative /cart/c/ links and local origin after a foreign URL are still gated; absent/malformed site.url ignores foreign absolute links.
+  const relative = new URL(f.news.data.link);
+  const relPath = `${relative.pathname}${relative.search}`;
+  await cartGuestCheckout(f.runtime, { stop: true }, { [GUEST_CAPABILITY_HEADER]: linkKey(f.news.data.link) }, f.stops);
+  for (const siteUrl of ["", undefined, "not-a-url"]) {
+    const ctx = { ...f.ctx, site: { ...f.ctx.site, url: siteUrl } };
+    const allowedForeign = await f.send({ ...orderEmail, text: `Other: https://shop.test/cart/c/missing?key=x&stop=1` }, ctx);
+    assert.equal(allowedForeign.subject, "Order #1041 confirmed");
+    const refusedRelative = await f.send({ ...cartEmail(f.news.data.link), text: `Stop: ${relPath}&stop=1`, html: undefined }, ctx).then(() => null, (error) => error);
+    assert.match(String(refusedRelative?.message), /^CART_EMAIL_STOPPED: /);
+  }
+  const mixed = { ...cartEmail(f.news.data.link), text: `Other: https://other.example/cart/c/x?stop=1\nStop: ${f.news.data.link}&stop=1` };
+  const refusedMixed = await f.send(mixed).then(() => null, (error) => error);
+  assert.match(String(refusedMixed?.message), /^CART_EMAIL_STOPPED: /);
+});
+
+test("opt-out before or during cart refill cannot combine stale consent with refilled cart", async (t) => {
+  const f = await left(t);
+  // Start with an empty cart and no stop recorded.
+  const seen = await cartGuestCheckout(f.runtime, {}, f.headers);
+  const emptied = await cartGuestCheckout(f.runtime, { version: seen.cart.version, lines: [] }, f.headers);
+  assert.equal(emptied.ok, true, JSON.stringify(emptied));
+
+  // Interleaving: first stop-list read returns not-stopped; before cart read runs, shopper opts out AND refills cart.
+  let stopReads = 0;
+  const racedCtx = {
+    ...f.ctx,
+    storage: {
+      ...f.ctx.storage,
+      cart_email_stops: {
+        async get(key) {
+          stopReads += 1;
+          const result = await f.stops.get(key);
+          if (stopReads === 1) {
+            await cartGuestCheckout(f.runtime, { stop: true }, { [GUEST_CAPABILITY_HEADER]: linkKey(f.news.data.link) }, f.stops);
+            await cartGuestCheckout(f.runtime, { version: emptied.cart.version, lines: [{ catalogItemId: "hat", quantity: 1 }] }, f.headers);
+          }
+          return result;
+        },
+      },
+    },
+  };
+  const refused = await f.send(cartEmail(f.news.data.link), racedCtx).then(() => null, (error) => error);
+  assert.match(String(refused?.message), /^CART_EMAIL_STOPPED: /);
+  assert.equal(stopReads, 2);
+  assert.equal(f.delivered.length, 0);
+
+  // Also test opt-out occurring during/after cart read on a fresh cart.
+  const f2 = await left(t);
+  let cartReads = 0;
+  const racedAfterCartCtx = {
+    ...f2.ctx,
+    storage: {
+      ...f2.ctx.storage,
+      checkout_carts: {
+        async get(id) {
+          cartReads += 1;
+          const record = await f2.carts.get(id);
+          await cartGuestCheckout(f2.runtime, { stop: true }, { [GUEST_CAPABILITY_HEADER]: linkKey(f2.news.data.link) }, f2.stops);
+          return record;
+        },
+      },
+    },
+  };
+  const refusedAfterCart = await f2.send(cartEmail(f2.news.data.link), racedAfterCartCtx).then(() => null, (error) => error);
+  assert.match(String(refusedAfterCart?.message), /^CART_EMAIL_STOPPED: /);
+  assert.equal(cartReads, 1);
+  assert.equal(f2.delivered.length, 0);
 });

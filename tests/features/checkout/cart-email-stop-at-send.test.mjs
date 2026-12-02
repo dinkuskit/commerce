@@ -37,7 +37,7 @@ test('a waiting cart email is refused once its shopper stops cart emails; other 
   const sender = definePlugin({ id: 'test-sender', version: '0.0.0', capabilities: ['hooks.email-transport:register'],
     hooks: { 'email:deliver': { exclusive: true, handler: async ({ message }) => { delivered.push(message); } } } });
   const runtime = await EmDashRuntime.create({
-    config: { database: { entrypoint: `commerce-stop-${crypto.randomUUID()}`, type: 'sqlite', config: { url } } },
+    config: { siteUrl: 'https://shop.test', database: { entrypoint: `commerce-stop-${crypto.randomUUID()}`, type: 'sqlite', config: { url } } },
     // Commerce runs as the Registry runs it: its built bundle in a workerd isolate, through EmDash's sandbox bridge.
     plugins: [sender], createSandboxRunner, sandboxEnabled: true, sandboxedPluginEntries: [{ ...descriptor, code }],
     createDialect: () => createDialect({ url }), createStorage: null, createScheduler: null,

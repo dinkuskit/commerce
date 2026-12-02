@@ -44,8 +44,22 @@ export async function remindCarts(ctx: PluginContext, now: number): Promise<void
   }
 }
 
-/** A cart email: the store's cart link and its stop link, in the text or the HTML (`&amp;` included). */
-const CART_STOP = /\/cart\/c\/([^/?#\s"'<>]+)[^\s"'<>]*?[?&](?:amp;)?stop=1(?![0-9A-Za-z])/;
+/** A cart email: this store's cart link and its stop link, in the text or the HTML (`&amp;` included). */
+const CART_STOP = /([^\s"'<>]*\/cart\/c\/([^/?#\s"'<>]+)[^\s"'<>#]*?[?&](?:amp;)?stop=1(?![0-9A-Za-z]))/g;
+
+function stopId(message: EmailMessage, siteUrl: string | undefined): string | undefined {
+  const origin = canonicalizeHttpOrigin(siteUrl);
+  for (const part of [message.text, message.html]) {
+    if (typeof part !== "string") continue;
+    for (const [, url, id] of part.matchAll(CART_STOP)) {
+      if (url.startsWith("/cart/c/")) return id;
+      try {
+        const parsed = new URL(url);
+        if (origin && parsed.origin === origin && !parsed.username && !parsed.password && parsed.pathname.startsWith("/cart/c/")) return id;
+      } catch {}
+    }
+  }
+}
 
 function door(code: string, words: string, status: number): never {
   throw Object.assign(new Error(`${code}: ${words}`), { name: "PluginRouteError", code, status });
@@ -60,15 +74,17 @@ function door(code: string, words: string, status: number): never {
  * and retry the check later. `now` is Unix seconds, overridable in tests whose clock is not the wall clock.
  */
 export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, ctx: PluginContext, now = Math.floor(Date.now() / 1000)): Promise<EmailMessage> {
-  const id = CART_STOP.exec(message.text + message.html)?.[1];
+  const id = stopId(message, ctx.site?.url);
   if (id === undefined) return message;
   let stopped = false, lines = 0;
   try {
-    stopped = !!(await ctx.storage[CART_EMAIL_STOPS]!.get(await stopKey(message.to)));
+    const key = await stopKey(message.to), stops = ctx.storage[CART_EMAIL_STOPS]!;
+    stopped = !!(await stops.get(key));
     if (!stopped) {
       const cap = await (ctx.storage.checkout_guest_capabilities as StorageCollection<GuestCapabilityRecord>).get(id);
       const cart = cap?.cartId ? await (ctx.storage.checkout_carts as StorageCollection<CheckoutRecord>).get(cap.cartId) : undefined;
       lines = cartLines(cart ?? undefined, now).length;
+      if (lines) stopped = !!(await stops.get(key));
     }
   } catch {
     throw Error("CART_EMAIL_UNREAD: This cart could not be read.");

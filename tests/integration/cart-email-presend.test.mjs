@@ -42,7 +42,7 @@ test("a queued cart reminder is skipped after payment or an empty cart, and an o
   const sender = definePlugin({ id: "test-sender", version: "0.0.0", capabilities: ["hooks.email-transport:register"],
     hooks: { "email:deliver": { exclusive: true, handler: async ({ message }) => { delivered.push(message); } } } });
   const runtime = await EmDashRuntime.create({
-    config: { database: { entrypoint: `commerce-presend-${crypto.randomUUID()}`, type: "sqlite", config: { url } } },
+    config: { siteUrl: "https://shop.test", database: { entrypoint: `commerce-presend-${crypto.randomUUID()}`, type: "sqlite", config: { url } } },
     plugins: [sender], createSandboxRunner, sandboxEnabled: true, sandboxedPluginEntries: [{ ...descriptor, code }],
     createDialect: () => createDialect({ url }), createStorage: null, createScheduler: null,
   });
@@ -114,10 +114,21 @@ test("a queued cart reminder is skipped after payment or an empty cart, and an o
     assert.match(String(unreadSend?.message), /CART_EMAIL_UNREAD: /);
     assert.equal(delivered.length, 1, "an unreadable cart sends nothing");
 
+    const textOnlyPaid = { to: "bo@buyer.test", subject: "You left something in your cart", text: `Stop these emails: ${linkFor("cap_paid")}&stop=1` };
+    assert.deepEqual((await ask(textOnlyPaid)).data, { send: false, terminal: true, code: "CART_EMAIL_FINISHED" });
+    const textOnlyPaidSend = await send(textOnlyPaid).then(() => null, (error) => error);
+    assert.match(String(textOnlyPaidSend?.message), /CART_EMAIL_FINISHED: /);
+    const textOnlyStopped = { to: "ana@buyer.test", subject: "You left something in your cart", text: `Stop these emails: ${linkFor("cap_open")}&stop=1` };
+    assert.deepEqual((await ask(textOnlyStopped)).data, { send: false, terminal: true, code: "CART_EMAIL_STOPPED" });
+
+    const foreignOrderEmail = { ...orderEmail, text: "Partner store link: https://other-store.example/cart/c/missing?key=k1&stop=1" };
+    assert.deepEqual((await ask(foreignOrderEmail)).data, { send: true });
+    await send(foreignOrderEmail);
+
     const confirmation = await ask(orderEmail);
     assert.deepEqual(confirmation.data, { send: true });
     await send(orderEmail);
-    assert.deepEqual(delivered.map((message) => message.subject), ["You left something in your cart", "Order #1041 confirmed"]);
+    assert.deepEqual(delivered.map((message) => message.subject), ["You left something in your cart", "Order #1041 confirmed", "Order #1041 confirmed"]);
   } finally {
     await runtime.getSandboxRunner()?.terminateAll();
     try { await runtime.db.destroy(); } catch { /* already closed */ }
