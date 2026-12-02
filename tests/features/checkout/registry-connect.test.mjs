@@ -267,6 +267,43 @@ test("overlapping refreshes with identical answers succeed without an extra re-r
   assert.equal(reads(), 2, "the already-saved identical settings need no re-read");
 });
 
+test("an A->B->A refresh re-checks storage instead of leaving B saved, and a slow stale A never downgrades B", async () => {
+  const a = flat(1, "400"), b = flat(2, "850");
+  // A -> B -> A: storage starts at A, Refresh #2 saves B while Refresh #1 is in flight, hosted reverts to A.
+  let hosted = a;
+  const aba = overlapped(() => hosted);
+  aba.h.stored.set("installedCheckout", { value: a, revision: "1" });
+  const firstAba = refresh(aba.h);
+  await until(() => aba.gates.length === 1);
+  hosted = b;
+  const secondAba = refresh(aba.h);
+  await until(() => aba.gates.length === 2);
+  aba.gates[1].resolve(new Response(b));
+  assert.equal(await secondAba, null);
+  assert.equal(aba.h.stored.get("installedCheckout").value, b);
+  hosted = a;
+  aba.gates[0].resolve(new Response(a));
+  assert.equal(await firstAba, null);
+  assert.equal(aba.h.stored.get("installedCheckout").value, a, "A is saved over B instead of returning early against stale pre-fetch A");
+  assert.equal(aba.reads(), 3, "bounded re-read confirms hosted is A before replacing B");
+  assert.equal(aba.h.calls.filter(c => c.url.endsWith("/api/store-passes")).length, 2, "re-read reuses Refresh #1's pass");
+
+  // Slow A -> B: hosted stays at B while Refresh #1 returns stale A from before B was saved.
+  hosted = b;
+  const slowAb = overlapped(() => hosted);
+  slowAb.h.stored.set("installedCheckout", { value: a, revision: "1" });
+  const firstSlow = refresh(slowAb.h);
+  await until(() => slowAb.gates.length === 1);
+  const secondSlow = refresh(slowAb.h);
+  await until(() => slowAb.gates.length === 2);
+  slowAb.gates[1].resolve(new Response(b));
+  assert.equal(await secondSlow, null);
+  slowAb.gates[0].resolve(new Response(a));
+  assert.equal(await firstSlow, null);
+  assert.equal(slowAb.h.stored.get("installedCheckout").value, b, "re-reading hosted sees B and never downgrades storage back to stale A");
+  assert.equal(slowAb.reads(), 3);
+});
+
 test("a refresh that still conflicts after one re-read reports failure, not up to date", async () => {
   let h, reads = 0, bumps = 0;
   h = host({ connection: { siteId: SITE_ID, storeKey: KEY }, dinkus: {

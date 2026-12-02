@@ -200,9 +200,8 @@ export async function refreshCheckoutSettings(ctx: PluginContext, known?: { site
       // The settings must be this store's; the documented turned-off form (admitted as null) is saved as it is.
       const admitted = admitRegistryCheckoutConfig(settings, site);
       if (admitted && admitted.siteId !== found.siteId) return "unavailable";
-      if (current?.value === settings) return null;
-      if ((await ctx.settings!.compareAndSet(CHECKOUT_SETTING, current?.revision ?? null, settings)).applied) return null;
-      // A save landed first: success needs the saved settings confirmed, so fetch once more with the same pass.
+      if (current?.value !== settings && (await ctx.settings!.compareAndSet(CHECKOUT_SETTING, current?.revision ?? null, settings)).applied) return null;
+      // A pre-fetch match or CAS miss needs storage confirmed; if another save landed meanwhile, fetch once more with the same pass.
       current = await ctx.settings!.getVersioned<unknown>(CHECKOUT_SETTING);
       if (current?.value === settings) return null;
       if (attempt) return "unavailable";
