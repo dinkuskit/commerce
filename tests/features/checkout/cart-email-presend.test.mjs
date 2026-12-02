@@ -257,6 +257,9 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     `<a href="${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1&NonBreakingSpace;">Partner</a>`,
     `<a href="${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1&hairsp;">Partner</a>`,
     `<a href="https://other-store.example/cart/c/missing?key=x&amp;stop=1">https://other-store.example<wbr>/cart/c/missing?key=x&amp;stop=1</a>`,
+    `<p>https://other-store.example<a href="https://other-store.example/cart/c/missing?key=x&amp;stop=1">/cart/c/missing?key=x&amp;stop=1</a></p>`,
+    `<div href="/cart/c/missing?key=x&amp;stop=1">Receipt</div>`,
+    `<p href="${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1">Receipt</p>`,
     `<p>https://other-store.example<wbr>/cart/c/missing?key=x&amp;stop=1</p>`,
     `<p>https://other-store.example<abbr title="c">/cart/c/missing?key=x&amp;stop=1</abbr></p>`,
     `<template><a href="/cart/c/missing?key=x&amp;stop=1">Inert</a></template><p>Thanks</p>`,
@@ -312,7 +315,11 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<base href="${TRUSTED_SITE}/"><a href="${pathRelNoLead}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<base href="${TRUSTED_SITE}/cart/"><a href="${pathRelNoLead.slice(5)}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<template><base href="https://other-store.example/"></template><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<template><textarea></template></textarea><base href="https://other-store.example/"></template><a href="${relPath}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<template><base href="https://other-store.example/"></template><base href="${TRUSTED_SITE}/"><a href="${pathRelNoLead}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<area href="${f.news.data.link}&amp;stop=1">` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<form action="${f.news.data.link}&amp;stop=1"></form>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<button formaction="${f.news.data.link}&amp;stop=1">Stop</button>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><style/></svg><a href="${f.news.data.link}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg data-x=a/><style/></svg><a href="${f.news.data.link}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><a xlink:href="${f.news.data.link}&amp;stop=1">Stop</a></svg>` },
@@ -350,10 +357,14 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     assert.match(String(unreadAbs?.message), /^CART_EMAIL_UNREAD: /);
     const unreadBase = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="${TRUSTED_SITE}/"><a href="${pathRelNoLead}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
     assert.match(String(unreadBase?.message), /^CART_EMAIL_UNREAD: /);
-    const unreadSyntheticBase = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="http://x/"><a href="${pathRelNoLead}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
+    const unreadSyntheticBase = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="http://a.invalid/"><a href="${pathRelNoLead}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
     assert.match(String(unreadSyntheticBase?.message), /^CART_EMAIL_UNREAD: /);
-    const unreadRelBaseAbsSynthetic = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="/cart/"><a href="http://x${relPath}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
+    const unreadRelBaseAbsSynthetic = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="/cart/"><a href="http://a.invalid${relPath}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
     assert.match(String(unreadRelBaseAbsSynthetic?.message), /^CART_EMAIL_UNREAD: /);
+    const unreadBackslashAuth = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="/cart/"><a href="/\\x${relPath}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
+    assert.match(String(unreadBackslashAuth?.message), /^CART_EMAIL_UNREAD: /);
+    const unreadBackslashDummy = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="/cart/"><a href="/\\a.invalid${relPath}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
+    assert.match(String(unreadBackslashDummy?.message), /^CART_EMAIL_UNREAD: /);
     const refusedRelBase = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="/cart/"><a href="${pathRelNoLead.slice(5)}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
     assert.match(String(refusedRelBase?.message), /^CART_EMAIL_STOPPED: /);
     const unreadProto = await f.send({ to: contact.email, subject: "Reminder", text: `Stop: ${protoRel}&stop=1` }, ctx).then(() => null, (error) => error);
@@ -370,6 +381,15 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     assert.equal((await f.send({ ...orderEmail, text: `Calendar: webcal://${localHost}/cart/c/missing?key=x&stop=1` }, ctx)).subject, "Order #1041 confirmed");
     assert.equal((await f.send({ ...orderEmail, text: `Git: git+${TRUSTED_SITE}/cart/c/missing?key=x&stop=1` }, ctx)).subject, "Order #1041 confirmed");
   }
+  // IDN store origin (Punycode) matches Latin-1 named entities in HTML anchor hostnames (e.g. caf&eacute;.example -> xn--caf-dma.example), while opted-out partner inline <a> and <div href> confirmations still pass.
+  const idnCtx = { ...f.ctx, site: { ...f.ctx.site, url: "https://xn--caf-dma.example" } };
+  for (const host of ["caf&eacute;.example", "caf&Eacute;.example", "caf&eacute.example"]) {
+    const refusedIdn = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<a href="https://${host}${relPath}&amp;stop=1">Stop</a>` }, idnCtx).then(() => null, (error) => error);
+    assert.match(String(refusedIdn?.message), /^CART_EMAIL_STOPPED: /, host);
+  }
+  assert.equal((await f.send({ ...orderEmail, html: `<p>https://other-store.example<a href="https://other-store.example/cart/c/missing?key=x&amp;stop=1">/cart/c/missing?key=x&amp;stop=1</a></p>` })).subject, "Order #1041 confirmed");
+  assert.equal((await f.send({ ...orderEmail, html: `<div href="${f.news.data.link}&amp;stop=1">Receipt</div>` })).subject, "Order #1041 confirmed");
+
   const mixed = { ...cartEmail(f.news.data.link), text: `Other: https://other.example/cart/c/x?stop=1\nStop: ${f.news.data.link}&stop=1` };
   const refusedMixed = await f.send(mixed).then(() => null, (error) => error);
   assert.match(String(refusedMixed?.message), /^CART_EMAIL_STOPPED: /);
