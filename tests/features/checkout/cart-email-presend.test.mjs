@@ -272,7 +272,11 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     `<a href="${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop&Equals;1">Invalid Equals entity</a>`,
     `<a href="${TRUSTED_SITE}/cart/c/missing?key=x&ampstop=1">Attr legacy entity blocked before alpha</a>`,
     `<svg><metadata><![CDATA[<a href="/cart/c/missing?key=x&stop=1">x</a>]]></metadata></svg><p>Thanks</p>`,
+    `<svg><desc><![CDATA[<a href="/cart/c/missing?key=x&stop=1">x</a>]]></desc></svg><p>Thanks</p>`,
     `<![CDATA[<a href="/cart/c/missing?key=x&stop=1">x</a>]]><p>Thanks</p>`,
+    `<a href="/cart/c/missing?key=x&amp;stop=1"`,
+    `<math><mi><span><mglyph><base href="https://other-store.example/"/></mglyph></span></mi></math><a href="/cart/c/missing?key=x&amp;stop=1">Partner</a>`,
+    `<template><textarea>${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1</textarea></template><p>Thanks</p>`,
     `<svg><style>/* /cart/c/missing?key=x&stop=1 */</style></svg><p>Thanks</p>`,
     `<script><!-- <script>var s = "</script><a href='/cart/c/missing?key=x&amp;stop=1'>fake</a>"; --></script><p>Thanks</p>`,
     `<a href="/cart/c/missing?key=x&amp;stop=1">Partner</a><base href="https://other-store.example/">`,
@@ -375,7 +379,16 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<math><mi><mglyph><base href="https://other-store.example/"/></mglyph></mi></math><a href="${relPath}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<math><mtext><malignmark><base href="https://other-store.example/"/></malignmark></mtext></math><a href="${relPath}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><style><p><a href="${relPath}&amp;stop=1">Stop</a></p></style></svg>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><style></p><a href="${relPath}&amp;stop=1">Stop</a></style></svg>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><style></br><a href="${relPath}&amp;stop=1">Stop</a></style></svg>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<script><!-- <script> --> </script><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<script><!--> <script> x </script><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<script><!---> <script> x </script><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="${relPath}&amp;stop=1">Stop</a><base href="https://other-store.example/"` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="${relPath}&amp;stop=1">Stop</a><base href="https://other-store.example/` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><text><![CDATA[${f.news.data.link}&stop=1]]></text></svg>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<textarea>${f.news.data.link}&amp;stop=1</textarea>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<xmp>${f.news.data.link}&stop=1</xmp>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="http://store&ZeroWidthSpace;-a.test${relPath}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="http://store&NoBreak;-a.test${relPath}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="${f.news.data.link}&amp;x=&#0;&amp;stop=1">Stop</a>` },
@@ -460,6 +473,12 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     assert.match(String(unreadSingleSlashHttp?.message), /^CART_EMAIL_UNREAD: /);
     const unreadSingleSlashHttpsBase = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="https:/cart/"><a href="${pathRelNoLead.slice(5)}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
     assert.match(String(unreadSingleSlashHttpsBase?.message), /^CART_EMAIL_UNREAD: /);
+    const unreadSingleSlashText = await f.send({ to: contact.email, subject: "Reminder", text: `Stop: https:${relPath}&stop=1` }, ctx).then(() => null, (error) => error);
+    assert.match(String(unreadSingleSlashText?.message), /^CART_EMAIL_UNREAD: /);
+    const unreadSingleSlashHtmlText = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<p>Stop: https:${relPath}&amp;stop=1</p>` }, ctx).then(() => null, (error) => error);
+    assert.match(String(unreadSingleSlashHtmlText?.message), /^CART_EMAIL_UNREAD: /);
+    const unreadSingleSlashParen = await f.send({ to: contact.email, subject: "Reminder", text: `Stop:(https:${relPath}&stop=1)` }, ctx).then(() => null, (error) => error);
+    assert.match(String(unreadSingleSlashParen?.message), /^CART_EMAIL_UNREAD: /);
     assert.equal((await f.send({ ...orderEmail, text: `Download: ftp://${localHost}/cart/c/missing?key=x&stop=1`, html: `<a href="ftp://${localHost}/cart/c/missing?key=x&amp;stop=1">FTP</a>` }, ctx)).subject, "Order #1041 confirmed");
     assert.equal((await f.send({ ...orderEmail, text: `Calendar: webcal://${localHost}/cart/c/missing?key=x&stop=1` }, ctx)).subject, "Order #1041 confirmed");
     assert.equal((await f.send({ ...orderEmail, text: `Git: git+${TRUSTED_SITE}/cart/c/missing?key=x&stop=1` }, ctx)).subject, "Order #1041 confirmed");
@@ -469,6 +488,8 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     ["https://xn--caf-dma.example", "caf&eacute;.example"],
     ["https://xn--caf-dma.example", "caf&Eacute;.example"],
     ["https://xn--caf-dma.example", "caf&eacute.example"],
+    ["https://xn--ll-0ea.example", "l&centerdot;l.example"],
+    ["https://xn--ll-0ea.example", "l&CenterDot;l.example"],
     ["https://xn--mxa.example", "&alpha;.example"],
     ["https://xn--bya.example", "&ohm;.example"],
     ["https://xn--5ca.example", "&angst;.example"],

@@ -47,6 +47,7 @@ export async function remindCarts(ctx: PluginContext, now: number): Promise<void
 
 const PREFIX = "CART_EMAIL_", STOPPED = PREFIX + "STOPPED", FINISHED = PREFIX + "FINISHED", UNREAD = PREFIX + "UNREAD";
 const D1 = "http://a.invalid", D2 = "https://b.invalid";
+const F = String.fromCodePoint, H = Object.hasOwn, S = (s: string) => s.split(" ");
 const C1 = "\u20ac\x81\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\x8d\u017d\x8f\x90\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\x9d\u017e\u0178";
 const LATIN1: Record<string, string> = {
   AMP: "&", amp: "&", LT: "<", lt: "<", GT: ">", gt: ">", QUOT: '"', quot: '"', COPY: "\u00a9", REG: "\u00ae",
@@ -54,52 +55,49 @@ const LATIN1: Record<string, string> = {
 const NAMED: Record<string, string> = {};
 for (const e of (
   "'>apos~*>ast midast~\\>bsol~:>colon~,>comma~@>commat~$>dollar~=>equals~!>excl~fj>fjlig~`>grave DiacriticalGrave~^>Hat~{>lbrace lcub~[>lbrack lsqb~_>lowbar UnderBar~(>lpar~#>num~%>percnt~.>period~+>plus~?>quest~}>rbrace rcub~]>rbrack rsqb~)>rpar~;>semi~/>sol~|>verbar vert VerticalLine~\t>Tab~\n>NewLine~" +
-  "\u00a0>NonBreakingSpace~\u2002>ensp~\u2003>emsp~\u2004>emsp13~\u2005>emsp14~\u2007>numsp~\u2008>puncsp~\u2009>thinsp ThinSpace~\u200a>hairsp VeryThinSpace~\u200b>ZeroWidthSpace NegativeMediumSpace NegativeThickSpace NegativeThinSpace NegativeVeryThinSpace~\u205f>MediumSpace~\u205f\u200a>ThickSpace~\u2060>NoBreak~\u2061>ApplyFunction af~\u2062>InvisibleTimes it~\u2063>InvisibleComma ic~\u2010>hyphen dash~" +
+  "\u00a0>NonBreakingSpace~\u00b7>centerdot CenterDot~\u2002>ensp~\u2003>emsp~\u2004>emsp13~\u2005>emsp14~\u2007>numsp~\u2008>puncsp~\u2009>thinsp ThinSpace~\u200a>hairsp VeryThinSpace~\u200b>ZeroWidthSpace NegativeMediumSpace NegativeThickSpace NegativeThinSpace NegativeVeryThinSpace~\u200c>zwnj~\u200d>zwj~\u205f>MediumSpace~\u205f\u200a>ThickSpace~\u2060>NoBreak~\u2061>ApplyFunction af~\u2062>InvisibleTimes it~\u2063>InvisibleComma ic~\u2010>hyphen dash~" +
   "\u0131>inodot~\u0192>fnof~\u0237>jmath~\u03c2>sigmaf varsigma sigmav~\u03d1>thetasym vartheta thetav~\u03d2>upsih Upsi~\u03d5>varphi phiv straightphi~\u03d6>piv varpi~\u03dc>Gammad~\u03dd>gammad digamma~\u03f0>varkappa kappav~\u03f1>varrho rhov~\u03f5>varepsilon epsiv straightepsilon~\u03b5>epsi~\u03c5>upsi~" +
   "\u03a9>ohm~\u00c5>angst~\u2127>mho~\u2113>ell~\u210e>planckh~\u210f>planck hbar hslash~\u211c>real Re Rfr realpart~\u211b>Rscr realine~\u2111>image Im Ifr imagpart~\u2110>Iscr imagline~\u2118>weierp wp~\u2135>alefsym aleph~\u2136>beth~\u2137>gimel~\u2138>daleth~\u2102>complexes Copf~\u210d>quaternions Hopf~\u2115>naturals Nopf~\u2119>primes Popf~\u211a>rationals Qopf~\u211d>reals Ropf~\u2124>integers Zopf~\u212d>Cfr Cayleys~\u210c>Hfr Poincareplane~\u2128>Zfr zeetrf~\u212c>bernou Bernoullis Bscr~\u2130>Escr expectation~\u2131>Fscr Fouriertrf~\u210b>Hscr HilbertSpace hamilt~\u2112>Lscr Laplacetrf lagran~\u2133>Mscr Mellintrf phmmat~\u212f>escr~\u210a>gscr~\u2134>oscr order orderof~\u2116>numero~\u2122>trade TRADE~\u24c8>circledS oS~\u2145>DD CapitalDifferentialD~\u2146>dd DifferentialD~\u2147>ee ExponentialE exponentiale~\u2148>ii ImaginaryI~\ufb00>fflig~\ufb01>filig~\ufb02>fllig~\ufb03>ffilig~\ufb04>ffllig"
 ).split("~")) {
   const [v, ns] = e.split(">");
-  for (const n of ns!.split(" ")) NAMED[n] = v!;
+  for (const n of S(ns!)) NAMED[n] = v!;
 }
-const addEnt = (map: Record<string, string>, base: number, names: string) => {
-  names.split(" ").forEach((n, i) => { if (n !== "-") map[n] = String.fromCodePoint(base + i); });
-};
-addEnt(LATIN1, 0xa0, "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest");
-"Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig".split(" ").forEach((n, i) => {
-  LATIN1[n] = String.fromCodePoint(0xc0 + i);
-  LATIN1[n === "times" ? "divide" : n === "szlig" ? "yuml" : n.toLowerCase()] = String.fromCodePoint(0xe0 + i);
+S("nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest").forEach((n, i) => { LATIN1[n] = F(0xa0 + i); });
+const SFX = S("macr breve ogon acute circ dot caron strok cedil tilde dblac grave uml ring");
+S("Ab A3 A4 A9 Ac Ad AElig C8 Eb E3 E4 Ec Ib I3 I4 Ic ETH N9 Ob O3 O4 O9 Oc times Oslash Ub U3 U4 Uc Y3 THORN szlig").forEach((tok, i) => {
+  const n = tok.length === 2 ? tok[0]! + SFX[parseInt(tok[1]!, 16)]! : tok;
+  LATIN1[n] = F(0xc0 + i);
+  LATIN1[n === "times" ? "divide" : n === "szlig" ? "yuml" : n.toLowerCase()] = F(0xe0 + i);
 });
 let cp = 0x100;
-for (const n of "Amacr Abreve Aogon Cacute Ccirc Cdot Ccaron Dcaron Dstrok Emacr - Edot Eogon Ecaron Gcirc Gbreve Gdot Gcedil Hcirc Hstrok Itilde Imacr - Iogon Idot IJlig Jcirc Kcedil kgreen Lacute Lcedil Lcaron Lmidot Lstrok Nacute Ncedil Ncaron napos ENG Omacr - Odblac OElig Racute Rcedil Rcaron Sacute Scirc Scedil Scaron Tcedil Tcaron Tstrok Utilde Umacr Ubreve Uring Udblac Uogon Wcirc Ycirc Yuml Zacute Zdot Zcaron".split(" ")) {
-  if (n === "-") { cp += 2; continue; }
-  NAMED[n] = String.fromCodePoint(cp);
+for (const tok of S("A0 A1 A2 C3 C4 C5 C6 D6 D7 E0 - E5 E2 E6 G4 G1 G5 G8 H4 H7 I9 I0 - I2 Idot IJlig J4 K8 kgreen L3 L8 L6 Lmidot L7 N3 N8 N6 napos ENG O0 - Oa OElig R3 R8 R6 S3 S4 S8 S6 T8 T6 T7 U9 U0 U1 Ud Ua U2 W4 Y4 Yuml Z3 Z5 Z6")) {
+  if (tok === "-") { cp += 2; continue; }
+  const n = tok.length === 2 ? tok[0]! + SFX[parseInt(tok[1]!, 16)]! : tok;
+  NAMED[n] = F(cp);
   if (n === "kgreen" || n === "napos" || n === "Yuml") { cp += 1; continue; }
-  if (n !== "Gcedil") NAMED[n === "Idot" ? "imath" : n.toLowerCase()] = String.fromCodePoint(cp + 1);
+  if (n !== "Gcedil") NAMED[n === "Idot" ? "imath" : n.toLowerCase()] = F(cp + 1);
   cp += 2;
 }
-"Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho - Sigma Tau Upsilon Phi Chi Psi Omega".split(" ").forEach((n, i) => {
-  if (n !== "-") { NAMED[n] = String.fromCodePoint(0x391 + i); NAMED[n.toLowerCase()] = String.fromCodePoint(0x3b1 + i); }
+S("Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho - Sigma Tau Upsilon Phi Chi Psi Omega").forEach((n, i) => {
+  if (n !== "-") { NAMED[n] = F(0x391 + i); NAMED[n.toLowerCase()] = F(0x3b1 + i); }
 });
-"A B V G D IE ZH Z I J K L M N O P R S T U F KH TS CH SH SHCH HARD Y SOFT E YU YA".split(" ").forEach((n, i) => {
-  NAMED[n + "cy"] = String.fromCodePoint(0x410 + i); NAMED[n.toLowerCase() + "cy"] = String.fromCodePoint(0x430 + i);
+S("A B V G D IE ZH Z I J K L M N O P R S T U F KH TS CH SH SHCH HARD Y SOFT E YU YA").forEach((n, i) => {
+  NAMED[n + "cy"] = F(0x410 + i); NAMED[n.toLowerCase() + "cy"] = F(0x430 + i);
 });
-"IO DJ GJ Juk DS Iuk YI Jser LJ NJ TSH KJ - Ubr DZ".split(" ").forEach((n, i) => {
-  if (n !== "-") { NAMED[n + "cy"] = String.fromCodePoint(0x401 + i); NAMED[n.toLowerCase() + "cy"] = String.fromCodePoint(0x451 + i); }
+S("IO DJ GJ Juk DS Iuk YI Jser LJ NJ TSH KJ - Ubr DZ").forEach((n, i) => {
+  if (n !== "-") { NAMED[n + "cy"] = F(0x401 + i); NAMED[n.toLowerCase() + "cy"] = F(0x451 + i); }
 });
 for (let i = 0; i < 26; i++) {
-  const U = String.fromCharCode(65 + i), l = String.fromCharCode(97 + i);
-  for (const [k, cp] of [
-    [U + "opf", 0x1d538 + i], [l + "opf", 0x1d552 + i],
-    [U + "fr", 0x1d504 + i], [l + "fr", 0x1d51e + i],
-    [U + "scr", 0x1d49c + i], [l + "scr", 0x1d4b6 + i],
-  ] as const) {
-    if (!Object.hasOwn(NAMED, k)) NAMED[k] = String.fromCodePoint(cp);
+  const U = F(65 + i), l = F(97 + i);
+  for (const [k, c] of [[U + "opf", 0x1d538 + i], [l + "opf", 0x1d552 + i], [U + "fr", 0x1d504 + i], [l + "fr", 0x1d51e + i], [U + "scr", 0x1d49c + i], [l + "scr", 0x1d4b6 + i]] as const) {
+    if (!H(NAMED, k)) NAMED[k] = F(c);
   }
 }
-const W = "\\t\\n\\f\\r ";
-const BREAK_TAG = /^\/?(?:address|applet|area|article|aside|audio|base|basefont|bgsound|blockquote|body|br|button|canvas|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|embed|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hgroup|hr|html|iframe|img|input|isindex|keygen|legend|li|link|listing|main|map|marquee|menu|menuitem|meta|multicol|nav|noembed|noframes|noscript|object|ol|optgroup|option|p|param|picture|plaintext|pre|script|search|section|select|source|style|summary|svg|table|tbody|td|template|textarea|tfoot|th|thead|title|tr|track|ul|video|xmp)$/;
-const FOREIGN_BREAK = /^(?:b|big|blockquote|body|br|center|code|dd|div|dl|dt|em|embed|h[1-6]|head|hr|i|img|li|listing|menu|meta|nobr|ol|p|pre|ruby|s|small|span|strong|strike|sub|sup|table|tt|u|ul|var)$/;
-const TRACKED_NS = /^(?:svg|math|foreignobject|desc|title|mtext|mi|mo|mn|ms|annotation-xml|template|mglyph|malignmark|style|script)$/;
+const W = "\\t\\n\\f\\r ", WS = /[\t\n\f\r ]/;
+const FB = "blockquote|body|br|center|dd|div|dl|dt|embed|h[1-6]|head|hr|img|li|listing|menu|meta|ol|p|pre|table|ul";
+const BREAK_TAG = new RegExp(`^/?(?:${FB}|address|applet|area|article|aside|audio|base|basefont|bgsound|button|canvas|caption|col|colgroup|details|dialog|dir|fieldset|figcaption|figure|footer|form|frame|frameset|header|hgroup|html|iframe|input|isindex|keygen|legend|link|main|map|marquee|menuitem|multicol|nav|noembed|noframes|noscript|object|optgroup|option|param|picture|plaintext|script|search|section|select|source|style|summary|svg|tbody|td|template|textarea|tfoot|th|thead|title|tr|track|video|xmp)$`);
+const FOREIGN_BREAK = new RegExp(`^(?:${FB}|b|big|code|em|i|nobr|ruby|s|small|span|strong|strike|sub|sup|tt|u|var)$`);
+const VOID_TAG = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
 
 const stripUrl = (s: string) => {
   let a = 0, b = s.length;
@@ -108,27 +106,29 @@ const stripUrl = (s: string) => {
   return s.slice(a, b).replace(/[\t\r\n]/g, "");
 };
 
+const hasStop = (u: URL) => u.searchParams.getAll("stop").includes("1");
+
 const decodeHtml = (s: string, inAttr = true) => s.replace(
   /&(?:([a-z][a-z0-9]*);|([a-z][a-z0-9]*)(=?)|#(\d+);?|#x([0-9a-f]+);?)/gi,
   (m: string, a?: string, b?: string, eq?: string, d?: string, x?: string): string => {
     const raw = a || b;
     if (raw) {
       if (a) {
-        if (Object.hasOwn(LATIN1, a)) return LATIN1[a]!;
-        if (Object.hasOwn(NAMED, a)) return NAMED[a]!;
-      } else if (inAttr && !eq && Object.hasOwn(LATIN1, raw)) {
+        if (H(LATIN1, a)) return LATIN1[a]!;
+        if (H(NAMED, a)) return NAMED[a]!;
+      } else if (inAttr && !eq && H(LATIN1, raw)) {
         return LATIN1[raw]!;
       }
       if (!inAttr) {
         for (let len = Math.min(raw.length, 6); len >= 2; len--) {
           const p = raw.slice(0, len);
-          if (Object.hasOwn(LATIN1, p)) return LATIN1[p]! + m.slice(1 + len);
+          if (H(LATIN1, p)) return LATIN1[p]! + m.slice(1 + len);
         }
       }
       return m;
     }
     const c = +(d || "0x" + x);
-    return c >= 0x80 && c <= 0x9f ? C1[c - 0x80]! : c > 0 && c <= 0x10ffff && (c < 0xd800 || c > 0xdfff) ? String.fromCodePoint(c) : "\ufffd";
+    return c >= 0x80 && c <= 0x9f ? C1[c - 0x80]! : c > 0 && c <= 0x10ffff && (c < 0xd800 || c > 0xdfff) ? F(c) : "\ufffd";
   },
 );
 
@@ -163,7 +163,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       return [
         auth, bu.protocol, dPrefix, Math.max(0, segs.length - 2),
         segs.length === 2 && segs[0] === "cart" && segs[1] === "c" ? last : "",
-        bu.searchParams.getAll("stop").includes("1"), cred, local, false,
+        hasStop(bu), cred, local, false,
       ];
     } catch { return null; }
   };
@@ -175,7 +175,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         if (!b[4] || b[6]) return null;
         let isStop = b[5];
         if (r0[0] === "?") {
-          try { isStop = new URL(r0, D1).searchParams.getAll("stop").includes("1"); } catch { return null; }
+          try { isStop = hasStop(new URL(r0, D1)); } catch { return null; }
         }
         return [b[4], isStop, b[7], b];
       }
@@ -188,7 +188,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
     try {
       const u = new URL(raw, base), id = /^\/cart\/c\/([^/]+)$/.exec(u.pathname)?.[1];
       if (!id || u.username + u.password || !/^https?:/.test(u.href)) return null;
-      return [id, u.searchParams.getAll("stop").includes("1"), u.origin === fb];
+      return [id, hasStop(u), u.origin === fb];
     } catch { return null; }
   };
   const recordId = (r: Resolved) => {
@@ -205,11 +205,11 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       raw = raw.slice(0, e);
       if (!raw.includes("cart")) return;
       const okPrefix = (p: number) => p > 0 && "=([{\"'".includes(raw[p - 1]!) && !/^[a-z][a-z0-9+.-]*:[^([{"']/i.test(raw.slice(0, p));
-      const k = raw.indexOf("/"), m = raw.search(/https?:\/\//i);
+      const k = raw.indexOf("/"), m = raw.search(/https?:[/\\]/i);
       if (m > 0 && m < k && okPrefix(m)) raw = raw.slice(m);
       else if (m && okPrefix(k)) raw = raw.slice(k);
     }
-    if (!attr && !/^\/(?![/\\])/.test(raw) && !/^(?:https?:)?\/\//i.test(raw)) return;
+    if (!attr && !/^\/(?![/\\])/.test(raw) && !/^(?:https?:[/\\]|\/\/)/i.test(raw)) return;
     if (origin) {
       const r = resolveUrl(raw, fromHtml ? docBase1 : null, origin);
       if (r?.[2]) recordId(r);
@@ -225,17 +225,19 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
   }
   const html = message.html;
   if (typeof html === "string") {
-    type Ns = "h" | "mt" | "s" | "m";
+    type Ns = "h" | "hi" | "mt" | "s" | "m";
     type NsEntry = [string, Ns];
     type TplFrame = [NsEntry[], Map<string, number>];
     const n = html.length, tplStack: TplFrame[] = [], htmlLinks: string[] = [], htmlTexts: string[] = [];
     let nsStack: NsEntry[] = [], nsCounts = new Map<string, number>(), templateDepth = 0, seenBase = false;
     const curNs = (): Ns => nsStack.at(-1)?.[1] ?? "h";
     const pushNs = (tag: string, ns: Ns) => { nsStack.push([tag, ns]); nsCounts.set(tag, (nsCounts.get(tag) ?? 0) + 1); };
+    const popNs = () => { const p = nsStack.pop()!; nsCounts.set(p[0], nsCounts.get(p[0])! - 1); return p[0]; };
+    const inCode = () => ((nsCounts.get("style") ?? 0) + (nsCounts.get("script") ?? 0) + (nsCounts.get("metadata") ?? 0) + (nsCounts.get("defs") ?? 0)) > 0;
     const flushHtml = () => { if (buf) { htmlTexts.push(buf); buf = ""; } };
     for (let i = 0; i < n;) {
-      const lt = html.indexOf("<", i), inCode = (nsCounts.get("style") ?? 0) + (nsCounts.get("script") ?? 0) > 0;
-      if (!templateDepth && !inCode) buf += decodeHtml(html.slice(i, lt < 0 ? n : lt), false);
+      const lt = html.indexOf("<", i);
+      if (!templateDepth && !inCode()) buf += decodeHtml(html.slice(i, lt < 0 ? n : lt), false);
       if (lt < 0) break;
       if (html.startsWith("<!--", lt)) {
         const r = /--!?>/g;
@@ -246,6 +248,9 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       if (html[lt + 1] === "!") {
         if (curNs() !== "h" && html.startsWith("<![CDATA[", lt)) {
           const end = html.indexOf("]]>", lt + 9);
+          if (!templateDepth && curNs() === "s" && (nsCounts.get("text") ?? 0) > 0 && !inCode()) {
+            buf += html.slice(lt + 9, end < 0 ? n : end);
+          }
           i = end < 0 ? n : end + 3;
         } else {
           const end = html.indexOf(">", lt + 2);
@@ -260,6 +265,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         if (eq && (c === '"' || c === "'")) { i = html.indexOf(c, i + 1); if (i < 0) i = n; eq = 0; }
         else eq = c === "=" ? 1 : c > " " ? 0 : eq;
       }
+      if (i >= n) break;
       const head = html.slice(lt + 1, i), tagMatch = /^(\/?[a-z0-9-]+)(?=[ \t\n\f\r/>]|$)/i.exec(head);
       const tag = tagMatch?.[1]?.toLowerCase() ?? "";
       let ns = curNs();
@@ -272,7 +278,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         let p = tagMatch![0].length;
         const hLen = head.length;
         while (p < hLen) {
-          while (p < hLen && /[\t\n\f\r ]/.test(head[p]!)) p++;
+          while (p < hLen && WS.test(head[p]!)) p++;
           if (p >= hLen) break;
           if (head[p] === "/") {
             p++;
@@ -282,10 +288,10 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
           const nsStart = p;
           while (p < hLen && !/[\t\n\f\r =/]/.test(head[p]!)) p++;
           const name = head.slice(nsStart, p).toLowerCase();
-          while (p < hLen && /[\t\n\f\r ]/.test(head[p]!)) p++;
+          while (p < hLen && WS.test(head[p]!)) p++;
           if (head[p] !== "=") { if (name && !attrs.has(name)) attrs.set(name, ""); continue; }
           p++;
-          while (p < hLen && /[\t\n\f\r ]/.test(head[p]!)) p++;
+          while (p < hLen && WS.test(head[p]!)) p++;
           let val = "";
           if (head[p] === '"' || head[p] === "'") {
             const q = head[p++]!, ve = head.indexOf(q, p);
@@ -293,16 +299,13 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
             p = ve < 0 ? hLen : ve + 1;
           } else {
             const vs = p;
-            while (p < hLen && !/[\t\n\f\r ]/.test(head[p]!)) p++;
+            while (p < hLen && !WS.test(head[p]!)) p++;
             val = head.slice(vs, p);
           }
           if (name && !attrs.has(name)) attrs.set(name, val);
         }
         if (isForeign && (FOREIGN_BREAK.test(tag) || (tag === "font" && (attrs.has("color") || attrs.has("face") || attrs.has("size"))))) {
-          while (nsStack.length && (curNs() === "s" || curNs() === "m")) {
-            const popped = nsStack.pop()!;
-            nsCounts.set(popped[0], nsCounts.get(popped[0])! - 1);
-          }
+          while (nsStack.length && (curNs() === "s" || curNs() === "m")) popNs();
           ns = curNs();
           isForeign = false;
         }
@@ -313,7 +316,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
             docBase1 = makeBase(clean, origin || D1);
             if (!origin) docBase2 = makeBase(clean, D2);
           } else if (isForeign) {
-            if (tag === "a" && !((nsCounts.get("style") ?? 0) + (nsCounts.get("script") ?? 0))) {
+            if (tag === "a" && !inCode()) {
               const v = attrs.get("href") ?? attrs.get("xlink:href");
               if (v !== undefined) htmlLinks.push(decodeHtml(v));
             }
@@ -324,6 +327,10 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
             if (/^(?:img|iframe|input|embed|frame)$/.test(tag) && attrs.has("src")) htmlLinks.push(decodeHtml(attrs.get("src")!));
           }
         }
+      } else if (isForeign && (tag === "/p" || tag === "/br")) {
+        while (nsStack.length && (curNs() === "s" || curNs() === "m")) popNs();
+        ns = curNs();
+        isForeign = false;
       }
       if (html[i] === ">") i++;
       if (!isForeign && tag === "template") {
@@ -339,35 +346,31 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       } else if (tag.startsWith("/")) {
         const closeTag = tag.slice(1);
         if ((nsCounts.get(closeTag) ?? 0) > 0) {
-          while (nsStack.length) {
-            const popped = nsStack.pop()!;
-            nsCounts.set(popped[0], nsCounts.get(popped[0])! - 1);
-            if (popped[0] === closeTag) break;
-          }
+          while (nsStack.length && popNs() !== closeTag);
         }
-      } else if (TRACKED_NS.test(tag)) {
+      } else if (tag) {
         if (tag === "svg" && !selfClose) pushNs(tag, "s");
         else if (tag === "math" && !selfClose) pushNs(tag, "m");
-        else if (ns === "s" && /^(?:foreignobject|desc|title)$/.test(tag) && !selfClose) pushNs(tag, "h");
+        else if (ns === "s" && /^(?:foreignobject|desc|title)$/.test(tag) && !selfClose) pushNs(tag, "hi");
         else if (ns === "m" && /^(?:mtext|mi|mo|mn|ms)$/.test(tag) && !selfClose) pushNs(tag, "mt");
         else if (ns === "m" && tag === "annotation-xml" && !selfClose) {
           const enc = decodeHtml(attrs.get("encoding") ?? "");
-          pushNs(tag, /^(?:text\/html|application\/xhtml\+xml)$/i.test(enc) ? "h" : "m");
+          pushNs(tag, /^(?:text\/html|application\/xhtml\+xml)$/i.test(enc) ? "hi" : "m");
         } else if (isForeign && !selfClose) {
           pushNs(tag, ns);
-        } else if (!isForeign && tag !== "style" && tag !== "script") {
+        } else if (!isForeign && nsStack.length > 0 && tag !== "style" && tag !== "script" && !VOID_TAG.test(tag)) {
           pushNs(tag, "h");
         }
       }
       if (!isForeign) {
         if (tag === "script") {
-          const r = /<!--|-->|<(\/?)script(?=[ \t\n\f\r/>])/gi;
+          const r = /<!--+>|<!--|-->|<(\/?)script(?=[ \t\n\f\r/>])/gi;
           r.lastIndex = i;
           let esc = 0, m: RegExpExecArray | null;
           while ((m = r.exec(html))) {
             const tok = m[0];
             if (tok === "<!--") { if (!esc) esc = 1; }
-            else if (tok === "-->") esc = 0;
+            else if (tok.endsWith(">")) esc = 0;
             else if (m[1]) { if (esc < 2) { i = m.index; break; } esc = 1; }
             else if (esc === 1) esc = 2;
           }
@@ -375,7 +378,12 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         } else if (/^(?:style|textarea|title|xmp|iframe|noembed|noframes)$/.test(tag)) {
           const r = new RegExp(`</${tag}(?=[${W}/>])`, "gi");
           r.lastIndex = i;
-          i = r.exec(html)?.index ?? n;
+          const end = r.exec(html)?.index ?? n;
+          if (!templateDepth && (tag === "textarea" || tag === "xmp")) {
+            buf += tag === "textarea" ? decodeHtml(html.slice(i, end), false) : html.slice(i, end);
+            flushHtml();
+          }
+          i = end;
         }
       }
     }
