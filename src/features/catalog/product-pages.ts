@@ -1,6 +1,6 @@
 import type { StorageCollection } from "emdash";
-import { isRecord } from "../../shared/record.js";
-import { CatalogError } from "./errors.js";
+import { catalogItemIdOf, hasText, isRecord } from "../../shared/record.js";
+import { type CatalogError, catalogFail, invalidCatalogInput } from "./errors.js";
 import { normalizeProductName } from "./normalize.js";
 import { editProduct, keptChanging, named, offShop, type ProductFence } from "./product-edit.js";
 import type { CatalogItemRecord, CatalogStorageRecord } from "./types.js";
@@ -35,12 +35,12 @@ type ProductRows = Pick<StorageCollection<unknown>, "deleteMany">[];
 export const PRODUCT_ROW_COLLECTIONS = ["catalog_prices", "catalog_manual_availability", "catalog_backorder_policies", "catalog_media", PRODUCT_FEED_ELIGIBILITY_SANDBOX_COLLECTION];
 
 function id(value: unknown, field: string): string {
-  if (typeof value !== "string" || !value.trim() || value.length > 1024) throw new CatalogError("INVALID_INPUT", field + " must be a valid id");
+  if (!hasText(value) || value.length > 1024) invalidCatalogInput(field + " must be a valid id");
   return value.trim();
 }
-const conflict = () => new CatalogError("PRODUCT_PAGE_CONFLICT", "Another page sells this product");
+const conflict = (): never => catalogFail("PRODUCT_PAGE_CONFLICT", "Another page sells this product");
 /** Refuses a product that is gone; the panels answer with the same words. */
-export const productNotFound = (): never => { throw new CatalogError("CATALOG_ITEM_NOT_FOUND", "Product not found."); };
+export const productNotFound = (): never => catalogFail("CATALOG_ITEM_NOT_FOUND", "Product not found.");
 
 /** The product a page's panel picked, else the one its publish check sold; `sold` asks for the sold one first. */
 export async function pageProduct(pages: ProductPages, entryId: string, sold?: boolean): Promise<string | undefined> {
@@ -55,7 +55,7 @@ export async function pageProduct(pages: ProductPages, entryId: string, sold?: b
  */
 export async function claimProductPage(storage: { catalog: Catalog; pages: ProductPages }, entryId: string, catalogItemId: string): Promise<boolean> {
   await editProduct(storage.catalog, catalogItemId, item => {
-    if (item.pageId && item.pageId !== entryId) throw conflict();
+    if (item.pageId && item.pageId !== entryId) conflict();
     return null;
   });
   return (await storage.pages.compareAndSet("e:" + entryId, null, { entryId, catalogItemId })).applied;
@@ -64,7 +64,7 @@ export async function claimProductPage(storage: { catalog: Catalog; pages: Produ
 /** Notes the picked product; missing products, choice IDs and products another page sells are refused. */
 export async function linkProductPage(storage: { catalog: Catalog; pages: ProductPages }, entryId: string, catalogItemId: string): Promise<void> {
   await editProduct(storage.catalog, catalogItemId, item => {
-    if (item.pageId && item.pageId !== entryId) throw conflict();
+    if (item.pageId && item.pageId !== entryId) conflict();
     return null; // Validate the product without changing it; only the page's pick is written.
   });
   await storage.pages.put("e:" + entryId, { entryId, catalogItemId });
@@ -87,7 +87,7 @@ export async function linkProductPage(storage: { catalog: Catalog; pages: Produc
  */
 /** `fence`, the product's revision when its sale was decided, refuses the sale once anything has changed the product since. */
 export async function setProductPageOnSale(storage: { catalog: Catalog; pages: ProductPages; rows: ProductRows }, input: unknown, fence?: ProductFence): Promise<{ changed: boolean }> {
-  if (!isRecord(input)) throw new CatalogError("INVALID_INPUT", "request body must be an object");
+  if (!isRecord(input)) invalidCatalogInput("request body must be an object");
   const { onSale, deleted } = input, entryId = id(input.entryId, "entryId"), { catalog, pages } = storage, key = "p:" + entryId;
   // Commerce holds the page's link (catalog-page-link-in-commerce-20261029): a publish sells the panel's pick, and
   // every other change acts on what the page sold. An older store still names the product itself.
@@ -100,7 +100,7 @@ export async function setProductPageOnSale(storage: { catalog: Catalog; pages: P
     await editProduct(catalog, catalogItemId, item => item.pageId !== entryId || item.name === name ? null : named(item, name));
     return { changed: false };
   }
-  if (typeof onSale !== "boolean" || (deleted !== undefined && (deleted !== true || onSale))) throw new CatalogError("INVALID_INPUT", "Invalid onSale");
+  if (typeof onSale !== "boolean" || (deleted !== undefined && (deleted !== true || onSale))) invalidCatalogInput("Invalid onSale");
   const name = onSale && input.name !== undefined ? normalizeProductName(input.name) : undefined;
   const mine = await pages.getVersioned(key), claim = crypto.randomUUID(), old = mine?.value;
   let changed = false;
@@ -113,7 +113,7 @@ export async function setProductPageOnSale(storage: { catalog: Catalog; pages: P
     return { ...rest, offSale: true };
   });
   await editProduct(catalog, catalogItemId, item => {
-    if (item.pageId && item.pageId !== entryId) throw conflict();
+    if (item.pageId && item.pageId !== entryId) conflict();
     changed = !offShop(item) !== onSale;
     // A page deleted for good keeps its products until they are gone, so no other page can take one halfway.
     return { ...(name ? named(item, name) : item), offSale: onSale ? undefined : true, pageId: entryId, pageClaim: claim, deleting: deleted };
@@ -137,7 +137,7 @@ export async function setProductPageOnSale(storage: { catalog: Catalog; pages: P
     : (await pages.compareAndSet(key, mine?.revision ?? null, { entryId, catalogItemId, claim })).applied;
   if (!moved && (await pages.get(key))?.catalogItemId !== catalogItemId) {
     await release(catalogItemId, claim);
-    throw conflict();
+    conflict();
   }
   if (deleted) await pages.delete("e:" + entryId);
   return { changed };
@@ -151,7 +151,7 @@ export async function setProductPageOnSale(storage: { catalog: Catalog; pages: P
 async function forgetProduct(catalog: Catalog, rows: ProductRows = [], itemId: string, entryId: string, tries = 3): Promise<void> {
   const stored = await catalog.getVersioned(itemId), item = stored?.value as CatalogItemRecord | undefined;
   if (item?.pageId !== entryId) return;
-  const variants = (item.variantProduct?.members ?? []).map(member => member.catalogItemId).filter(id => id !== itemId);
+  const variants = (item.variantProduct?.members ?? []).map(catalogItemIdOf).filter(id => id !== itemId);
   for (const row of rows) await row.deleteMany([...variants, itemId]);
   await catalog.deleteMany(variants);
   // Changed since it was read, such as a variant added: read it again.

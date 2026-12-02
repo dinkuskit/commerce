@@ -37,7 +37,7 @@ test('a waiting cart email is refused once its shopper stops cart emails; other 
   const sender = definePlugin({ id: 'test-sender', version: '0.0.0', capabilities: ['hooks.email-transport:register'],
     hooks: { 'email:deliver': { exclusive: true, handler: async ({ message }) => { delivered.push(message); } } } });
   const runtime = await EmDashRuntime.create({
-    config: { database: { entrypoint: `commerce-stop-${crypto.randomUUID()}`, type: 'sqlite', config: { url } } },
+    config: { siteUrl: 'https://shop.test', database: { entrypoint: `commerce-stop-${crypto.randomUUID()}`, type: 'sqlite', config: { url } } },
     // Commerce runs as the Registry runs it: its built bundle in a workerd isolate, through EmDash's sandbox bridge.
     plugins: [sender], createSandboxRunner, sandboxEnabled: true, sandboxedPluginEntries: [{ ...descriptor, code }],
     createDialect: () => createDialect({ url }), createStorage: null, createScheduler: null,
@@ -48,6 +48,11 @@ test('a waiting cart email is refused once its shopper stops cart emails; other 
     // Store emails' ctx.email.send is EmDash's send for its plugin id.
     const send = message => runtime.email.send(message, 'dinkus-email');
     const stops = new PluginStorageRepository(runtime.db, 'dinkus-commerce', 'cart_email_stops', []);
+    const future = String(Math.floor(Date.now() / 1000) + 86_400);
+    const caps = new PluginStorageRepository(runtime.db, 'dinkus-commerce', 'checkout_guest_capabilities', []);
+    const carts = new PluginStorageRepository(runtime.db, 'dinkus-commerce', 'checkout_carts', []);
+    await caps.put('cap_1', { recordKind: 'guest-checkout-capability', capabilityId: 'cap_1', cartId: 'cart_1', verifier: 'v', siteBinding: 'https://shop.test', createdAt: new Date().toISOString(), expiresAt: future });
+    await carts.put('cart_1', { attempts: [{ phase: 'released', attemptId: 'a1' }], cart: { lines: [{ catalogItemId: 'hat', quantity: 1 }] }, cartExpires: future });
 
     await send(cartEmail('ana@buyer.test'));
     assert.equal(delivered.length, 1, 'before the stop, the cart email goes');

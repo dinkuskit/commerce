@@ -1,4 +1,5 @@
-import { GuestCheckoutError } from "./errors.js";
+import { epochSeconds } from "../../shared/clock.js";
+import { capabilityDenied, checkoutUnavailable, failGuestCheckout } from "./errors.js";
 import { randomSecret, sha256Hex, timingSafeEqual } from "../../shared/secret.js";
 import { headerValue } from "./origin-admission.js";
 import { canonicalizeHttpOrigin, resolveTrustedSiteOrigin } from "./site-scope.js";
@@ -21,7 +22,7 @@ function knownOriginsAgree(left: string, right: string): boolean {
 
 function knownSiteSource(retained: string | undefined, hosted: string | undefined): string | undefined {
   if (retained !== undefined && hosted !== undefined && !knownOriginsAgree(retained, hosted)) {
-    throw new GuestCheckoutError("UNAVAILABLE");
+    checkoutUnavailable();
   }
   return retained !== undefined ? retained : hosted;
 }
@@ -29,7 +30,7 @@ function knownSiteSource(retained: string | undefined, hosted: string | undefine
 /** The store's own web address from the sources given, or checkout is unavailable. */
 export function trustedOrigin(sources: Parameters<typeof resolveTrustedSiteOrigin>[0]): string {
   const resolved = resolveTrustedSiteOrigin(sources);
-  if (!resolved.ok) throw new GuestCheckoutError("UNAVAILABLE");
+  if (!resolved.ok) checkoutUnavailable();
   return resolved.origin;
 }
 
@@ -55,7 +56,7 @@ export function readGuestCapabilityHeader(
 function parsePresentedCapability(token: string): { capabilityId: string; secret: string } {
   const separator = token.indexOf(".");
   if (separator <= 0 || separator === token.length - 1) {
-    throw new GuestCheckoutError("CAPABILITY_DENIED");
+    capabilityDenied();
   }
   return { capabilityId: token.slice(0, separator), secret: token.slice(separator + 1) };
 }
@@ -68,9 +69,9 @@ export async function mintGuestCapability(
   const capabilityId = (runtime.host.createCapabilityId ?? (() => crypto.randomUUID()))();
   const cartId = (runtime.host.createCartId ?? (() => crypto.randomUUID()))();
   const secret = (runtime.host.createCapabilitySecret ?? randomSecret)();
-  const now = Math.floor((runtime.host.now ?? (() => Date.now() / 1000))());
+  const now = Math.floor((runtime.host.now ?? epochSeconds)());
   if (!capabilityId.trim() || !cartId.trim() || !secret.trim()) {
-    throw new GuestCheckoutError("UNAVAILABLE");
+    checkoutUnavailable();
   }
   const record: GuestCapabilityRecord = {
     recordKind: "guest-checkout-capability",
@@ -84,7 +85,7 @@ export async function mintGuestCapability(
     ...email,
   };
   if (!(await runtime.capabilities.compareAndSet(capabilityId, null, record)).applied) {
-    throw new GuestCheckoutError("CONTENTION");
+    failGuestCheckout("CONTENTION");
   }
   return {
     record,
@@ -102,7 +103,7 @@ export async function authorizeGuestCapability(
   presented: string | undefined,
 ): Promise<GuestCapabilityRecord> {
   const requestSite = requireTrustedSiteOrigin(runtime);
-  if (!presented) throw new GuestCheckoutError("CAPABILITY_DENIED");
+  if (!presented) capabilityDenied();
   const { capabilityId, secret } = parsePresentedCapability(presented);
   const stored = await runtime.capabilities.get(capabilityId);
   // The request's own site is never empty, so a record with no site binding fails the match.
@@ -115,7 +116,7 @@ export async function authorizeGuestCapability(
     stored.siteBinding !== requestSite ||
     !timingSafeEqual(stored.verifier, await hashGuestCapabilitySecret(secret))
   ) {
-    throw new GuestCheckoutError("CAPABILITY_DENIED");
+    capabilityDenied();
   }
   return stored;
 }
@@ -132,6 +133,6 @@ export function fenceCartKey(capability: GuestCapabilityRecord, record: Checkout
   if (!(now < +(record?.cart ? record.cartExpires! : capability.expiresAt ?? Date.parse(capability.createdAt) / 1e3 + CART_SECONDS)) ||
     capability.emailHash && !(record?.cart &&
     record.attempts.some(attempt => attempt.attemptId === capability.emailAttempt))) {
-    throw new GuestCheckoutError("CAPABILITY_DENIED");
+    capabilityDenied();
   }
 }

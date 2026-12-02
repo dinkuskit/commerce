@@ -2,7 +2,7 @@ import { isRecord } from "../../shared/record.js";
 import type { StorageCollection } from "emdash";
 
 import { normalizeMediaReference, type MediaReference } from "../catalog/kernel/index.js";
-import { StorefrontAvailabilityError } from "./errors.js";
+import { availabilityUnavailable as unavailable, invalidAvailabilityInput } from "./errors.js";
 
 export const STOREFRONT_PLACEHOLDER_IMAGE_COLLECTION = "storefrontPlaceholderImage";
 export const STOREFRONT_PLACEHOLDER_IMAGE_RECORD_ID = "active";
@@ -39,10 +39,6 @@ function record(
     image,
     updatedAt,
   };
-}
-
-function unavailable(message: string): never {
-  throw new StorefrontAvailabilityError("STORAGE_UNAVAILABLE", message);
 }
 
 /** Accept one media id, or null / "" for no placeholder. */
@@ -85,16 +81,13 @@ export async function setStorefrontPlaceholderImage(
     !isRecord(input) ||
     Object.keys(input).join() !== "image"
   ) {
-    throw new StorefrontAvailabilityError("INVALID_INPUT", "placeholder accepts only image");
+    invalidAvailabilityInput("placeholder accepts only image");
   }
   let image: MediaReference | null;
   try {
     image = reference(input.image);
   } catch (error) {
-    throw new StorefrontAvailabilityError(
-      "INVALID_INPUT",
-      error instanceof Error ? error.message : "Placeholder image is invalid",
-    );
+    invalidAvailabilityInput(error instanceof Error ? error.message : "Placeholder image is invalid");
   }
   const current = await loadStorefrontPlaceholderImage(storage);
   if (JSON.stringify(current.image) === JSON.stringify(image)) {

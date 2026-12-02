@@ -556,7 +556,7 @@ export function buildStorefrontAgentsMd(options: StorefrontAgentFeedOptions): st
     "   - `email` (required)",
     "   - `phone` (required when `data.contactRequirements.requirePhoneNumber === true`)",
     "   - `billing`: required on every checkout (including digital-only orders) with `{ name, line1, line2?, city, region?, postalCode, country }` (`country` as 2-letter ISO code)",
-    "   - `delivery`: required when a line has `fulfillment: \"physical\"`, with `{ name, line1, line2?, city, region?, postalCode, country }` in a shipping destination supported by the store (published in the storefront shipping policy; US delivery requires a valid 2-letter state or full state name in `region`)",
+    "   - `delivery`: required when a line has `fulfillment: \"physical\"`, with `{ name, line1, line2?, city, region?, postalCode, country }` in a shipping destination supported by the store (published in the storefront shipping policy; US delivery requires a valid 2-letter state or full state name in `region` and a 5-digit or ZIP+4 `postalCode`)",
     "   - The response `data.checkout.pricing` object contains:",
     "     - `merchandiseSubtotal: { currency: \"USD\", minor: \"...\" }`",
     "     - `couponDiscount: { currency: \"USD\", minor: \"...\" }`",

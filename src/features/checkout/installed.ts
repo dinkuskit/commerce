@@ -1,9 +1,10 @@
+import { epochSeconds, wholeEpochSeconds } from "../../shared/clock.js";
 import { isRecord as isObject } from "../../shared/record.js";
 import type { PluginContext, StorageCollection } from "emdash";
 import type { CronEvent } from "emdash/plugin";
 import { loadCheckoutContactRequirements } from "../store-settings/kernel/index.js";
 
-import { GuestCheckoutError } from "./errors.js";
+import { checkoutUnavailable, GuestCheckoutError } from "./errors.js";
 import { trustedOrigin } from "./capability.js";
 import { clearExpiredCarts } from "./storage.js";
 import { CART_EMAIL_STOPS, remindCarts } from "./remind.js";
@@ -117,7 +118,7 @@ function installedStorage(ctx: InstalledContext): InstalledStorage {
       !isObject(ctx.storage) ||
       !isObject(ctx.site) ||
       typeof ctx.site.url !== "string") {
-    throw new GuestCheckoutError("UNAVAILABLE");
+    checkoutUnavailable();
   }
 
   const storage = ctx.storage as InstalledStorage;
@@ -125,7 +126,7 @@ function installedStorage(ctx: InstalledContext): InstalledStorage {
     const collection = storage[SANDBOX_GUEST_CHECKOUT_STORAGE[name as keyof typeof collectionMethods]];
     if (!isObject(collection) ||
         methods.some(method => typeof collection[method] !== "function")) {
-      throw new GuestCheckoutError("UNAVAILABLE");
+      checkoutUnavailable();
     }
   }
   return storage;
@@ -149,7 +150,7 @@ function runtimeFor(ctx: PluginContext, services: InstalledCheckoutServices, pai
     topLevelSiteUrl: host.topLevelSiteUrl,
     checkoutSiteUrl: host.checkoutSiteUrl,
   });
-  if (!resolved.ok || resolved.origin !== origin) throw new GuestCheckoutError("UNAVAILABLE");
+  if (!resolved.ok || resolved.origin !== origin) checkoutUnavailable();
   return bindGuestCheckoutRuntime(storage, SANDBOX_GUEST_CHECKOUT_STORAGE, {
     runtimeSiteUrl: origin,
     host,
@@ -208,7 +209,7 @@ export function createInstalledCheckoutHandlers(
         JSON.stringify([origin, c?.revision, k?.revision]);
       const gen = generation(config, key);
       const snapshot = await store.getVersioned(READINESS_RECORD_KEY);
-      const now = Math.floor(Date.now() / 1000);
+      const now = wholeEpochSeconds();
       if (snapshot && !isReadinessState(snapshot.value, now)) return unavailable;
       const old = snapshot?.value;
       if (old?.generation === gen && now < old.expiresAt) return old.status === "supported" ? supported : unavailable;
@@ -219,7 +220,7 @@ export function createInstalledCheckoutHandlers(
       const claim: CachedReadinessState = { version: 1, generation: gen, status: "unavailable",
         expiresAt: now + 900, lastAttemptAt: now, attempts: [...attempts, now] };
       const acquired = await store.compareAndSet(READINESS_RECORD_KEY, snapshot?.revision ?? null, claim);
-      if (!acquired.applied || Date.now() / 1000 >= now + 30) return unavailable;
+      if (!acquired.applied || epochSeconds() >= now + 30) return unavailable;
       const services = await resolveServices(ctx);
       runtimeFor(ctx, services);
       const host = services.host;
@@ -229,10 +230,10 @@ export function createInstalledCheckoutHandlers(
       const current = generation(await ctx.settings.getVersioned(REGISTRY_CHECKOUT_SETTINGS_KEY), await storeKey(ctx));
       // The claim's opaque CAS revision is the fence. Never re-read and adopt a
       // replacement writer's revision. A late result cannot publish after its lease.
-      const finished = Date.now() / 1000;
+      const finished = epochSeconds();
       if (current !== gen || finished < now || finished >= now + 30) return unavailable;
       const published = await store.compareAndSet(READINESS_RECORD_KEY, acquired.revision, { ...claim, status: "supported" });
-      return published.applied && Date.now() / 1000 < now + 30 ? supported : unavailable;
+      return published.applied && epochSeconds() < now + 30 ? supported : unavailable;
     } catch {
       return unavailable;
     }
@@ -259,10 +260,10 @@ export function createInstalledCheckoutHandlers(
     reconcileWakes,
     cron: async (event, ctx) => {
       if (event.name !== COMMERCE_CHECKOUT_WAKES_TASK) return;
-      await clearExpiredCarts(ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.carts] as never, Math.floor(Date.now() / 1000),
+      await clearExpiredCarts(ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.carts] as never, wholeEpochSeconds(),
         ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.capabilities] as never).catch(() => {});
       await reconcileWakes(ctx);
-      await remindCarts(ctx, Math.floor(Date.now() / 1000)).catch(() => {});
+      await remindCarts(ctx, wholeEpochSeconds()).catch(() => {});
     },
   };
 }
