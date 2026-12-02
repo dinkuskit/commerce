@@ -279,7 +279,14 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     `<svg><desc><xmp>${TRUSTED_SITE}/cart/c/missing?key=x&stop=1</xmp></desc></svg><p>Thanks</p>`,
     `<svg><defs><text id="unused"><![CDATA[${TRUSTED_SITE}/cart/c/missing?key=x&stop=1]]></text></defs><p>Thanks</p></svg>`,
     `<svg><defs><text id="unused">${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1</text></defs><p>Thanks</p></svg>`,
+    `<svg><defs><a id="unused_a" href="/cart/c/missing?key=x&amp;stop=1">Unused</a></defs><p>Thanks</p></svg>`,
+    `<svg><defs><text id="t">https://other-store.example<tspan>/cart</tspan>/c/missing?key=x&amp;stop=1</text></defs><use href="#t"/></svg>`,
     `<p>https://other-store.example<template>x</template>/cart/c/missing?key=x&amp;stop=1</p>`,
+    `<p>https://other-store.example<template><svg><defs></defs></svg></template>/cart/c/missing?key=x&amp;stop=1</p>`,
+    `<div hidden><a href="/cart/c/missing?key=x&amp;stop=1">Hidden preheader</a></div><p>Thanks</p>`,
+    `<div hidden><div>nested</div>${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1</div><p>Thanks</p>`,
+    `<a hidden href="/cart/c/missing?key=x&amp;stop=1">Hidden link</a><p>Thanks</p>`,
+    `<textarea hidden>${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1</textarea><p>Thanks</p>`,
     `<math><annotation-xml encoding="image/svg+xml"><svg><foreignObject><base href="https://other-store.example/"/></foreignObject></svg></annotation-xml></math><a href="/cart/c/missing?key=x&amp;stop=1">Partner</a>`,
     `<!---!><a href="/cart/c/missing?key=x&amp;stop=1">Commented</a>--><p>Thanks</p>`,
     `<![CDATA[<a href="/cart/c/missing?key=x&stop=1">x</a>]]><p>Thanks</p>`,
@@ -323,6 +330,8 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
   assert.equal((await f.send(deepBaseChildLinks)).subject, "Order #1041 confirmed");
   const spaceRunUrl = { ...orderEmail, html: `<base href="https://other-store.example/x${" ".repeat(50_000)}y"><a href="https://other-store.example/x${" ".repeat(50_000)}y">ok</a>` };
   assert.equal((await f.send(spaceRunUrl)).subject, "Order #1041 confirmed");
+  const wideSvgDefs = { ...orderEmail, html: `<svg><defs><g id="wide">${Array.from({ length: 1_000 }, (_, i) => `<g id="w${i}"></g>`).join("")}</g></defs><use href="#wide"/></svg><p>Thanks</p>` };
+  assert.equal((await f.send(wideSvgDefs)).subject, "Order #1041 confirmed");
 
   // &ohm; decodes to U+03A9 (%CE%A9 in URL path, NOT U+2126 %E2%84%A6) per HTML5 spec.
   const omegaCapId = "%CE%A9_cap";
@@ -405,6 +414,12 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<math><svg><desc><base href="https://other-store.example/"/></desc></svg></math><a href="${relPath}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><text><![CDATA[${f.news.data.link}&stop=1]]></text></svg>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><defs><text id="t"><![CDATA[${f.news.data.link}&stop=1]]></text></defs><use href="#t"/></svg>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><defs><text id="target"><![CDATA[${f.news.data.link}&stop=1]]></text><use id="alias" href="#target"/></defs><use href="#alias"/></svg>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><defs><a id="used_a" href="${relPath}&amp;stop=1">Used</a></defs><use href="#used_a"/></svg>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<div hidden><a href="/cart/c/missing?key=x&amp;stop=1">Hidden</a></div><a href="${relPath}&amp;stop=1">Live</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>&ldquo;${f.news.data.link}&amp;stop=1&rdquo;</p>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>&lsquo;${f.news.data.link}&amp;stop=1&rsquo;</p>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>&bdquo;${f.news.data.link}&amp;stop=1&ldquo;</p>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><use href="#g"/><defs><g id="g"><text><![CDATA[${f.news.data.link}&stop=1]]></text></g></defs></svg>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><text>Stop</text><text><![CDATA[${f.news.data.link}&stop=1]]></text></svg>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<math><mtext><![CDATA[${f.news.data.link}&stop=1]]></mtext></math>` },

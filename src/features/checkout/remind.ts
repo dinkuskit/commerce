@@ -47,20 +47,21 @@ export async function remindCarts(ctx: PluginContext, now: number): Promise<void
 
 const PREFIX = "CART_EMAIL_", STOPPED = PREFIX + "STOPPED", FINISHED = PREFIX + "FINISHED", UNREAD = PREFIX + "UNREAD";
 const D1 = "http://a.invalid", D2 = "https://b.invalid";
-const F = String.fromCodePoint, S = (s: string) => s.split(" "), N = () => Object.create(null);
+const F = String.fromCodePoint, S = (s: string) => s.split(" "), N = <T>() => Object.create(null) as Record<string, T>;
 const C1 = "\u20ac\x81\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\x8d\u017d\x8f\x90\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\x9d\u017e\u0178";
-const LATIN1: Record<string, string> = Object.assign(N(), {
+const LATIN1: Record<string, string> = Object.assign(N<string>(), {
   AMP: "&", amp: "&", LT: "<", lt: "<", GT: ">", gt: ">", QUOT: '"', quot: '"', COPY: "\u00a9", REG: "\u00ae",
 });
-const NAMED: Record<string, string> = N();
-const EXP = S("Space - Negative - - DifferentialD Invisible straight var lig");
+const NAMED: Record<string, string> = N<string>();
+const EXP = S("Space Negative DifferentialD Invisible straight var lig Curly Quote quo");
 for (const e of (
   "'>apos~*>ast midast~\\>bsol~:>colon~,>comma~@>commat~$>dollar~=>equals~!>excl~fj>fj9~`>grave DiacriticalGrave~^>Hat~{>lbrace lcub~[>lbrack lsqb~_>lowbar UnderBar~(>lpar~#>num~%>percnt~.>period~+>plus~?>quest~}>rbrace rcub~]>rbrack rsqb~)>rpar~;>semi~/>sol~|>verbar vert VerticalLine~\t>Tab~\n>NewLine~" +
   "\u00a0>NonBreaking0~\u00b7>centerdot CenterDot~\u2002>ensp~\u2003>emsp~\u2004>emsp13~\u2005>emsp14~\u2007>numsp~\u2008>puncsp~\u2009>thinsp Thin0~\u200a>hairsp VeryThin0~\u200b>ZeroWidth0 2Medium0 2Thick0 2Thin0 2VeryThin0~\u200c>zwnj~\u200d>zwj~\u205f>Medium0~\u205f\u200a>Thick0~\u2060>NoBreak~\u2061>ApplyFunction af~\u2062>6Times it~\u2063>6Comma ic~\u2010>hyphen dash~" +
+  "\u2018>ls& Open-<~\u2019>rs& rs&r Close-<~\u201a>sb& ls&r~\u201c>ld& Open-Double<~\u201d>rd& rd&r Close-Double<~\u201e>bd& ld&r~\u2039>lsa&~\u203a>rsa&~" +
   "\u0131>inodot~\u0192>fnof~\u01b5>imped~\u01f5>gacute~\u0237>jmath~\u02c6>circ~\u02c7>caron Hacek~\u03c2>sigmaf 8sigma sigmav~\u03d1>thetasym 8theta thetav~\u03d2>upsih Upsi~\u03d5>8phi phiv 7phi~\u03d6>piv 8pi~\u03dc>Gammad~\u03dd>gammad digamma~\u03f0>8kappa kappav~\u03f1>8rho rhov~\u03f5>8epsilon epsiv 7epsilon~\u03b5>epsi~\u03c5>upsi~" +
   "\u03a9>ohm~\u00c5>angst~\u2127>mho~\u2113>ell~\u210e>planckh~\u210f>planck hbar hslash plankv~\u211c>real Re Rfr realpart~\u211b>Rscr realine~\u2111>image Im Ifr imagpart~\u2110>Iscr imagline~\u2118>weierp wp~\u2135>alefsym aleph~\u2136>beth~\u2137>gimel~\u2138>daleth~\u2102>complexes Copf~\u210d>quaternions Hopf~\u2115>naturals Nopf~\u2119>primes Popf~\u211a>rationals Qopf~\u211d>reals Ropf~\u2124>integers Zopf~" +
   "\u212d>Cfr Cayleys~\u210c>Hfr Poincareplane~\u2128>Zfr zeetrf~\u212c>bernou Bernoullis Bscr~\u2130>Escr expectation~\u2131>Fscr Fouriertrf~\u210b>Hscr Hilbert0 hamilt~\u2112>Lscr Laplacetrf lagran~\u2133>Mscr Mellintrf phmmat~\u212f>escr~\u210a>gscr~\u2134>oscr order orderof~\u2116>numero~\u2122>trade TRADE~\u24c8>circledS oS~\u2145>DD Capital5~\u2146>dd 5~\u2147>ee ExponentialE exponentiale~\u2148>ii ImaginaryI~\ufb00>ff9~\ufb01>fi9~\ufb02>fl9~\ufb03>ffi9~\ufb04>ffl9"
-).replace(/[0256789]/g, (d) => EXP[+d]!).split("~")) {
+).replace(/[0256789\-<&]/g, (d) => EXP["0256789-<&".indexOf(d)]!).split("~")) {
   const [v, ns] = e.split(">");
   for (const n of S(ns!)) NAMED[n] = v!;
 }
@@ -89,12 +90,11 @@ addPair(0x401, 0x451, "cy", "IO DJ GJ Juk DS Iuk YI Jser LJ NJ TSH KJ - Ubr DZ")
 for (const [t, b] of [["opf", 0x1d538], ["fr", 0x1d504], ["scr", 0x1d49c]] as const) {
   for (let i = 0; i < 52; i++) { const k = F((i < 26 ? 65 : 71) + i) + t; if (!(k in NAMED)) NAMED[k] = F(b + i); }
 }
-const W = "\\t\\n\\f\\r ", Q = "\"'‘’‚“”„«»";
-const FB = "blockquote|body|br|center|dd|div|dl|dt|embed|h[1-6]|head|hr|img|li|listing|menu|meta|ol|p|pre|table|ul";
-const VT = "area|base|col|input|link|param|source|track";
-const BREAK_TAG = new RegExp(`^/?(?:${FB}|${VT}|address|applet|article|aside|audio|basefont|bgsound|button|canvas|caption|colgroup|defs|details|dialog|dir|fieldset|figcaption|figure|footer|form|frame|frameset|header|hgroup|html|iframe|isindex|keygen|legend|main|map|marquee|menuitem|mtext|multicol|nav|noembed|noframes|noscript|object|optgroup|option|picture|plaintext|script|search|section|select|style|summary|svg|tbody|td|text|textarea|tfoot|th|thead|title|tr|video|xmp)$`);
-const FOREIGN_BREAK = new RegExp(`^(?:${FB}|b|big|code|em|i|nobr|ruby|s|small|span|strong|strike|sub|sup|tt|u|var)$`);
-const VOID_TAG = new RegExp(`^(?:${VT}|br|embed|hr|img|meta|wbr)$`);
+const W = "\\t\\n\\f\\r ", Q = "\"'‘’‚“”„«»‹›";
+const FI = "b|big|code|em|i|nobr|ruby|s|small|span|strong|strike|su[bp]|tt|u|var";
+const INLINE_TAG = new RegExp(`^/?(?:${FI}|a|abbr|bdi|bdo|cite|data|del|dfn|font|ins|kbd|mark|q|r[bpt]|rtc|samp|template|time|tspan|wbr)$`);
+const FOREIGN_BREAK = new RegExp(`^(?:${FI}|blockquote|body|br|center|dd|div|dl|dt|embed|h[1-6]|head|hr|img|li|listing|menu|meta|ol|p|pre|table|ul)$`);
+const VOID_TAG = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
 const ATTR_RE = /\/$|([^\t\n\f\r /][^\t\n\f\r =/]*)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r ]*)))?/g;
 
 const stripUrl = (s: string) => {
@@ -202,7 +202,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       while (e > a && (")]}" + Q + ".,;:!?").includes(raw[e - 1]!)) e--;
       raw = raw.slice(a, e);
       if (!raw.includes("cart")) return;
-      const okPrefix = (p: number) => p > 0 && ("=([{" + Q).includes(raw[p - 1]!) && !/^[a-z][a-z0-9+.-]*:[^([{"'‘’‚“”„«»]/i.test(raw.slice(0, p));
+      const okPrefix = (p: number) => p > 0 && ("=([{" + Q).includes(raw[p - 1]!) && !/^[a-z][a-z0-9+.-]*:./i.test(raw.slice(0, p - 1));
       const k = raw.indexOf("/"), m = raw.search(/https?:/i);
       if (m > 0 && m < k && okPrefix(m)) raw = raw.slice(m);
       else if (m && okPrefix(k)) raw = raw.slice(k);
@@ -224,24 +224,37 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
   const html = message.html;
   if (typeof html === "string") {
     type Ns = "h" | "hi" | "mt" | "s" | "m";
-    type NsEntry = [string, Ns, string?];
-    type TplFrame = [NsEntry[], Record<string, number>, string[]];
+    type NsEntry = [string, Ns, string?, boolean?];
+    type TplFrame = [NsEntry[], Record<string, number>, string[], number];
     const n = html.length, tplStack: TplFrame[] = [], htmlLinks: string[] = [], htmlTexts: string[] = [];
-    const defKids: Record<string, string[]> = N(), defBuf: Record<string, string[]> = N(), uses = new Set<string>();
-    let nsStack: NsEntry[] = [], nsCounts: Record<string, number> = N(), defIds: string[] = [], templateDepth = 0, seenBase = false;
+    const defKids = N<string[]>(), defBuf = N<string[]>(), defLinks = N<string[]>(), uses = new Set<string>();
+    let nsStack: NsEntry[] = [], nsCounts = N<number>(), defIds: string[] = [], templateDepth = 0, hiddenDepth = 0, seenBase = false;
     const curNs = (): Ns => nsStack.at(-1)?.[1] ?? "h";
     const isF = (x: Ns) => x === "s" || x === "m";
     const cnt = (t: string) => nsCounts[t] || 0;
-    const addDef = (m: Record<string, string[]>, v: string) => { if (defIds.length) (m[defIds.at(-1)!] ??= []).push(v); };
-    const pushNs = (tag: string, ns: Ns, id?: string) => {
-      nsStack.push([tag, ns, id]);
+    const addDef = (m: Record<string, string[]>, v: string, id = defIds.at(-1)) => { if (id) (m[id] ??= []).push(v); };
+    const pushNs = (tag: string, ns: Ns, id?: string, hid?: boolean) => {
+      nsStack.push([tag, ns, id, hid]);
       nsCounts[tag] = cnt(tag) + 1;
       if (id) { addDef(defKids, id); defIds.push(id); }
+      if (hid) hiddenDepth++;
     };
-    const popNs = () => { const p = nsStack.pop()!; nsCounts[p[0]]!--; if (p[2]) defIds.pop(); return p[0]; };
-    const inCode = () => cnt("style") + cnt("script") + cnt("metadata") > 0;
-    const inHidden = () => inCode() || cnt("desc") + cnt("title") > 0;
-    const addLink = (v: string | undefined) => { if (v !== undefined) htmlLinks.push(decodeHtml(v)); };
+    const popNs = () => {
+      const p = nsStack.pop()!;
+      nsCounts[p[0]]!--;
+      if (p[2]) { if (!templateDepth && cnt("defs")) flushHtml(); defIds.pop(); }
+      if (p[3]) hiddenDepth--;
+      return p[0];
+    };
+    const inHidden = () => hiddenDepth + cnt("style") + cnt("script") + cnt("metadata") + cnt("desc") + cnt("title") > 0;
+    const addLink = (v: string | undefined, id?: string) => {
+      if (v === undefined) return;
+      const d = decodeHtml(v);
+      if (cnt("defs")) {
+        if (id) { addDef(defKids, id); addDef(defLinks, d, id); }
+        else addDef(defLinks, d);
+      } else htmlLinks.push(d);
+    };
     const flushHtml = () => {
       if (!buf) return;
       if (cnt("defs")) addDef(defBuf, buf);
@@ -293,9 +306,9 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         ns = curNs();
         isForeign = false;
       };
-      if (!templateDepth && (!tag || BREAK_TAG.test(tag))) flushHtml();
-      let selfClose = false;
-      const attrs: Record<string, string> = N();
+      if (!templateDepth && (!tag || !INLINE_TAG.test(tag))) flushHtml();
+      let selfClose = false, elHidden = false, elId = "";
+      const attrs = N<string>();
       if (tag && tag[0] !== "/") {
         for (const a of head.slice(tagMatch![0].length).matchAll(ATTR_RE)) {
           if (a[0] === "/") { selfClose = true; continue; }
@@ -305,22 +318,32 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         if (isForeign && (FOREIGN_BREAK.test(tag) || (tag === "font" && ("color" in attrs || "face" in attrs || "size" in attrs)))) {
           exitForeign();
         }
+        elHidden = !isForeign && "hidden" in attrs;
+        elId = (cnt("defs") || tag === "defs") && "id" in attrs ? decodeHtml(attrs.id!) : "";
         if (!templateDepth) {
           if (!isForeign && tag === "base" && "href" in attrs && !seenBase) {
             seenBase = true;
             const clean = stripUrl(decodeHtml(attrs.href!));
             docBase1 = makeBase(clean, origin || D1);
             if (!origin) docBase2 = makeBase(clean, D2);
-          } else if (isForeign) {
-            const u = attrs.href ?? attrs["xlink:href"];
-            if (tag === "a" && !inCode()) addLink(u);
-            else if (tag === "use" && !inHidden() && u) {
-              const ref = stripUrl(decodeHtml(u));
-              if (ref[0] === "#") cnt("defs") ? addDef(defKids, ref.slice(1)) : uses.add(ref.slice(1));
+          } else if (!inHidden() && !elHidden) {
+            if (isForeign) {
+              const u = attrs.href ?? attrs["xlink:href"];
+              if (tag === "a") addLink(u, elId);
+              else if (tag === "use" && u) {
+                const ref = stripUrl(decodeHtml(u));
+                if (ref[0] === "#") {
+                  const target = ref.slice(1);
+                  if (cnt("defs")) {
+                    if (elId) { addDef(defKids, elId); addDef(defKids, target, elId); }
+                    else addDef(defKids, target);
+                  } else uses.add(target);
+                }
+              }
+            } else {
+              addLink(tag === "a" || tag === "area" ? attrs.href : tag === "form" ? attrs.action : tag === "button" || tag === "input" ? attrs.formaction : undefined, elId);
+              if (/^(?:img|iframe|input|embed|frame)$/.test(tag)) addLink(attrs.src, elId);
             }
-          } else {
-            addLink(tag === "a" || tag === "area" ? attrs.href : tag === "form" ? attrs.action : tag === "button" || tag === "input" ? attrs.formaction : undefined);
-            if (/^(?:img|iframe|input|embed|frame)$/.test(tag)) addLink(attrs.src);
           }
         }
       } else if (isForeign && (tag === "/p" || tag === "/br")) {
@@ -328,26 +351,24 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       }
       if (html[i] === ">") i++;
       if (!isForeign && tag === "template") {
-        tplStack.push([nsStack, nsCounts, defIds]);
+        tplStack.push([nsStack, nsCounts, defIds, hiddenDepth]);
         nsStack = [];
-        nsCounts = N();
+        nsCounts = N<number>();
         defIds = [];
+        hiddenDepth = 0;
         templateDepth++;
       } else if (tag === "/template" && templateDepth && !cnt("template")) {
         templateDepth--;
         const frame = tplStack.pop();
         nsStack = frame?.[0] ?? [];
-        nsCounts = frame?.[1] ?? N();
+        nsCounts = frame?.[1] ?? N<number>();
         defIds = frame?.[2] ?? [];
+        hiddenDepth = frame?.[3] ?? 0;
       } else if (tag.startsWith("/")) {
         const closeTag = tag.slice(1);
-        if (cnt(closeTag) > 0) {
-          if (cnt("defs")) flushHtml();
-          while (nsStack.length && popNs() !== closeTag);
-        }
+        if (cnt(closeTag) > 0) while (nsStack.length && popNs() !== closeTag);
       } else if (tag) {
-        const elId = (cnt("defs") || tag === "defs") && "id" in attrs ? decodeHtml(attrs.id!) : "";
-        if (elId && cnt("defs")) flushHtml();
+        if (!templateDepth && elId && cnt("defs")) flushHtml();
         if (!selfClose && (!isForeign || (ns === "m" && nsStack.at(-1)?.[0] === "annotation-xml")) && tag === "svg") pushNs(tag, "s", elId);
         else if (!selfClose && !isForeign && tag === "math") pushNs(tag, "m", elId);
         else if (!selfClose && ns === "s" && /^(?:foreignobject|desc|title)$/.test(tag)) pushNs(tag, "hi", elId);
@@ -355,11 +376,11 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         else if (!selfClose && ns === "m" && tag === "annotation-xml") {
           pushNs(tag, /^(?:text\/html|application\/xhtml\+xml)$/i.test(decodeHtml(attrs.encoding ?? "")) ? "hi" : "m", elId);
         } else if (!selfClose && isForeign) pushNs(tag, ns, elId);
-        else if (!isForeign && nsStack.length > 0 && !/^(?:style|script|svg|math)$/.test(tag) && !VOID_TAG.test(tag)) pushNs(tag, "h", elId);
+        else if (!isForeign && (nsStack.length > 0 || elHidden) && !/^(?:style|script|svg|math)$/.test(tag) && !VOID_TAG.test(tag)) pushNs(tag, "h", elId, elHidden);
       }
       if (!isForeign) {
         if (tag === "plaintext") {
-          if (!templateDepth && !inHidden()) { buf += html.slice(i); flushHtml(); }
+          if (!templateDepth && !inHidden() && !elHidden) { buf += html.slice(i); flushHtml(); }
           break;
         }
         if (tag === "script") {
@@ -378,7 +399,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
           const r = new RegExp(`</${tag}(?=[${W}/>])`, "gi");
           r.lastIndex = i;
           const end = r.exec(html)?.index ?? n;
-          if (!templateDepth && !inHidden() && (tag === "textarea" || tag === "xmp")) {
+          if (!templateDepth && !inHidden() && !elHidden && (tag === "textarea" || tag === "xmp")) {
             buf += tag === "textarea" ? decodeHtml(html.slice(i, end), false) : html.slice(i, end);
             flushHtml();
           }
@@ -387,13 +408,16 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       }
     }
     flushHtml();
-    const seenUse = new Set<string>(), q = [...uses];
+    const seenUse = new Set<string>(), q: string[] = [];
+    const pushAll = (src: Iterable<string> | undefined, dst: string[]) => { if (src) for (const x of src) dst.push(x); };
+    pushAll(uses, q);
     while (q.length) {
       const id = q.pop()!;
       if (seenUse.has(id)) continue;
       seenUse.add(id);
-      if (defBuf[id]) htmlTexts.push(...defBuf[id]!);
-      if (defKids[id]) q.push(...defKids[id]!);
+      pushAll(defBuf[id], htmlTexts);
+      pushAll(defLinks[id], htmlLinks);
+      pushAll(defKids[id], q);
     }
     for (const s of htmlTexts) for (const t of s.split(/[\s<>]+/)) check(t, false, true);
     for (const link of htmlLinks) check(link, true, true);
