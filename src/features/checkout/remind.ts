@@ -46,12 +46,13 @@ export async function remindCarts(ctx: PluginContext, now: number): Promise<void
 }
 
 const PREFIX = "CART_EMAIL_", STOPPED = PREFIX + "STOPPED", FINISHED = PREFIX + "FINISHED", UNREAD = PREFIX + "UNREAD";
+const ENT = "|amp&|lt<|gt>|nbsp |equals=|sol/|quest?|num#|colon:|tab\t|newline\n|period.|percnt%";
 
 const decodeHtml = (s: string) => s.replace(
-  /&(?:(amp|lt|gt)(?:;|(?![0-9a-z=]))|(equals|sol|quest|num|colon|tab|newline|period);|#(\d+);?|#x([0-9a-f]+);?)/gi,
+  /&(?:(amp|lt|gt|nbsp)(?:;|(?![0-9a-z=]))|([a-z]+);|#(\d+);?|#x([0-9a-f]+);?)/gi,
   (m: string, a?: string, b?: string, d?: string, x?: string): string => {
     const k = (a || b)?.toLowerCase();
-    if (k) return k[2] === "w" ? "\n" : "&=/?#:\t.<>"["aesqnctplg".indexOf(k[0]!)]!;
+    if (k) { const j = ENT.indexOf(`|${k}`), c = j < 0 ? "a" : ENT[j + k.length + 1]!; return c < "a" ? c : m; }
     const c = +(d || "0x" + x);
     return c > 0 && c <= 0x10ffff ? String.fromCodePoint(c) : m;
   },
@@ -82,9 +83,9 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
     }
     if (!raw.includes("cart")) return;
     if (!attr) {
-      const k = raw.indexOf("/"), m = raw.search(/https?:\/\//i);
+      const k = raw.indexOf("/"), m = raw.search(/https?:\/\//i), p = raw[k - 1]!;
       if (m > 0 && m < k) raw = raw.slice(m);
-      else if (m && k > 0 && ":=([{\"'".includes(raw[k - 1]!) && !/\b(?:s?ftps?|wss?|file|mailto|data|javascript|tel):$/i.test(raw.slice(0, k))) raw = raw.slice(k);
+      else if (m && k > 0 && (p === ":" ? raw[k + 1] !== "/" : "=([{\"'".includes(p))) raw = raw.slice(k);
     }
     const rel = /^\/(?![/\\])/.test(raw);
     if (!rel && !/^(?:https?:)?\/\//i.test(raw)) return;
@@ -100,12 +101,17 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
   if (typeof message.text === "string") emit(message.text.replace(/&amp;/gi, "&"));
   const html = message.html;
   if (typeof html === "string") {
-    const n = html.length, to = (k: number, d = 0) => k < 0 ? n : k + d;
+    const n = html.length, to = (k: number) => k < 0 ? n : k;
     for (let i = 0; i < n;) {
       const lt = html.indexOf("<", i);
       emit(decodeHtml(html.slice(i, to(lt))));
       if (lt < 0) break;
-      if (html.startsWith("<!--", lt)) { i = to(html.indexOf("-->", lt + 2), 3); continue; }
+      if (html.startsWith("<!--", lt)) {
+        const r = /--!?>/g;
+        r.lastIndex = lt + (html[lt + 4] === "!" ? 4 : 2);
+        i = r.exec(html) ? r.lastIndex : n;
+        continue;
+      }
       i = lt + 1;
       if (!/[a-z/!]/i.test(html[i] ?? "")) continue;
       for (let eq = 0; i < n && html[i] !== ">" && html[i] !== "<"; i++) {
@@ -114,42 +120,40 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         else eq = c === "=" ? 1 : c > " " ? 0 : eq;
       }
       const head = html.slice(lt + 1, i);
-      for (const m of head.matchAll(/(?<=[\s/"'])([^\s=/"'<>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s<>]+))/g)) {
+      for (const m of head.matchAll(/(?<=[\t\n\f\r /"'])([^\s=/"'<>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s<>]+))/g)) {
         if (/^(?:href|action|formaction|src)$/i.test(m[1]!)) check(decodeHtml(m[2] ?? m[3] ?? m[4]!), true);
       }
       if (html[i] === ">") i++;
-      const tag = /^(style|script)(?=[\s/>]|$)/i.exec(head)?.[1];
-      if (tag) { const r = new RegExp(`</${tag}(?=[\\s/>])`, "gi"); r.lastIndex = i; i = r.exec(html)?.index ?? n; }
+      const tag = /^(style|script)(?=[ \t\n\f\r/>]|$)/i.exec(head)?.[1];
+      if (tag) { const r = new RegExp(`</${tag}(?=[ \\t\\n\\f\\r/>])`, "gi"); r.lastIndex = i; i = r.exec(html)?.index ?? n; }
     }
   }
   if (flags < 2) return message;
-  let stopped = false, ok = false;
+  let state = 0;
   const live = (c: { value: CheckoutRecord } | null | undefined) => cartLines(c?.value, now ?? Math.floor(Date.now() / 1000)).length;
   try {
     if (flags & 5) throw 0;
-    const key = await stopKey(message.to), s = ctx.storage, stops = s[CART_EMAIL_STOPS]!;
-    if (!(stopped = !!(await stops.get(key)))) {
-      let cartId: string | undefined, seen = 0;
+    const key = await stopKey(message.to), s = ctx.storage, stop = async () => (await s[CART_EMAIL_STOPS]!.get(key)) && (state = 2);
+    if (!(await stop())) {
+      let cartId: string | undefined;
       for (const id of ids) {
-        if (++seen > 16) throw 0;
         const cid = (await (s.checkout_guest_capabilities as StorageCollection<GuestCapabilityRecord>).get(id))?.cartId;
         if (!cid || (cartId && cid !== cartId)) { cartId = ""; break; }
         cartId = cid;
       }
-      if (cartId) {
-        const read = () => (s.checkout_carts as StorageCollection<CheckoutRecord>).getVersioned(cartId);
-        const c1 = await read();
-        if (live(c1) && !(stopped = !!(await stops.get(key)))) {
-          const c2 = await read();
-          if (live(c2)) { if (c1!.revision !== c2!.revision) throw 0; ok = true; }
-        }
+      const read = () => (s.checkout_carts as StorageCollection<CheckoutRecord>).getVersioned(cartId!);
+      const c1 = cartId ? await read() : null;
+      if (!(await stop()) && live(c1)) {
+        const c2 = await read();
+        if (live(c2)) { if (c1!.revision !== c2!.revision) throw 0; state = 1; }
+        else await stop();
       }
     }
   } catch {
     throw Error(`${UNREAD}: This cart could not be read.`);
   }
-  if (stopped) throw Error(`${STOPPED}: This shopper stopped cart emails.`);
-  if (!ok) throw Error(`${FINISHED}: This cart is paid or empty.`);
+  if (state > 1) throw Error(`${STOPPED}: This shopper stopped cart emails.`);
+  if (!state) throw Error(`${FINISHED}: This cart is paid or empty.`);
   return message;
 }
 
@@ -161,11 +165,11 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
 export async function checkCartEmail(route: { input: unknown; user?: unknown }, ctx: PluginContext) {
   if (route.user) door("STORE_ONLY", "Only the store's own code may use this door.", 403);
   const input = route.input;
-  if (!isRecord(input) || !/^(?:html,)?text,to$/.test(sortedKeys(input)) || typeof input.to !== "string" || typeof input.text !== "string" || (input.html !== undefined && typeof input.html !== "string")) {
+  if (!isRecord(input) || !/^(?:html,)?text,to$/.test(sortedKeys(input)) || [input.to, input.text, input.html ?? ""].some((v) => typeof v !== "string")) {
     door("BAD_CART_EMAIL", "Name the recipient and the email.", 400);
   }
   try {
-    await refuseStoppedCartEmail({ message: { to: input.to, text: input.text, html: input.html, subject: "" }, source: "store" }, ctx);
+    await refuseStoppedCartEmail({ message: { ...(input as unknown as EmailMessage), subject: "" }, source: "store" }, ctx);
     return { send: true };
   } catch (error) {
     const [code, words] = error instanceof Error ? error.message.split(": ") : [];
