@@ -227,6 +227,8 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     "ftp://other-store.example/x:/cart/c/missing?key=x&stop=1",
     `ftp://${localHost}/cart/c/missing?key=x&stop=1`,
     `webcal://${localHost}/cart/c/missing?key=x&stop=1`,
+    `webcal:/cart/c/missing?key=x&stop=1`,
+    `git+${TRUSTED_SITE}/cart/c/missing?key=x&stop=1`,
     `Stop://${localHost}/cart/c/missing?key=x&stop=1`,
     `Download:ftp://${localHost}/cart/c/missing?key=x&stop=1`,
     `Download:webcal://${localHost}/cart/c/missing?key=x&stop=1`,
@@ -249,8 +251,15 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     '<a href ="https://other-store.example/\r\n/cart/c/missing?key=x&stop=1">Partner</a>',
     '<a href = "https://other-store.example/\n/cart/c/missing?key=x&stop=1">Partner</a>',
     "<a href=https://other-store.example/x'/cart/c/missing?key=x&stop=1>Partner</a>",
+    `<a href="${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1&nbsp;">Partner</a>`,
+    `<a href="${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1&NonBreakingSpace;">Partner</a>`,
+    `<a href="https://other-store.example/cart/c/missing?key=x&amp;stop=1">https://other-store.example<wbr>/cart/c/missing?key=x&amp;stop=1</a>`,
+    `<p>https://other-store.example<wbr>/cart/c/missing?key=x&amp;stop=1</p>`,
+    `<base href="https://other-store.example/"><a href="/cart/c/missing?key=x&amp;stop=1">Partner</a>`,
+    `<base href="ftp://${localHost}/"><a href="cart/c/missing?key=x&amp;stop=1">FTP</a>`,
     `<div data-cart="/cart/c/missing?stop=1" data-template.v1="href='/cart/c/missing?stop=1'" data-url="${TRUSTED_SITE}/cart/c/missing?key=x&stop=1" data-receipt="/cart/c/missing/receipt?stop=1">Meta</div>`,
     `<style>/* /cart/c/missing?stop=1 */ .a { content: "${TRUSTED_SITE}/cart/c/missing?key=x&stop=1"; }</style><p>Thanks</p>`,
+    `<style/>/* /cart/c/missing?stop=1 */</style><p>Thanks</p>`,
     `İ<style>/* /cart/c/missing?stop=1 */</style><p>Thanks</p>`,
     `<style>/* </stylesheet> /cart/c/missing?stop=1 */</style><p>Thanks</p>`,
     `<style>/* </style\u00a0> /cart/c/missing?stop=1 */</style><p>Thanks</p>`,
@@ -270,9 +279,10 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
   const punctRun = { ...orderEmail, text: `${TRUSTED_SITE}/cart/c/missing?key=x${".".repeat(50_000)}a`, html: `<a x=${'a="'.repeat(10_000)}>ok</a>` };
   assert.equal((await f.send(punctRun)).subject, "Order #1041 confirmed");
 
-  // Parenthesized plain-text (including `)?`), `Stop:<URL>` / `Stop:(//<host>)`, `/cart/./c/`, `&Tab;`/`&NewLine;`/`&period;`/`&percnt;`/`&nbsp;`, `--!>`, `&equals;`, whitespace before `=`, and CRLF inside `/cart/c/` are gated.
+  // Parenthesized plain-text (including `)?`), `Stop:<URL>` / `Stop:(//<host>)`, `/cart/./c/`, `<base href>`, `<svg><style/>`, unquoted U+00A0, `&Tab;`/`&NewLine;`/`&period;`/`&percnt;`/`&nbsp;`/`&NonBreakingSpace;`, `--!>`, `&equals;`, whitespace before `=`, and CRLF inside `/cart/c/` are gated.
   const relative = new URL(f.news.data.link);
   const relPath = `${relative.pathname}${relative.search}`;
+  const pathRelNoLead = relPath.slice(1);
   const protoRel = `//${relative.host}${relPath}`;
   const encodedPath = f.news.data.link.replaceAll("/", "&#47;");
   const crlfInPath = f.news.data.link.replace("/cart/c/", "/cart/\r\nc/");
@@ -287,12 +297,19 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     { to: contact.email, subject: "Reminder", text: `Stop:${f.news.data.link}&stop=1` },
     { to: contact.email, subject: "Reminder", text: `Stop:(${f.news.data.link}&stop=1)?` },
     { to: contact.email, subject: "Reminder", text: `Stop:(${protoRel}&stop=1)` },
-    { to: contact.email, subject: "Reminder", text: `Stop:${relPath}&stop=1` },
+    { to: contact.email, subject: "Reminder", text: `Stop:(${relPath}&stop=1)` },
+    { to: contact.email, subject: "Reminder", text: `Stop: ${relPath}&stop=1` },
     { to: contact.email, subject: "Reminder", text: `Stop: ${protoRel}&stop=1` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href ="${f.news.data.link}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="${f.news.data.link}&amp;stop&equals;1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="${f.news.data.link}&amp;stop=&percnt;31">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href=${f.news.data.link}&amp;note=a\u00a0b&amp;stop=1>Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<base href="${TRUSTED_SITE}/"><a href="${pathRelNoLead}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<base href="${TRUSTED_SITE}/cart/"><a href="${pathRelNoLead.slice(5)}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><style/></svg><a href="${f.news.data.link}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>${TRUSTED_SITE}<wbr>${relPath}&amp;stop=1</p>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>https://other-store.example/receipt&nbsp;${f.news.data.link}&amp;stop=1</p>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>https://other-store.example/receipt&NonBreakingSpace;${f.news.data.link}&amp;stop=1</p>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>https://other-store.example/receipt&nbsp${relPath}&amp;stop=1</p>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<!-- note --!><a href="${f.news.data.link}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="${crlfInPath}&amp;stop=1">Stop</a>` },
@@ -313,11 +330,15 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     assert.match(String(refused?.message), /^CART_EMAIL_STOPPED: /, JSON.stringify(msg));
   }
 
-  // Absent or malformed site.url fails closed with CART_EMAIL_UNREAD for absolute/protocol-relative stop links and mixed relative+absolute cart links, while allowing non-HTTP scheme confirmations.
+  // Absent or malformed site.url fails closed with CART_EMAIL_UNREAD for absolute/protocol-relative/<base> stop links and mixed relative+absolute cart links, while allowing non-HTTP scheme confirmations.
   for (const siteUrl of ["", undefined, "not-a-url"]) {
     const ctx = { ...f.ctx, site: { ...f.ctx.site, url: siteUrl } };
     const unreadAbs = await f.send({ ...cartEmail(f.news.data.link), html: undefined }, ctx).then(() => null, (error) => error);
     assert.match(String(unreadAbs?.message), /^CART_EMAIL_UNREAD: /);
+    const unreadBase = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="${TRUSTED_SITE}/"><a href="${pathRelNoLead}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
+    assert.match(String(unreadBase?.message), /^CART_EMAIL_UNREAD: /);
+    const unreadSyntheticBase = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="http://x/"><a href="${pathRelNoLead}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
+    assert.match(String(unreadSyntheticBase?.message), /^CART_EMAIL_UNREAD: /);
     const unreadProto = await f.send({ to: contact.email, subject: "Reminder", text: `Stop: ${protoRel}&stop=1` }, ctx).then(() => null, (error) => error);
     assert.match(String(unreadProto?.message), /^CART_EMAIL_UNREAD: /);
     const unreadParenProto = await f.send({ to: contact.email, subject: "Reminder", text: `Stop:(${protoRel}&stop=1)` }, ctx).then(() => null, (error) => error);
@@ -330,13 +351,14 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     assert.match(String(refusedRelative?.message), /^CART_EMAIL_STOPPED: /);
     assert.equal((await f.send({ ...orderEmail, text: `Download: ftp://${localHost}/cart/c/missing?key=x&stop=1` }, ctx)).subject, "Order #1041 confirmed");
     assert.equal((await f.send({ ...orderEmail, text: `Calendar: webcal://${localHost}/cart/c/missing?key=x&stop=1` }, ctx)).subject, "Order #1041 confirmed");
+    assert.equal((await f.send({ ...orderEmail, text: `Git: git+${TRUSTED_SITE}/cart/c/missing?key=x&stop=1` }, ctx)).subject, "Order #1041 confirmed");
   }
   const mixed = { ...cartEmail(f.news.data.link), text: `Other: https://other.example/cart/c/x?stop=1\nStop: ${f.news.data.link}&stop=1` };
   const refusedMixed = await f.send(mixed).then(() => null, (error) => error);
   assert.match(String(refusedMixed?.message), /^CART_EMAIL_STOPPED: /);
 });
 
-test("multiple capability IDs resolve all aliases of one live cart and refuse distinct-cart/paid return-to-cart/HTML-encoded pairs", async (t) => {
+test("multiple capability IDs allow up to 16 aliases of one live cart, terminally refuse >16 without read-budget loop, and refuse distinct-cart/paid/HTML-encoded pairs", async (t) => {
   const f = await left(t);
   const mintAlias = async (label, cartId) => {
     const capId = `cap_${label}_${crypto.randomUUID().slice(0, 8)}`;
@@ -351,7 +373,7 @@ test("multiple capability IDs resolve all aliases of one live cart and refuse di
     });
     return capId;
   };
-  // 5 and 17 distinct capability aliases pointing to the SAME live cart both resolve cleanly without dropping or infinite-retrying.
+  // 5 and 16 distinct capability aliases pointing to the SAME live cart resolve cleanly.
   const aliases = [];
   for (let i = 0; i < 17; i += 1) aliases.push(await mintAlias(`same_${i}`, f.cartId));
   const fiveAliasMsg = {
@@ -360,12 +382,12 @@ test("multiple capability IDs resolve all aliases of one live cart and refuse di
     text: aliases.slice(0, 5).map((id) => `${TRUSTED_SITE}/cart/c/${id}?key=k&stop=1`).join("\n"),
   };
   assert.equal((await f.send(fiveAliasMsg)).subject, "Reminder");
-  const seventeenAliasMsg = {
+  const sixteenAliasMsg = {
     to: contact.email,
     subject: "Reminder",
-    text: aliases.map((id) => `${TRUSTED_SITE}/cart/c/${id}?key=k&stop=1`).join("\n"),
+    text: aliases.slice(0, 16).map((id) => `${TRUSTED_SITE}/cart/c/${id}?key=k&stop=1`).join("\n"),
   };
-  assert.equal((await f.send(seventeenAliasMsg)).subject, "Reminder");
+  assert.equal((await f.send(sixteenAliasMsg)).subject, "Reminder");
 
   // Store REAL second cart records (one paid, one live) + real stored capability records so mixed-cart tests truly exercise `cid !== cartId`.
   const liveStored = (await f.carts.getVersioned(f.cartId)).value;
@@ -402,7 +424,7 @@ test("multiple capability IDs resolve all aliases of one live cart and refuse di
     assert.match(String(refused?.message), /^CART_EMAIL_FINISHED: /, JSON.stringify(msg));
   }
 
-  // 50 missing/fake capability IDs short-circuit on the very first missing read with CART_EMAIL_FINISHED.
+  // >16 distinct IDs (17 valid aliases OR 50 missing IDs) fail terminally with CART_EMAIL_FINISHED and 0 capability reads; <=16 missing IDs short-circuit at 1 read.
   let capReads = 0;
   const countedCtx = {
     ...f.ctx,
@@ -413,10 +435,27 @@ test("multiple capability IDs resolve all aliases of one live cart and refuse di
       },
     },
   };
+  const seventeenAliasMsg = {
+    to: contact.email,
+    subject: "Reminder",
+    text: aliases.map((id) => `${TRUSTED_SITE}/cart/c/${id}?key=k&stop=1`).join("\n"),
+  };
+  const refusedOverCap = await f.send(seventeenAliasMsg, countedCtx).then(() => null, (error) => error);
+  assert.match(String(refusedOverCap?.message), /^CART_EMAIL_FINISHED: /);
+  assert.equal(capReads, 0);
   const manyLinks = Array.from({ length: 50 }, (_, i) => `${TRUSTED_SITE}/cart/c/cap_${i}?key=k&stop=1`).join("\n");
   const refusedMany = await f.send({ to: contact.email, subject: "Reminder", text: manyLinks }, countedCtx).then(() => null, (error) => error);
   assert.match(String(refusedMany?.message), /^CART_EMAIL_FINISHED: /);
+  assert.equal(capReads, 0);
+  const tenMissingLinks = Array.from({ length: 10 }, (_, i) => `${TRUSTED_SITE}/cart/c/cap_${i}?key=k&stop=1`).join("\n");
+  const refusedTenMissing = await f.send({ to: contact.email, subject: "Reminder", text: tenMissingLinks }, countedCtx).then(() => null, (error) => error);
+  assert.match(String(refusedTenMissing?.message), /^CART_EMAIL_FINISHED: /);
   assert.equal(capReads, 1);
+
+  // Opt-out still takes precedence over >16 aliases (returns CART_EMAIL_STOPPED).
+  await cartGuestCheckout(f.runtime, { stop: true }, { [GUEST_CAPABILITY_HEADER]: linkKey(f.news.data.link) }, f.stops);
+  const stoppedOverCap = await f.send(seventeenAliasMsg, countedCtx).then(() => null, (error) => error);
+  assert.match(String(stoppedOverCap?.message), /^CART_EMAIL_STOPPED: /);
   assert.equal(f.delivered.length, 2);
 });
 
@@ -458,7 +497,7 @@ test("cart expiry uses wall clock after storage reads rather than before", async
   const refused = await refuseStoppedCartEmail({ message: cartEmail(f.news.data.link), source: "dinkus-email" }, advancingCtx).then(() => null, (error) => error);
   assert.match(String(refused?.message), /^CART_EMAIL_FINISHED: /);
 
-  // Also test expiry straddling the final consent read AFTER the cart read succeeded.
+  // Also test expiry straddling the final consent read AFTER c1 succeeded (c2 observes expiry -> CART_EMAIL_FINISHED).
   clockMs = (NOW + 1) * 1000;
   let finalStopReads = 0;
   const finalReadCtx = {
@@ -477,7 +516,41 @@ test("cart expiry uses wall clock after storage reads rather than before", async
   };
   const refusedAfterFinalStop = await refuseStoppedCartEmail({ message: cartEmail(f.news.data.link), source: "dinkus-email" }, finalReadCtx).then(() => null, (error) => error);
   assert.match(String(refusedAfterFinalStop?.message), /^CART_EMAIL_FINISHED: /);
-  assert.equal(finalStopReads, 2);
+  assert.equal(finalStopReads, 3);
+
+  // If the shopper extends expiry after c1 and before the old deadline, and stop() finishes after the old deadline, c2 sees the new revision and returns retryable CART_EMAIL_UNREAD (never terminal CART_EMAIL_FINISHED).
+  clockMs = (NOW + 1) * 1000;
+  let extStopReads = 0, extCartReads = 0;
+  const extendedCtx = {
+    ...f.ctx,
+    storage: {
+      ...f.ctx.storage,
+      checkout_carts: {
+        async getVersioned(id) {
+          extCartReads += 1;
+          return f.carts.getVersioned(id);
+        },
+      },
+      cart_email_stops: {
+        async get(key) {
+          extStopReads += 1;
+          const val = await f.stops.get(key);
+          if (extStopReads === 2) {
+            const cur = await f.carts.getVersioned(f.cartId);
+            const extended = structuredClone(cur.value);
+            extended.cartExpires = String(NOW + 100);
+            assert.equal((await f.carts.compareAndSet(f.cartId, cur.revision, extended)).applied, true);
+            clockMs = (NOW + 10) * 1000;
+          }
+          return val;
+        },
+      },
+    },
+  };
+  const unreadExtended = await refuseStoppedCartEmail({ message: cartEmail(f.news.data.link), source: "dinkus-email" }, extendedCtx).then(() => null, (error) => error);
+  assert.match(String(unreadExtended?.message), /^CART_EMAIL_UNREAD: /);
+  assert.equal(extStopReads, 2);
+  assert.equal(extCartReads, 2);
 });
 
 test("double-collect getVersioned catches payment, stop+pay races, and live cart revision changes", async (t) => {
