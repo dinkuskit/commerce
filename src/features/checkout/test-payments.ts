@@ -1,5 +1,5 @@
-import { isRecord, parseUtf8Json } from "../../shared/record.js";
-import { DIRECT } from "./registry-guards.js";
+import { fieldHasText, hasText, isRecord, parseUtf8Json } from "../../shared/record.js";
+import { authenticatedJsonHeaders, DIRECT } from "../../shared/json-request.js";
 import { CHECKOUT_PRICING_SCHEMA } from "./types.js";
 import { isCurrentPaymentRequest } from "./payment-window.js";
 import { normalizeMoney } from "../catalog/kernel/index.js";
@@ -67,7 +67,7 @@ function bareOrigin(value: string, name: string, http = false): string {
 }
 
 function nonEmpty(value: string, name: string): string {
-  if (typeof value !== "string" || !value.trim()) invalid(`${name} is required`);
+  if (!hasText(value)) invalid(`${name} is required`);
   return value.trim();
 }
 
@@ -118,14 +118,14 @@ function assertPricing(request: PaymentRequest): void {
     // Sales tax, when a tax answer priced the checkout: the lines' tax plus shipping's, never less than the lines'.
     const tax = pricing.tax ? minor(pricing.tax) : 0n;
     check(subtotal - discount === net && net + shipping + tax === final && final > 0n && minor(request.total) === final);
-    check(typeof pricing.shipping.configurationId === "string" && !!pricing.shipping.configurationId.trim() &&
+    check(fieldHasText(() => pricing.shipping.configurationId) &&
       Number.isSafeInteger(pricing.shipping.revision) && pricing.shipping.revision >= 1 &&
       (pricing.shipping.mode === "flat" || pricing.shipping.mode === "free" && shipping === 0n));
     check(Array.isArray(pricing.lines) && pricing.lines.length === request.lines.length && pricing.lines.length > 0);
     let sumSubtotal = 0n, sumDiscount = 0n, sumNet = 0n, sumTax = 0n;
     for (const [index, line] of pricing.lines.entries()) {
       const original = request.lines[index];
-      check(typeof original.catalogItemId === "string" && !!original.catalogItemId.trim() &&
+      check(fieldHasText(() => original.catalogItemId) &&
         Number.isSafeInteger(original.quantity) && original.quantity > 0 &&
         line.catalogItemId === original.catalogItemId && line.quantity === original.quantity &&
         minor(line.unitPrice) === minor(original.unitPrice));
@@ -231,12 +231,7 @@ export function fetchPayments(
 ): Promise<Response> {
   return fetch(url, {
     method: body ? "POST" : "GET",
-    headers: {
-      accept: "application/json",
-      authorization: `Bearer ${credential}`,
-      "content-type": "application/json",
-      "x-dinkus-site": siteId,
-    },
+    headers: { ...authenticatedJsonHeaders(`Bearer ${credential}`), "x-dinkus-site": siteId },
     ...(body ? { body: JSON.stringify(body) } : {}),
     ...DIRECT,
   });
@@ -251,7 +246,7 @@ function createPaymentPort(
 
   async function call(path: string, body?: PaymentRequest): Promise<unknown> {
     const credential = await config.credentialResolver();
-    if (typeof credential !== "string" || !credential.trim()) {
+    if (!hasText(credential)) {
       throw new Error("Payments credential unavailable");
     }
     const response = await fetchPayments(config.fetch, config.paymentsOrigin + path, config.siteId, credential, body);

@@ -4,6 +4,14 @@ export type StorefrontAvailabilityErrorCode =
   | "MANAGE_STOCK_REQUIRED"
   | "STORAGE_UNAVAILABLE";
 
+export function availabilityUnavailable(message: string): never {
+  throw new StorefrontAvailabilityError("STORAGE_UNAVAILABLE", message);
+}
+
+export function invalidAvailabilityInput(message: string): never {
+  throw new StorefrontAvailabilityError("INVALID_INPUT", message);
+}
+
 export class StorefrontAvailabilityError extends Error {
   readonly code: StorefrontAvailabilityErrorCode;
 

@@ -49,6 +49,10 @@ export function catalogFail(code: CatalogErrorCode, message: string, options?: E
   throw new CatalogError(code, message, options);
 }
 
+export function invalidCatalogInput(message: string): never {
+  return catalogFail("INVALID_INPUT", message);
+}
+
 /** Runs one storage call; any failure becomes STORAGE_UNAVAILABLE with the original cause. */
 export async function catalogStorage<T>(run: () => Promise<T>, message: string): Promise<T> {
   try {

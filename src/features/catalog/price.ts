@@ -1,5 +1,5 @@
 import { catalogValue, saveProductData, type CatalogReader } from "./product-state.js";
-import { isRecord } from "../../shared/record.js";
+import { hasText, isRecord } from "../../shared/record.js";
 import { CatalogError, catalogFail, catalogStorage } from "./errors.js";
 import { moneyEquals, normalizeMoney, saleIsStrictlyLower } from "./money.js";
 import type {
@@ -18,7 +18,7 @@ export function catalogPriceRecord(catalogItemId: string, regular: Money, sale?:
 }
 
 function requireCatalogItemId(value: unknown): string {
-  if (typeof value !== "string" || value.trim().length === 0) {
+  if (!hasText(value)) {
     catalogFail("INVALID_INPUT", "catalogItemId must be a non-empty string");
   }
   return value.trim();

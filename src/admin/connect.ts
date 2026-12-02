@@ -1,8 +1,8 @@
 import type { Block, BlockResponse } from "@emdash-cms/blocks";
 import type { PluginContext, SandboxedRouteContext } from "emdash/plugin";
 import { cancelConnect, connectState, refreshCheckoutSettings, startConnect, type ConnectState } from "../features/checkout/kernel/index.js";
-import { adminAuthorized, navigation } from "../shared/admin-blocks.js";
-import { button, header, note } from "./common.js";
+import { actionsBlock, adminAuthorized, bannerBlock, navigation } from "../shared/admin-blocks.js";
+import { button, header, note, toastMessage } from "./common.js";
 
 const AGAIN = "DinkusKit.com no longer knows this store key. Press Connect again.";
 /** What the owner does first, and then the button that fetches the settings again. */
@@ -24,8 +24,9 @@ const connectedLine = (siteId: string, shared?: { business: string; plugins: str
     : `Connected to DinkusKit.com, store ${siteId}.`;
 };
 export function connectBlocks(state: ConnectState, admin: boolean, failure?: string, shared?: { business: string; plugins: string[] }): Block[] {
-  const banner = (title: string, description: string, variant: "default" | "error" = "default"): Block => ({ type: "banner", variant, title, description });
-  const actions = (...elements: object[]): Block[] => admin ? [{ type: "actions", elements } as Block] : [note("An Administrator connects Commerce on this page.")];
+  const banner = (title: string, description: string, variant: "default" | "error" = "default"): Block => bannerBlock(variant, title, description);
+  const actions = (...elements: Parameters<typeof actionsBlock>): Block[] =>
+    admin ? [actionsBlock(...elements)] : [note("An Administrator connects Commerce on this page.")];
   if (state.state === "pending") return [header("DinkusKit"),
     banner("Approve at DinkusKit.com", "The business owner opens this link, signs in and presses Approve. Anyone helping can send the owner the same link."),
     ...(state.checked ? [note("Not approved yet.")] : []),
@@ -55,12 +56,13 @@ export async function connectAdmin(route: SandboxedRouteContext, ctx: PluginCont
     state = { state: "disconnected", failure: "Connect could not finish. Try again in a moment." };
   }
   return { blocks: [header("Commerce settings"), navigation(), ...connectBlocks(state, admin, failure)],
-    ...(state.state === "connected" && !failure && action !== "connect.cancel" ? { toast: { type: "success", message: "Checkout settings are up to date" } } : {}) };
+    ...(state.state === "connected" && !failure && action !== "connect.cancel"
+      ? { toast: toastMessage("success", "Checkout settings are up to date") } : {}) };
 }
 
 /** The owner's return after Approve finished Connect: the checkout settings are fetched at once, as after Check. */
 export async function finishedConnect(ctx: PluginContext, state: ConnectState & { state: "connected" }, admin: boolean): Promise<BlockResponse> {
   const failure = refused(await refreshCheckoutSettings(ctx, state).catch(() => "unavailable"));
   return { blocks: [header("Commerce settings"), navigation(), ...connectBlocks(state, admin, failure)],
-    ...(failure ? {} : { toast: { type: "success", message: "Checkout settings are up to date" } }) };
+    ...(failure ? {} : { toast: toastMessage("success", "Checkout settings are up to date") }) };
 }

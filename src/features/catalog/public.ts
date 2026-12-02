@@ -1,4 +1,5 @@
 import type { PluginContext } from "emdash/plugin";
+import { catalogItemIdOf } from "../../shared/record.js";
 import { resolveCatalogItemPrice } from "./price.js";
 import { loadCatalogItemMedia, type CatalogMediaStorage } from "./media.js";
 import { createProductImageProjector, type PublicCatalogImage } from "./media-projector.js";
@@ -122,6 +123,12 @@ async function projectPublicCatalogProduct(
   const feedChannels = eligibility
     ? await loadProductFeedEligibility(eligibility, item.itemId, storage.catalog)
     : undefined;
+  const product = (
+    id: string, priceFields: Pick<PublicCatalogProduct, "price" | "onSale">, availability: PublicCatalogProduct["availability"],
+  ): PublicCatalogProduct => ({
+    id, name: item.name, sku: item.sku, ...priceFields, availability, image, gallery,
+    ...optionalIds(item), ...(feedChannels ? { feedChannels } : {}),
+  });
   if (variant.product) {
     const members = [];
     for (const member of variant.product.members) {
@@ -146,15 +153,11 @@ async function projectPublicCatalogProduct(
     }
     if (!members.length) return null;
     return {
-      id: variant.product.productId,
-      name: item.name,
-      sku: item.sku,
-      ...(!variant.product.options.length && price.customerPays ? { price: price.customerPays, ...onSale(price) } : {}),
-      availability: { ...shown(availability), sellable: !variant.product.options.length && availability.sellable, listable: members.some((member) => member.availability.listable) },
-      image,
-      gallery,
-      ...optionalIds(item),
-      ...(feedChannels ? { feedChannels } : {}),
+      ...product(variant.product.productId,
+        !variant.product.options.length && price.customerPays ? { price: price.customerPays, ...onSale(price) } : {}, {
+          ...shown(availability), sellable: !variant.product.options.length && availability.sellable,
+          listable: members.some((member) => member.availability.listable),
+        }),
       variants: {
         schema: variant.product.schema,
         productId: variant.product.productId,
@@ -164,18 +167,7 @@ async function projectPublicCatalogProduct(
     };
   }
   if (!price.listable || !price.customerPays || !availability.listable) return null;
-  return {
-    id: item.itemId,
-    name: item.name,
-    sku: item.sku,
-    price: price.customerPays,
-    ...onSale(price),
-    availability: shown(availability),
-    image,
-    gallery,
-    ...optionalIds(item),
-    ...(feedChannels ? { feedChannels } : {}),
-  };
+  return product(item.itemId, { price: price.customerPays, ...onSale(price) }, shown(availability));
 }
 
 // Each image is a Media Library read of its own, which no batch read covers, so one call to the
@@ -190,7 +182,7 @@ async function rememberCatalogReads(ctx: PluginContext, rows: Array<{ id: string
   reads.seed("catalog_items", rows);
   const items = rows.map((row) => row.data as CatalogStorageRecord)
     .filter((item): item is CatalogItemRecord => item.recordKind === "catalog-item" && !offShop(item));
-  const members = items.flatMap((item) => item.variantProduct?.members.map((member) => member.catalogItemId) ?? []);
+  const members = items.flatMap((item) => item.variantProduct?.members.map(catalogItemIdOf) ?? []);
   const ids = [...items.map((item) => item.itemId), ...members];
   await Promise.all([
     reads.prefetch("catalog_items", members),

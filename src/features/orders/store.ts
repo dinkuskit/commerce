@@ -1,4 +1,5 @@
 import type { StorageCollection } from "emdash";
+import { utcTimestamp } from "../../shared/clock.js";
 import { scanAll } from "../../shared/scan.js";
 import { canonical, isRecord } from "../../shared/record.js";
 import { isCheckoutContactSnapshot, normalizeCheckoutDelivery, type CheckoutDeliveryAddress } from "../checkout-contact/index.js";
@@ -77,7 +78,7 @@ function same(kept: OrderRecord | null, order: PaidOrder) {
   return kept && canonical(kept.paidOrder) === canonical(order) ? "duplicate" : "conflict";
 }
 function emailKeyOf(order: PaidOrder): string {
-  const raw = (order.contactSnapshot as { contact?: { email?: unknown } } | undefined)?.contact?.email;
+  const raw = orderContact(order)?.email;
   return typeof raw === "string" ? raw.trim().toLowerCase() : "";
 }
 
@@ -90,7 +91,7 @@ export function createPaidOrderReceiver(collection: Pick<OrdersCollection, "get"
       if (kept) return same(kept, order);
       // A number taken for an order that lost the race is skipped, never reused.
       const number = numbers ? { number: await takeOrderNumber(numbers) } : {};
-      if ((await collection.compareAndSet(order.orderId, null, { paidOrder: structuredClone(order), emailKey: emailKeyOf(order), ...number, revision: 1, paidKey: `${new Date().toISOString()} ${order.orderId}` })).applied) return "stored";
+      if ((await collection.compareAndSet(order.orderId, null, { paidOrder: structuredClone(order), emailKey: emailKeyOf(order), ...number, revision: 1, paidKey: `${utcTimestamp()} ${order.orderId}` })).applied) return "stored";
       return same(await collection.get(order.orderId), order);
     },
     async status(orderId) {
@@ -196,14 +197,18 @@ export function reopenOrder(
   return change(collection, orderId, revision, ({ completed, shippedKey, ...record }) => completed ? record : "outdated");
 }
 
+export function orderContact(order: PaidOrder) {
+  return order.contactSnapshot?.contact;
+}
+
 /** Where the order goes now: the owner's correction, else the address typed at checkout. */
 export function deliveryOf(record: OrderRecord): CheckoutDeliveryAddress | undefined {
-  return record.delivery ?? record.paidOrder.contactSnapshot?.contact?.delivery;
+  return record.delivery ?? orderContact(record.paidOrder)?.delivery;
 }
 
 /** The frozen billing copy; orders paid before billing was recorded have none. */
 export function billingOf(record: OrderRecord): CheckoutDeliveryAddress | undefined {
-  return record.paidOrder.contactSnapshot?.contact?.billing;
+  return orderContact(record.paidOrder)?.billing;
 }
 
 /** Billing equals the current delivery address, field for field. */
@@ -218,7 +223,7 @@ export function orderFacts(record: OrderRecord) {
   return {
     orderId: order.orderId, number: record.number ?? null, version: record.revision ?? 1,
     status: record.completed ? "completed" : "processing", test: order.mode !== "live",
-    shipTo: deliveryOf(record) ?? null, email: order.contactSnapshot?.contact?.email ?? null,
+    shipTo: deliveryOf(record) ?? null, email: orderContact(order)?.email ?? null,
     completed: record.completed ?? null,
   };
 }
@@ -297,7 +302,7 @@ export interface ShopperOrderSummary {
 /** Projects one order record for the shopper; omits internal IDs, test flags and provider bindings. */
 export function projectShopperOrder(record: OrderRecord): ShopperOrderSummary {
   const order = record.paidOrder;
-  const p = order.pricing, phone = order.contactSnapshot?.contact?.phone;
+  const p = order.pricing, phone = orderContact(order)?.phone;
   const { orderId, number, status, shipTo, completed } = orderFacts(record);
   return structuredClone({
     orderId,

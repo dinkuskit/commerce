@@ -1,5 +1,5 @@
 import { namesIndex, uniqueIndexNames, uniqueIndexNamesAsync } from "../../shared/unique-index.js";
-import { CatalogError } from "./errors.js";
+import { catalogFail } from "./errors.js";
 import {
   CATALOG_COLLECTION,
   COMMERCE_PLUGIN_ID,
@@ -137,17 +137,10 @@ async function proveUniqueIndex(storage: CatalogStorage, field: CatalogUniqueFie
         await storage.put(probe.itemId, probe);
       } catch (error) {
         if (namesUniqueViolation(error, await uniqueIndexNamesAsync(pluginId, collection, field))) return;
-        throw new CatalogError(
-          "STORAGE_CONSTRAINTS_UNAVAILABLE",
-          `catalog ${field} uniqueness unproven`,
-          { cause: error },
-        );
+        catalogFail("STORAGE_CONSTRAINTS_UNAVAILABLE", `catalog ${field} uniqueness unproven`, { cause: error });
       }
     }
-    throw new CatalogError(
-      "STORAGE_CONSTRAINTS_UNAVAILABLE",
-      `catalog ${field} unique index inactive`,
-    );
+    catalogFail("STORAGE_CONSTRAINTS_UNAVAILABLE", `catalog ${field} unique index inactive`);
   } finally {
     let cleanupCause: unknown;
     let cleanupFailed = false;
@@ -160,11 +153,7 @@ async function proveUniqueIndex(storage: CatalogStorage, field: CatalogUniqueFie
       }
     }
     if (cleanupFailed) {
-      throw new CatalogError(
-        "STORAGE_CONSTRAINTS_UNAVAILABLE",
-        `catalog ${field} probe cleanup failed`,
-        { cause: cleanupCause },
-      );
+      catalogFail("STORAGE_CONSTRAINTS_UNAVAILABLE", `catalog ${field} probe cleanup failed`, { cause: cleanupCause });
     }
   }
 }

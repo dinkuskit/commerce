@@ -1,4 +1,4 @@
-import { CatalogError, catalogStorage } from "./errors.js";
+import { catalogFail, catalogStorage } from "./errors.js";
 import { normalizeCreateCatalogItemInput } from "./normalize.js";
 import { creationOf } from "./product-state.js";
 import {
@@ -71,10 +71,7 @@ async function findCommand(
           : normalizeStoredStockManagement(record.stockManagement),
     }));
   if (items.length > 1) {
-    throw new CatalogError(
-      "STORAGE_CONSTRAINTS_UNAVAILABLE",
-      "catalog command uniqueness untrustworthy",
-    );
+    catalogFail("STORAGE_CONSTRAINTS_UNAVAILABLE", "catalog command uniqueness untrustworthy");
   }
   return items[0] ?? null;
 }
@@ -86,13 +83,10 @@ function resolveExistingCommand(
 ): CreateCatalogItemResult {
   if (JSON.stringify([existing.variantProductId, existing.variantSelections, existing.variantFulfillment]) !==
       JSON.stringify([options.variantMember?.productId, options.variantMember?.selections, options.variantMember?.fulfillment])) {
-    throw new CatalogError("COMMAND_CONFLICT", "commandId belongs to another member");
+    catalogFail("COMMAND_CONFLICT", "commandId belongs to another member");
   }
   if (!sameCommandPayload(existing, input)) {
-    throw new CatalogError(
-      "COMMAND_CONFLICT",
-      "commandId used with other input",
-    );
+    catalogFail("COMMAND_CONFLICT", "commandId used with other input");
   }
   return { created: false, item: existing };
 }
@@ -154,20 +148,14 @@ export async function createCatalogItem(
   } catch (error) {
     const uniqueField = await findUniqueViolation(error, options.collection, options.pluginId);
     if (!uniqueField) {
-      throw new CatalogError("STORAGE_UNAVAILABLE", "catalog item create failed", {
-        cause: error,
-      });
+      catalogFail("STORAGE_UNAVAILABLE", "catalog item create failed", { cause: error });
     }
 
     const concurrentCommand = await findCommand(storage, input.commandId);
     if (concurrentCommand) return resolveExistingCommand(concurrentCommand, input, options);
     if (uniqueField === "skuKey") {
-      throw new CatalogError("SKU_CONFLICT", "sku is already assigned to another catalog item");
+      catalogFail("SKU_CONFLICT", "sku is already assigned to another catalog item");
     }
-    throw new CatalogError(
-      "STORAGE_CONSTRAINTS_UNAVAILABLE",
-      "catalog command conflict unresolved",
-      { cause: error },
-    );
+    catalogFail("STORAGE_CONSTRAINTS_UNAVAILABLE", "catalog command conflict unresolved", { cause: error });
   }
 }

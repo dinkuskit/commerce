@@ -10,7 +10,7 @@ import {
 } from "../catalog/kernel/index.js";
 import { normalizeStoredStockManagement } from "../inventory-provider/kernel/index.js";
 import { loadStoreInventoryConfiguration } from "../inventory-setup/kernel/index.js";
-import { StorefrontAvailabilityError } from "./errors.js";
+import { invalidAvailabilityInput, StorefrontAvailabilityError } from "./errors.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import {
   exactQuantitySign,
@@ -43,10 +43,7 @@ type ManagedCatalogItemRecord = Omit<CatalogItemRecord, "stockManagement"> & {
 
 function normalizeInput(value: unknown): ResolveManagedStorefrontAvailabilityInput {
   if (!isRecord(value)) {
-    throw new StorefrontAvailabilityError(
-      "INVALID_INPUT",
-      "request body must be an object",
-    );
+    invalidAvailabilityInput("request body must be an object");
   }
   const input = value as Record<string, unknown>;
   if (
@@ -54,10 +51,7 @@ function normalizeInput(value: unknown): ResolveManagedStorefrontAvailabilityInp
     typeof input.catalogItemId !== "string" ||
     input.catalogItemId.trim().length === 0
   ) {
-    throw new StorefrontAvailabilityError(
-      "INVALID_INPUT",
-      "request body has an invalid field",
-    );
+    invalidAvailabilityInput("request body has an invalid field");
   }
   return { catalogItemId: input.catalogItemId.trim() };
 }

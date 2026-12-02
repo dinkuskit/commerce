@@ -52,6 +52,14 @@ function isEligibleUsRegion(region: string | undefined): boolean {
   return US_DELIVERY_REGIONS.has(region?.trim().toUpperCase() ?? "");
 }
 
+// Ship needs a 5-digit ZIP or ZIP+4 to rate and label a US parcel; format is
+// checked for new physical capture only, never for shared normalization.
+const US_POSTAL_CODE = /^(?:\d{5}(?:-\d{4})?|\d{9})$/u;
+
+function isValidUsPostalCode(postalCode: string | undefined): boolean {
+  return US_POSTAL_CODE.test(postalCode?.trim() ?? "");
+}
+
 /** Delivery and billing addresses share one shape and one check; only the refusal names which one. */
 function normalizeDelivery(value: unknown, billing?: boolean): CheckoutDeliveryAddress {
   const bad = billing ? "BILLING_INVALID" : "DELIVERY_INVALID";
@@ -131,14 +139,14 @@ export function isCheckoutContactSnapshot(value: unknown): boolean {
   }
 }
 
-function validateRequirements(value: unknown): CheckoutContactRequirements {
-  if (!isObject(value)) invalid("REQUIREMENTS_UNAVAILABLE");
-  const keys = sortedKeys(value);
-  if (keys !== "requirePhoneNumber,revision,shippingCountries" || typeof value.requirePhoneNumber !== "boolean" ||
-      !Array.isArray(value.shippingCountries) || !value.shippingCountries.every((c) => typeof c === "string")) {
-    invalid("REQUIREMENTS_UNAVAILABLE");
-  }
-  if (value.revision !== null && typeof value.revision !== "string") {
+/** Prepare shows only the phone requirement; capture also validates each country before using the list. */
+export function validateContactRequirements(value: unknown, checkCountryTypes: true): CheckoutContactRequirements;
+export function validateContactRequirements(value: CheckoutContactRequirements, checkCountryTypes: false): CheckoutContactRequirements;
+export function validateContactRequirements(value: unknown, checkCountryTypes: boolean): CheckoutContactRequirements {
+  if (!isObject(value) || sortedKeys(value) !== "requirePhoneNumber,revision,shippingCountries" ||
+      typeof value.requirePhoneNumber !== "boolean" || !Array.isArray(value.shippingCountries) ||
+      checkCountryTypes && !value.shippingCountries.every(country => typeof country === "string") ||
+      value.revision !== null && typeof value.revision !== "string") {
     invalid("REQUIREMENTS_UNAVAILABLE");
   }
   return {
@@ -167,12 +175,12 @@ export async function captureCheckoutContact(
   const contact = normalizeCheckoutContactInput(raw);
   let requirements: CheckoutContactRequirements;
   try {
-    requirements = validateRequirements(await loadRequirements());
+    requirements = validateContactRequirements(await loadRequirements(), true);
   } catch (error) {
     if (error instanceof CheckoutContactError && error.code === "REQUIREMENTS_UNAVAILABLE") {
       throw error;
     }
-    throw new CheckoutContactError("REQUIREMENTS_UNAVAILABLE");
+    invalid("REQUIREMENTS_UNAVAILABLE");
   }
 
   if (requirements.requirePhoneNumber && contact.phone === undefined) {
@@ -182,6 +190,7 @@ export async function captureCheckoutContact(
     if (!contact.delivery) invalid("DELIVERY_REQUIRED");
     if (!requirements.shippingCountries.includes(contact.delivery.country)) invalid("DELIVERY_COUNTRY_UNAVAILABLE");
     if (contact.delivery.country === "US" && !isEligibleUsRegion(contact.delivery.region)) invalid("DELIVERY_INVALID");
+    if (contact.delivery.country === "US" && !isValidUsPostalCode(contact.delivery.postalCode)) invalid("DELIVERY_INVALID");
   }
   // Every checkout carries a billing address, in any country; the storefront sends a copy when it equals delivery.
   if (!contact.billing) invalid("BILLING_INVALID");

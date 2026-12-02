@@ -1,4 +1,5 @@
-import { isRecord, sortedKeys } from "../../shared/record.js";
+import { epochSeconds } from "../../shared/clock.js";
+import { catalogItemIdOf, fieldHasText, isRecord, sortedKeys } from "../../shared/record.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { normalizeMoney, parseMinorUnits } from "../catalog/kernel/index.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
@@ -28,7 +29,7 @@ export function cartInput(raw: unknown): CartLine[] {
   const quantities = new Map<string, number>();
   for (const line of raw) {
     if (!line || typeof line !== "object" || sortedKeys(line) !== "catalogItemId,quantity" ||
-      typeof line.catalogItemId !== "string" || !line.catalogItemId.trim() ||
+      !fieldHasText(() => line.catalogItemId) ||
       !Number.isSafeInteger(line.quantity) || line.quantity <= 0) fail("Invalid cart line");
     const id = line.catalogItemId.trim();
     const quantity = (quantities.get(id) ?? 0) + line.quantity;
@@ -53,7 +54,7 @@ async function freeze(
   if (e.pricing && e.pricing.paymentPricingSchema !== CHECKOUT_PRICING_SCHEMA) {
     fail("Payments pricing schema unsupported");
   }
-  const quote = await quoteCatalogBasket(e.catalog, cart.map(line => line.catalogItemId), e.availability);
+  const quote = await quoteCatalogBasket(e.catalog, cart.map(catalogItemIdOf), e.availability);
   if (!quote.ok) fail(QUOTE_FAILURES[quote.reason]!);
   const shipsGoods = quote.lines.some(line => line.fulfillment === "physical");
   const contactSnapshot = await captureCheckoutContact(rawContact, e.loadCheckoutContactRequirements, shipsGoods);
@@ -314,7 +315,7 @@ function completeOrder(e: CheckoutExecution, next: CheckoutAttempt, attempt: Che
     orderId: "order:" + attemptId, receiptId: "receipt:" + attemptId, attemptId,
     ...(paymentId === undefined ? {} : { paymentId }),
     ...(attempt.paymentMode ? { mode: attempt.paymentMode } : {}),
-    paidAt: new Date((e.now?.() ?? Date.now() / 1000) * 1000).toISOString(),
+    paidAt: new Date((e.now?.() ?? epochSeconds()) * 1000).toISOString(),
     lines: attempt.payment.lines, total: attempt.payment.total,
     ...(attempt.payment.pricing ? { pricing: structuredClone(attempt.payment.pricing) } : {}),
     ...(attempt.variantSelections ? { variantSelections: structuredClone(attempt.variantSelections) } : {}),
@@ -448,7 +449,7 @@ async function drive(
     if (await e.store.compareAndSet(cartId, stored.version, { ...stored.record, attempts })) {
       if (next.phase === "paying" && next.session) {
         // A local clock can suppress an old redirect but never authorize release.
-        if ((e.now ?? (() => Date.now() / 1000))() >= next.session.expiresAt) return { ...next, session: undefined };
+        if ((e.now ?? epochSeconds)() >= next.session.expiresAt) return { ...next, session: undefined };
         return next;
       }
       if (next.phase === "paid") return finishPaid(e, cartId, next, wake);
