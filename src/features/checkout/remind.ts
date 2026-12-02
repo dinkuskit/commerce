@@ -44,33 +44,68 @@ export async function remindCarts(ctx: PluginContext, now: number): Promise<void
   }
 }
 
-/** Linear-time token scan: quoted attribute values (`href="..."`) stay intact even with apostrophes/spaces. */
-const TOKEN = /(?:^|[\s<>])[a-z][a-z0-9_-]*\s*=\s*(?:"([^"\r\n<>]*)"|'([^'\r\n<>]*)')|"([^"\r\n\s<>]*)"|([^\s<>]+)/gi;
+const ATTR = /^[a-z][\w-]*$/i;
 
-function stopId(message: EmailMessage, siteUrl: string | undefined): string | undefined {
-  const origin = canonicalizeHttpOrigin(siteUrl);
+const decodeHtml = (s: string) => s.replace(/&(?:amp(?:;|(?![0-9a-z=]))|#(\d+);?|#x([0-9a-f]+);?)/gi, (m, d, x) => {
+  const c = d ? +d : x ? parseInt(x, 16) : 38;
+  return c > 0 && c <= 0x10ffff ? String.fromCodePoint(c) : m;
+});
+
+/** Collects all unique local cart-stop capability IDs in O(n) time without regex backtracking. */
+function stopIds(message: EmailMessage, siteUrl: string | undefined): string[] {
+  const origin = canonicalizeHttpOrigin(siteUrl), ids = new Set<string>();
   let unverified = false;
-  for (const part of [message.text, message.html]) {
-    if (typeof part !== "string" || !part.includes("/cart/c/")) continue;
-    for (const m of part.matchAll(TOKEN)) {
-      let raw = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? "").trim();
-      if (!raw.includes("/cart/c/")) continue;
-      if (m[4]) raw = raw.replace(/^href=/i, "").replace(/^[[(<"']+/, "").replace(/[\])>"'.,;!]+$/, "");
-      raw = raw.replaceAll("&amp;", "&");
-      const rel = raw.startsWith("/cart/c/");
-      if (!rel && !/^(?:https?:)?\/\//i.test(raw)) continue;
-      try {
-        const parsed = new URL(raw, origin ?? "https://local.invalid");
-        if (parsed.username || parsed.password || !parsed.pathname.startsWith("/cart/c/") || parsed.searchParams.get("stop") !== "1") continue;
-        const id = parsed.pathname.slice(8).split("/")[0];
-        if (!id) continue;
-        if (rel) return id;
-        if (origin && parsed.origin === origin) return id;
-        if (!origin) unverified = true;
-      } catch {}
+  const check = (token: string, attr: boolean, isHtml: boolean) => {
+    let raw = isHtml ? decodeHtml(token) : token.replace(/&amp;/gi, "&");
+    if (attr) raw = raw.replace(/[\t\r\n]/g, "").trim();
+    else {
+      let a = 0, b = raw.length;
+      while (a < b && "([{\"'<".includes(raw[a]!)) a++;
+      while (b > a && ")]}\"'.,;:!?>".includes(raw[b - 1]!)) b--;
+      raw = raw.slice(a, b);
+    }
+    const rel = raw.startsWith("/cart/c/");
+    if (!rel && (!raw.includes("/cart/c/") || !/^(?:https?:)?\/\//i.test(raw))) return;
+    try {
+      const u = new URL(raw, origin ?? "http://x");
+      const id = u.pathname.startsWith("/cart/c/") ? u.pathname.slice(8).split("/")[0] : "";
+      if (!id || u.username || u.password || !u.searchParams.getAll("stop").includes("1")) return;
+      if (rel || (origin && u.origin === origin)) ids.add(id);
+      else if (!origin) unverified = true;
+    } catch {}
+  };
+  const emit = (s: string, isHtml: boolean) => { for (const t of s.split(/\s+/)) if (t) check(t, false, isHtml); };
+  if (typeof message.text === "string" && message.text.includes("/cart/c/")) emit(message.text, false);
+  const html = message.html;
+  if (typeof html === "string" && (html.includes("/cart/c/") || html.includes("&#"))) {
+    for (let i = 0, n = html.length; i < n;) {
+      const lt = html.indexOf("<", i);
+      emit(html.slice(i, lt < 0 ? n : lt), true);
+      if (lt < 0) break;
+      if (html.startsWith("<!--", lt)) { const e = html.indexOf("-->", lt + 4); i = e < 0 ? n : e + 3; continue; }
+      if (!/[a-z/!]/i.test(html[lt + 1] ?? "")) { i = lt + 1; continue; }
+      for (i = lt + 1; i < n && html[i] !== ">" && html[i] !== "<";) {
+        const c = html[i]!;
+        if (c === '"' || c === "'") {
+          const e = html.indexOf(c, i + 1);
+          check(html.slice(i + 1, e < 0 ? n : e), true, true);
+          i = e < 0 ? n : e + 1;
+        } else if (c <= " ") i++;
+        else {
+          const a = i;
+          let eq = -1, attr = false;
+          while (i < n && html[i]! > " " && html[i] !== ">" && html[i] !== "<") {
+            if (html[i] === "=" && eq < 0 && (eq = i - a, attr = ATTR.test(html.slice(a, i))) && (html[i + 1] === '"' || html[i + 1] === "'")) { i++; eq = -2; break; }
+            i++;
+          }
+          if (eq !== -2) check(html.slice(attr ? a + eq + 1 : a, i), attr, true);
+        }
+      }
+      if (html[i] === ">") i++;
     }
   }
   if (unverified) throw Error("CART_EMAIL_UNREAD: This cart could not be read.");
+  return [...ids];
 }
 
 function door(code: string, words: string, status: number): never {
@@ -86,23 +121,29 @@ function door(code: string, words: string, status: number): never {
  * do not send, and retry the check later. `now` is Unix seconds, overridable in tests whose clock is not the wall clock.
  */
 export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, ctx: PluginContext, now?: number): Promise<EmailMessage> {
-  const id = stopId(message, ctx.site?.url);
-  if (id === undefined) return message;
-  let stopped = false, lines = 0;
+  const ids = stopIds(message, ctx.site?.url);
+  if (!ids.length) return message;
+  let stopped = false;
+  const carts: (CheckoutRecord | undefined)[] = [];
+  const live = (c: CheckoutRecord | undefined) => cartLines(c, now ?? Math.floor(Date.now() / 1000)).length > 0;
+  const allLive = () => carts.length === ids.length && carts.every(live);
   try {
     const key = await stopKey(message.to), stops = ctx.storage[CART_EMAIL_STOPS]!;
     stopped = !!(await stops.get(key));
     if (!stopped) {
-      const cap = await (ctx.storage.checkout_guest_capabilities as StorageCollection<GuestCapabilityRecord>).get(id);
-      const cart = cap?.cartId ? await (ctx.storage.checkout_carts as StorageCollection<CheckoutRecord>).get(cap.cartId) : undefined;
-      lines = cartLines(cart ?? undefined, now ?? Math.floor(Date.now() / 1000)).length;
-      if (lines) stopped = !!(await stops.get(key));
+      for (const id of ids) {
+        const cap = await (ctx.storage.checkout_guest_capabilities as StorageCollection<GuestCapabilityRecord>).get(id);
+        const cart = cap?.cartId ? (await (ctx.storage.checkout_carts as StorageCollection<CheckoutRecord>).get(cap.cartId)) ?? undefined : undefined;
+        carts.push(cart);
+        if (!live(cart)) break;
+      }
+      if (allLive()) stopped = !!(await stops.get(key));
     }
   } catch {
     throw Error("CART_EMAIL_UNREAD: This cart could not be read.");
   }
   if (stopped) throw Error("CART_EMAIL_STOPPED: This shopper stopped cart emails.");
-  if (!lines) throw Error("CART_EMAIL_FINISHED: This cart is paid or empty.");
+  if (!allLive()) throw Error("CART_EMAIL_FINISHED: This cart is paid or empty.");
   return message;
 }
 
