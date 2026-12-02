@@ -1,5 +1,6 @@
 import { rolldown } from 'rolldown';
-import { shareGlobals, shareLiterals } from './share-literals.mjs';
+import { transform } from 'esbuild';
+import { shareGlobals, shareLiterals, shareOperations } from './share-literals.mjs';
 import { arrowFunctions } from './arrow-functions.mjs';
 import { buildPlugin } from '@emdash-cms/plugin-cli';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -33,7 +34,11 @@ const bundle = await rolldown({
 });
 try { await bundle.write({ file: resolve(stage, 'bundled/plugin.js'), format: 'esm', minify: true }); }
 finally { await bundle.close(); }
-const runtime = shareGlobals(shareLiterals(arrowFunctions(await readFile(resolve(stage, 'bundled/plugin.js'), 'utf8'))));
+const bundled = await readFile(resolve(stage, 'bundled/plugin.js'), 'utf8');
+// Use esbuild's syntax compression before sharing, without changing the language target or exports.
+const compact = await transform(bundled, { loader: 'js', format: 'esm', target: 'esnext', minify: true });
+const shared = shareLiterals(arrowFunctions(shareOperations(compact.code)), { registry: true });
+const runtime = shareGlobals(shared);
 await writeFile(resolve(stage, 'src/plugin.ts'), '// @ts-nocheck -- generated dependency bundle; source is checked separately\n' + runtime);
 for (const file of ['emdash-plugin.jsonc', 'package.json']) {
   await copyFile(resolve(file), resolve(stage, file));

@@ -1,6 +1,6 @@
 import type { StorageCollection } from "emdash";
 import { createCatalogItem } from "./create-catalog-item.js";
-import { CatalogError } from "./errors.js";
+import { catalogFail, invalidCatalogInput } from "./errors.js";
 import { saveCatalogProductPrices, type CatalogProductPriceForm } from "./product-admin.js";
 import { claimProductPage, pageProduct, type ProductPages } from "./product-pages.js";
 import type { CatalogManualAvailabilityRecord, CatalogPriceRecord, CatalogStorageRecord } from "./types.js";
@@ -38,24 +38,24 @@ const str = (v: unknown) => v == null ? "" : String(v);
 export async function createProductForPage(
   storage: CreateProductForPageStorage, raw: CreateProductForPageInput, options: { collection?: string; pluginId?: string } = {},
 ): Promise<CreateProductForPageResult> {
-  if (raw.entryId === undefined) throw new CatalogError("INVALID_INPUT", "entryId is required: make the product's page first");
+  if (raw.entryId === undefined) invalidCatalogInput("entryId is required: make the product's page first");
   const entryId = String(raw.entryId), fulfillment = raw.fulfillment ?? "physical";
-  if (fulfillment !== "physical" && fulfillment !== "digital") throw new CatalogError("INVALID_INPUT", "fulfillment must be physical or digital");
+  if (fulfillment !== "physical" && fulfillment !== "digital") invalidCatalogInput("fulfillment must be physical or digital");
   const priced = raw.regular !== undefined || raw.sale !== undefined || raw.stockStatus !== undefined;
   const regular = str(raw.regular), sale = str(raw.sale);
   const weightOz = normalizeWeightOz(raw.weightOz ?? null);
-  if (weightOz !== null && fulfillment === "digital") throw new CatalogError("INVALID_INPUT", "A digital product has no weight");
+  if (weightOz !== null && fulfillment === "digital") invalidCatalogInput("A digital product has no weight");
   // A page sells one product; the same command again finds the one it made.
   const sold = await pageProduct(storage.pages, entryId);
-  const taken = () => new CatalogError("PRODUCT_PAGE_CONFLICT", "This page already sells a product");
-  if (sold && (await storage.catalog.get(sold) as { commandId?: unknown } | null)?.commandId !== raw.commandId) throw taken();
+  const taken = () => catalogFail("PRODUCT_PAGE_CONFLICT", "This page already sells a product");
+  if (sold && (await storage.catalog.get(sold) as { commandId?: unknown } | null)?.commandId !== raw.commandId) taken();
   // createCatalogItem checks the input and answers a repeated command with the product it made, refusing changed input.
   const { created, item } = await createCatalogItem(storage.catalog,
     { commandId: raw.commandId, name: raw.name, sku: raw.sku, fulfillment }, { ...options, offSale: true });
-  if (sold) { if (item.itemId !== sold) throw taken(); }
+  if (sold) { if (item.itemId !== sold) taken(); }
   else if (!(await claimProductPage(storage, entryId, item.itemId) || await pageProduct(storage.pages, entryId) === item.itemId)) {
     // Another create took the page first: the Draft this one just made stays a Draft with no page, off the shop.
-    throw taken();
+    taken();
   }
   const price = priced ? await saveCatalogProductPrices(storage, { catalogItemId: item.itemId, regular, sale,
     ...(raw.stockStatus === undefined ? {} : { stockStatus: raw.stockStatus as string }) }) : undefined;

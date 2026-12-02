@@ -6,10 +6,10 @@ import {
   type StorefrontOutOfStockListingRecord, type StorefrontPlaceholderImageStorage,
 } from "../features/storefront-availability/kernel/index.js";
 import { merchantStoreSettingsBlocks } from "../features/store-settings/kernel/index.js";
-import { adminAuthorized, navigation } from "../shared/admin-blocks.js";
+import { actionsBlock, adminAuthorized, formBlock, navigation } from "../shared/admin-blocks.js";
 import { connectedTo, connectState, type ConnectState } from "../features/checkout/kernel/index.js";
 import { connectBlocks, finishedConnect } from "./connect.js";
-import { alert, bool, button, failed, fresh, header, message, note, object, refused, submit, text } from "./common.js";
+import { alert, bool, button, failed, fresh, header, message, note, object, refused, submit, text, toastMessage } from "./common.js";
 import { library, preview, target } from "./media.js";
 
 function placeholderStorage(ctx: PluginContext) {
@@ -23,21 +23,21 @@ async function placeholderBlocks(ctx: PluginContext): Promise<Block[]> {
   return [
     header("Placeholder image"), note("Shown for products without an image."),
     await preview(ctx, placeholder, "Placeholder image"),
-    { type: "actions", elements: [
+    actionsBlock(
       button(placeholder ? "Change placeholder" : "Choose placeholder", "media.pick", { t: "placeholder", id: "" }),
       ...(placeholder ? [button("Remove placeholder", "media.clear", { t: "placeholder", id: "" })] : []),
-    ] },
+    ),
   ];
 }
 function settingsResponse(hideOutOfStock: boolean, catalog: boolean, failure?: string): BlockResponse {
   return { blocks: [
     header("Commerce settings"), navigation(), header("Catalog"),
     ...(failure ? [alert(failure), note("Save not confirmed; choice kept.")] : []),
-    { type: "form", block_id: fresh("catalog-settings-"), fields: [
+    formBlock(fresh("catalog-settings-"), [
       { type: "toggle", action_id: "hideOutOfStock", label: "Hide out-of-stock products", initial_value: hideOutOfStock },
       // Off empties the store's catalog feed, so the cross-store catalog drops it (agent-catalog-toggle-home-20261113).
       { type: "toggle", action_id: "catalog", label: "List my products in the DinkusKit catalog", initial_value: catalog },
-    ], submit: submit("Save", "settings.save") },
+    ], submit("Save", "settings.save")),
   ] };
 }
 export async function settings(ctx: PluginContext, route: SandboxedRouteContext, toast?: string, merchant?: BlockResponse, load = false): Promise<BlockResponse> {
@@ -49,7 +49,9 @@ export async function settings(ctx: PluginContext, route: SandboxedRouteContext,
   if (state.state === "connected" && state.finished) return finishedConnect(ctx, state, adminAuthorized(route));
   // A plain page load also says what the store is connected to; saves skip it to stay within the sandbox's calls.
   const dinkus = connectBlocks(state, adminAuthorized(route), undefined, load && state.state === "connected" ? await connectedTo(ctx, state) : undefined);
-  return { blocks: [...response.blocks.slice(0, 2), ...dinkus, ...response.blocks.slice(2), ...await placeholderBlocks(ctx), ...(merchant ?? await merchantStoreSettingsBlocks({ ...route, input: { type: "page_load", page: "/settings" } }, ctx)).blocks], ...(toast ? { toast: { type: "success", message: toast } } : {}) };
+  return { blocks: [...response.blocks.slice(0, 2), ...dinkus, ...response.blocks.slice(2), ...await placeholderBlocks(ctx),
+    ...(merchant ?? await merchantStoreSettingsBlocks({ ...route, input: { type: "page_load", page: "/settings" } }, ctx)).blocks],
+    ...(toast ? { toast: toastMessage("success", toast) } : {}) };
 }
 
 export async function settingsAdmin(route: SandboxedRouteContext, ctx: PluginContext): Promise<BlockResponse> {

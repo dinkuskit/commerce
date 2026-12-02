@@ -19,6 +19,7 @@ import {
   CHECKOUT_ADDONS_ROUTE,
   cancelKey,
   refreshCheckoutSettings,
+  checkCartEmail,
   refuseStoppedCartEmail,
   resolveRegistryCheckoutServices,
   storeProof,
@@ -130,8 +131,9 @@ const plugin: SandboxedPlugin = {
       const held = collection === "products" ? await schedules(ctx).get(content.id + ":go") : null;
       if (held) await sellScheduled(ctx, held);
     },
-    // A cart email that was waiting or being retried when its shopper stopped cart emails is refused at send time
-    // (cart-email-stop-at-send-20261123). Throwing, not returning false, lets the sender see it was not sent.
+    // A queued cart email is checked again at send time: stopped, paid, empty, or unreadable
+    // (cart-email-stop-at-send-20261123, commerce-abandoned-cart-email-20261122). Throwing, not returning false,
+    // lets the sender see it was not sent.
     "email:beforeSend": refuseStoppedCartEmail,
     // Switched on: the site's EmDash scheduler runs the background check every 5 minutes. If the
     // scheduler fails or stalls here, the next request registers it instead (see routes below).
@@ -198,6 +200,8 @@ const plugin: SandboxedPlugin = {
     // The order lookup page: order number plus checkout email, from the store's own server page.
     // The store's courier reads shipped orders here for Reviews (order-shipped-outbox-20261122); it refuses anyone signed in.
     [COURIER_OUTBOX_ROUTE]: privatePost("plugins:manage", courierOutbox),
+    // The store's own code asks whether a cart email may still be sent (commerce-abandoned-cart-email-20261122).
+    "checkout/cart-email": privatePost("plugins:manage", checkCartEmail),
     [ORDER_LOOKUP_ROUTE]: pluginRoute({ public: true, methods: ["POST"], request: { body: "json", headers: ["origin", "sec-fetch-site"] }, cacheControl: "no-store", handler: lookUpOrder }),
   },
 };

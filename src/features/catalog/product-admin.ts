@@ -1,6 +1,6 @@
 import { catalogItemState, productData, saveProductData } from "./product-state.js";
 import { normalizeProductFeedChannels } from "../feeds/kernel/index.js";
-import { isRecord } from "../../shared/record.js";
+import { catalogItemIdOf, isRecord } from "../../shared/record.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { isCalendarDay } from "../../shared/calendar-day.js";
 import {
@@ -364,7 +364,7 @@ export async function loadCatalogProduct(
   const versioned = storage.catalog.getVersioned ? await catalogStorage(() => storage.catalog.getVersioned!(catalogItemId), "catalog item lookup failed") : undefined;
   const record = versioned === undefined ? await catalogStorage(() => storage.catalog.get(catalogItemId), "catalog item lookup failed") : versioned?.value;
   if (!record || !isListedProduct(record) || record.itemId !== catalogItemId) return null;
-  const memberIds = (record.variantProduct?.members ?? []).map((member) => member.catalogItemId);
+  const memberIds = (record.variantProduct?.members ?? []).map(catalogItemIdOf);
   const members = await readMany(storage.catalog, memberIds.filter((id) => id !== catalogItemId), "catalog item lookup failed");
   const [product] = await describeCatalogProducts(storage, [record], {
     get: async (id) => (id === catalogItemId ? record : members(id)),
