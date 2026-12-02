@@ -23,16 +23,15 @@ let generation = 0;
  * success stops further attempts, and a failure is logged without its details and changes nothing.
  */
 export async function ensureBackgroundCheck(ctx: PluginContext, activate = false): Promise<boolean> {
-  const cron = ctx.cron;
-  if (!cron || (!activate && (registered || Date.now() < retryAt))) return registered;
-  // Switching on is a one-off, so its failure leaves the next request free to try. It also forgets
-  // any earlier registration, since EmDash disables a switched-off plugin's tasks.
+  // Switching on is a one-off, so it always supersedes tries already in flight and
+  // forgets any earlier registration (even if cron is temporarily absent on this call).
   if (activate) {
-    // A new activation supersedes tries already in flight: their answers describe
-    // the registration the switch-off discarded, so they no longer count.
     generation++;
     registered = false;
+    retryAt = 0;
   }
+  const cron = ctx.cron;
+  if (!cron || (!activate && (registered || Date.now() < retryAt))) return registered;
   const attemptGeneration = generation;
   retryAt = activate ? 0 : Date.now() + BACKGROUND_CHECK_RETRY_MS;
   // Tries can overlap once one hangs past the minute. Any success means the task is there; a late

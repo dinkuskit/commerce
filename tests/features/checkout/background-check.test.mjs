@@ -236,3 +236,23 @@ test("a stale pre-activation scheduler answer does not suppress retries after a 
   assert.deepEqual(site.calls, ["list", "schedule", "list", "schedule"]);
   assert.deepEqual(site.tasks, [TASK]);
 });
+
+test("activation with missing cron still advances generation so a late pre-activation success cannot suppress later scheduling", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const held = stall();
+  const site = scheduler(held.answer);
+  const first = ensureBackgroundCheck(site.ctx);
+  t.mock.timers.tick(BACKGROUND_CHECK_REGISTER_BUDGET_MS);
+  assert.equal(await first, false);
+  // Activation runs while ctx.cron is absent; generation must advance anyway.
+  assert.equal(await ensureBackgroundCheck({ log: site.ctx.log }, true), false);
+  // Late pre-activation answer resolves after activation without cron.
+  site.tasks.push({ ...TASK });
+  held.release();
+  await settle();
+  site.tasks.length = 0;
+  // Once cron is available again, the next request schedules instead of thinking it is registered.
+  assert.equal(await ensureBackgroundCheck(site.ctx), true);
+  assert.deepEqual(site.calls, ["list", "list", "schedule"]);
+  assert.deepEqual(site.tasks, [TASK]);
+});

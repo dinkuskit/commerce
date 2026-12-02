@@ -171,29 +171,26 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
         cartId,
         bindingRef: attempt.payment.bindingRef,
       };
-      // True when the stored row is this attempt's association. A resumed start
-      // can be inside Inventory.reserve while the phase is still "reserving",
-      // so the phase alone cannot prove the attempt is free to delete.
-      const ownsAttempt = async (): Promise<boolean> => {
+      const associationOwner = async (): Promise<"mine" | "foreign" | "none"> => {
         const port = e.paymentAssociations;
-        if (!port || typeof port.get !== "function") return false;
+        if (!port || typeof port.get !== "function") return "none";
         const existing = await port.get(attempt.attemptId);
-        return !!existing && sameAssociation(existing, association);
+        return !existing ? "none" : sameAssociation(existing, association) ? "mine" : "foreign";
       };
-      // Drop the append only after a deterministic miss with no matching association.
+      // Drop the append only after a foreign association proves no driver for this cart can claim it.
       const removeAppended = async (): Promise<boolean> => {
         for (let undo = 0; undo < 20; undo++) {
           const latest = await e.store.read(cartId);
           const mine = latest?.record.attempts.find(a => a.attemptId === attempt.attemptId);
           if (!latest || !mine) return true;
           if (mine.phase !== "reserving" || mine.session || mine.order) return false;
-          if (await ownsAttempt()) return false;
           const attempts = latest.record.attempts.filter(a => a.attemptId !== attempt.attemptId);
-          // A library start on a missing cart stored only this attempt. Leaving
-          // `{ attempts: [] }` with no cart is not a record read() accepts, so
-          // drop the new row through the storage owner instead.
           if (!attempts.length && !latest.record.cart) {
-            if (e.store.compareAndDelete && await e.store.compareAndDelete(cartId, latest.version)) return true;
+            if (e.store.compareAndDelete) {
+              if (await e.store.compareAndDelete(cartId, latest.version)) return true;
+              continue;
+            }
+            if (await e.store.compareAndSet(cartId, latest.version, { ...latest.record, cart: { lines: cart }, attempts })) return true;
             continue;
           }
           if (await e.store.compareAndSet(cartId, latest.version, { ...latest.record, attempts })) return true;
@@ -209,16 +206,10 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
         throw error;
       }
       if (!claimed) {
-        // False is a miss only when no stored row matches this attempt. The
-        // association port reports that same row as claimed, so a false result
-        // while the row matches means another driver owns it and must drive it.
-        // A different cart on this attempt id is a real miss: nobody can reserve
-        // under that row, so the append can be removed and retried.
-        if (await ownsAttempt()) return drive(e, cartId, attempt.attemptId, true);
-        if (!await removeAppended()) {
-          if (await ownsAttempt()) return drive(e, cartId, attempt.attemptId, true);
-          fail("Checkout contention; retry");
-        }
+        const owner = await associationOwner();
+        if (owner === "mine") return drive(e, cartId, attempt.attemptId, true);
+        // Without a foreign row, a resumed driver can still claim and reserve; keep the attempt.
+        if (owner === "none" || !await removeAppended()) fail("Checkout contention; retry");
         continue;
       }
     }
@@ -349,30 +340,37 @@ async function drive(
     const attempt = stored.record.attempts[index];
     if (!attempt) fail("Checkout not found");
     if (attempt.phase === "paid") return finishPaid(e, cartId, attempt, wake);
+    const paidSibling = create ? stored.record.attempts.find(a => a.phase === "paid" && a.attemptId !== attemptId) : undefined;
     // Only a payment wake asks again about a checkout that ended unpaid (commerce-late-payment-makes-order-20261123).
-    if (attempt.phase === "released" && !(wake && attempt.paymentReleaseReason === "expired-unpaid")) return attempt;
+    if (attempt.phase === "released" && !(wake && attempt.paymentReleaseReason === "expired-unpaid")) {
+      return paidSibling ? finishPaid(e, cartId, paidSibling, wake) : attempt;
+    }
     const next = structuredClone(attempt);
     if (attempt.contactSnapshot) {
       next.contactSnapshot = freezeCheckoutContactSnapshot(attempt.contactSnapshot);
     }
     if (attempt.phase === "reserving") {
-      // Claim before a hold, including a start that resumed this appended attempt.
-      if (!await claimedForDrive(e, cartId, attempt)) continue;
-      if (!REGISTRY_BUILD && attempt.stock) {
-        const provider = await e.resolveInventory(attempt.stock.binding);
-        if (!provider) return attempt;
-        let result;
-        try { result = await provider.reserve(structuredClone(attempt.stock)); } catch { return attempt; }
-        const ticketIds = reserveTicketIds(result, attempt.stock.requirements.length);
-        if (ticketIds === "unknown") return attempt;
-        if (ticketIds === "rejected") {
-          next.phase = "released";
-          next.paymentReleaseReason = "never-started";
-        } else {
-          if (ticketIds) next.ticketIds = ticketIds;
-          next.phase = "paying";
-        }
-      } else next.phase = "paying";
+      if (paidSibling) {
+        release(next, "never-started");
+      } else {
+        // Claim before a hold, including a start that resumed this appended attempt.
+        if (!await claimedForDrive(e, cartId, attempt)) continue;
+        if (!REGISTRY_BUILD && attempt.stock) {
+          const provider = await e.resolveInventory(attempt.stock.binding);
+          if (!provider) return attempt;
+          let result;
+          try { result = await provider.reserve(structuredClone(attempt.stock)); } catch { return attempt; }
+          const ticketIds = reserveTicketIds(result, attempt.stock.requirements.length);
+          if (ticketIds === "unknown") return attempt;
+          if (ticketIds === "rejected") {
+            next.phase = "released";
+            next.paymentReleaseReason = "never-started";
+          } else {
+            if (ticketIds) next.ticketIds = ticketIds;
+            next.phase = "paying";
+          }
+        } else next.phase = "paying";
+      }
     } else if (attempt.phase === "releasing") {
       if (!REGISTRY_BUILD && attempt.stock) {
         const provider = await e.resolveInventory(attempt.stock.binding);
@@ -384,39 +382,45 @@ async function drive(
       next.phase = "released";
     } else {
       // A sibling attempt already paid (a late payment can revive an earlier one):
-      // never initiate another payment for this cart.
-      const paidSibling = create ? stored.record.attempts.find(a => a.phase === "paid" && a.attemptId !== attemptId) : undefined;
-      if (paidSibling) return finishPaid(e, cartId, paidSibling, wake);
-      // Resuming an appended attempt opens a payment session only after the same claim.
-      if (create && !await claimedForDrive(e, cartId, attempt)) continue;
-      if (attempt.payment.total.currency === "USD" && attempt.payment.total.minor === "0") {
-        completeOrder(e, next, attempt, attemptId);
+      // never initiate another payment; release any unstarted retry hold first.
+      if (paidSibling) {
+        if (attempt.session) return finishPaid(e, cartId, paidSibling, wake);
+        release(next, "never-started");
       } else {
-        // Current host support is not an authoritative provider creation fence.
-        if (attempt.payment.pricing && e.pricing?.paymentPricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
-        // Started in the other mode: wait until the store is back in it, so a test payment never becomes a live order or the reverse.
-        if ((attempt.paymentMode ?? "test") !== (e.paymentMode ?? "test")) return attempt;
-        let outcome: PaymentOutcome;
-        try {
-          const payments = await e.resolvePayments(attempt.payment.bindingRef);
-          if (!payments || attempt.payment.pricing && payments.pricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
-          outcome = await (create ? payments.ensureSession(structuredClone(attempt.payment)) : payments.lookup(structuredClone(attempt.payment)));
-        } catch { return attempt; }
-        validateOutcome(outcome, attempt);
-        if (attempt.phase === "released" && outcome.outcome !== "paid") {
-          if (outcome.outcome === "expired-unpaid") wake!.unpaid = true;
-          return attempt;
+        // Resuming an appended attempt opens a payment session only after the same claim.
+        if (create && e.paymentAssociations) {
+          if (!await claimedForDrive(e, cartId, attempt)) continue;
+          if (!attempt.session && (await e.store.read(cartId))?.version !== stored.version) continue;
         }
-        if (outcome.outcome === "unknown") return attempt;
-        if (outcome.outcome === "not-created") {
-          release(next, "not-created");
-        }
-        else {
-          next.session = outcome.session;
-          if (outcome.outcome === "paid") {
-            completeOrder(e, next, attempt, attemptId, outcome.paymentId);
-          } else if (outcome.outcome === "expired-unpaid") {
-            release(next, "expired-unpaid");
+        if (attempt.payment.total.currency === "USD" && attempt.payment.total.minor === "0") {
+          completeOrder(e, next, attempt, attemptId);
+        } else {
+          // Current host support is not an authoritative provider creation fence.
+          if (attempt.payment.pricing && e.pricing?.paymentPricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
+          // Started in the other mode: wait until the store is back in it, so a test payment never becomes a live order or the reverse.
+          if ((attempt.paymentMode ?? "test") !== (e.paymentMode ?? "test")) return attempt;
+          let outcome: PaymentOutcome;
+          try {
+            const payments = await e.resolvePayments(attempt.payment.bindingRef);
+            if (!payments || attempt.payment.pricing && payments.pricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
+            outcome = await (create ? payments.ensureSession(structuredClone(attempt.payment)) : payments.lookup(structuredClone(attempt.payment)));
+          } catch { return attempt; }
+          validateOutcome(outcome, attempt);
+          if (attempt.phase === "released" && outcome.outcome !== "paid") {
+            if (outcome.outcome === "expired-unpaid") wake!.unpaid = true;
+            return attempt;
+          }
+          if (outcome.outcome === "unknown") return attempt;
+          if (outcome.outcome === "not-created") {
+            release(next, "not-created");
+          }
+          else {
+            next.session = outcome.session;
+            if (outcome.outcome === "paid") {
+              completeOrder(e, next, attempt, attemptId, outcome.paymentId);
+            } else if (outcome.outcome === "expired-unpaid") {
+              release(next, "expired-unpaid");
+            }
           }
         }
       }
@@ -448,7 +452,7 @@ async function drive(
         return next;
       }
       if (next.phase === "paid") return finishPaid(e, cartId, next, wake);
-      if (next.phase === "released") return next;
+      if (next.phase === "released") return paidSibling ? finishPaid(e, cartId, paidSibling, wake) : next;
     }
   }
   return fail("Checkout contention; retry");
