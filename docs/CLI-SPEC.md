@@ -183,7 +183,7 @@ native entry) answers `404` and the CLI exits `1` with `route_not_available`.
 
 | Body | Answer |
 | --- | --- |
-| `{ "action": "list", "status"?: "processing" \| "completed", "offset"?: n, "order"?: "newest" \| "oldest" }` | `{ orders, total, next? }`: up to 50 orders from `offset`; `next` is the next page's offset. Without `order` (or `"oldest"`) they are oldest first, by order number, as before; `"newest"` is the Orders page's order: newest kept first (orders kept before that time was recorded first of all), ties by order id. Any other `order` is refused. |
+| `{ "action": "list", "status"?: "processing" \| "completed", "cursor"?: string, "offset"?: n, "order"?: "newest" \| "oldest" }` | `{ orders, total, nextCursor?, next? }`: up to 50 orders per page. Without `order` (or `"oldest"`) they are oldest first, by order number, as before; `"newest"` is the Orders page's order: newest kept first (orders kept before that time was recorded first of all), ties by order id. `nextCursor` is an opaque, direction-bound keyset cursor for the next page so concurrent new orders never duplicate or skip rows (`next` is kept for first-page and `offset`-mode compatibility). Combining `cursor` and `offset`, or passing a malformed or wrong-direction `cursor` or invalid `order`, is refused. |
 | `{ "action": "show", "orderId" }` | `{ order }`, or `{ "order": null }` when no order has that id. |
 | `{ "action": "complete", "orderId", "version", "carrier"?, "tracking"? }` | `{ result, order }` |
 | `{ "action": "reopen", "orderId", "version" }` | `{ result, order }` |
@@ -230,11 +230,12 @@ sends no email either way. When the store has Ship's hosted service, a saved
 change goes to Ship right away, and Ship emails the shopper when the order
 becomes Completed ([Orders and Ship](implementation/registry-ship-sync.md)).
 
-- `orders list` prints one page and, when more exist, a cursor (the next
-  offset) for `--cursor`; `--all` follows every page. `--status processing`
-  lists what still needs shipping. Orders come oldest first unless
-  `--order newest` asks for the Orders page's newest-first order; the flag is
-  sent on every page and repeated in the next-page hint.
+- `orders list` prints one page and, when more exist, an opaque keyset cursor
+  (`nextCursor`, falling back to `next` on older stores) for `--cursor`;
+  `--all` follows every page. `--status processing` lists what still needs
+  shipping. Orders come oldest first unless `--order newest` asks for the
+  Orders page's newest-first order; both `--status` and `--order` are sent on
+  every page and repeated in the next-page hint.
 - `orders show <order-id>` prints one order; a missing id exits `1` with
   `not_found`.
 - `orders complete` and `orders reopen` change an order. The order the route
@@ -308,7 +309,7 @@ server by the order version. There is no generic `--force`.
 
 | Flag | Command | Contract |
 | --- | --- | --- |
-| `--cursor <cursor>` | `catalog list`, `orders list` | Page cursor from a previous page. Opaque for `catalog list`, 1-1024 characters; for `orders list` the page offset the CLI printed. |
+| `--cursor <cursor>` | `catalog list`, `orders list` | Page cursor from a previous page. Opaque for `catalog list`, 1-1024 characters; for `orders list`, the opaque keyset cursor (`ord1_...`) or legacy numeric page offset the CLI printed. |
 | `--all` | `catalog list`, `orders list` | Follow every page and return one combined list. |
 | `--status <processing\|completed>` | `orders list` | Only Processing (not shipped) or Completed (shipped) orders. |
 | `--order <newest\|oldest>` | `orders list` | `newest` lists newest first, like the Orders page; `oldest` (the default when omitted) lists oldest first, by order number. Anything else exits `2` with `invalid_order` and sends nothing. |
@@ -369,7 +370,7 @@ The envelope always has `schema`, `command`, `outcome`, and `context`. Reads use
 unchanged: `catalog list` adds `pages` with `--all` and omits `cursor` on the
 last page, `catalog show` is one product, and `products list` is the catalog
 route's `{ products }` list. `orders list` is
-`{ orders, total, cursor? }` (`cursor` is the route's `next` as a string),
+`{ orders, total, cursor? }` (`cursor` is the route's `nextCursor`, or `next` as a string on older stores),
 `orders show` is one order, and a saved `orders complete`, `orders reopen` or
 `orders address` is the route's `{ result, order }`. A preview uses
 `outcome: "preview"`, with

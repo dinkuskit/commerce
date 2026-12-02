@@ -20,7 +20,8 @@ needed) and start with `--help` at the depth you need.
    `orders list|show|complete|reopen` need the Registry build and an
    `EMDASH_TOKEN` of an administrator. `orders list --status processing` is
    what still needs shipping; orders come oldest first unless `--order newest`
-   asks for the Orders page's newest-first order. An order marked `(TEST)`
+   asks for the Orders page's newest-first order, and `--cursor` / `--all` use
+   keyset cursors so concurrent new orders do not shift pages. An order marked `(TEST)`
    (`"test": true`) took no real money and gets no postage.
 3. Supply `EMDASH_TOKEN` from the operator's secret manager for admin commands.
    It must be an EmDash personal access token with the `admin` scope. Never put it in a flag,

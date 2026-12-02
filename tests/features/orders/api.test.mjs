@@ -141,6 +141,121 @@ test('list order pages with status filters, with no duplicates or skips at page 
   assert.deepEqual(await call({ action: 'list', status: 'processing', order: 'newest', offset: 50 }), { orders: [], total: 50 });
 });
 
+test('list keyset cursor handles concurrent new orders under newest and oldest with zero duplicates or skips', async () => {
+  const kept = collection();
+  const put = (i, extra = {}) => {
+    const id = 'o' + String(i).padStart(3, '0');
+    const paidKey = new Date(Date.UTC(2026, 10, 1) + i * 1000).toISOString() + ' ' + id;
+    return kept.compareAndSet(id, null, { paidOrder: order(id), number: 1000 + i, revision: 1, paidKey, ...extra });
+  };
+  for (let i = 1; i <= 53; i++) await put(i);
+  const call = input => ordersApi({ user: { id: 'agent', role: 50 }, input }, { storage: { orders: kept }, settings: settings() });
+  const numbers = answer => answer.orders.map(o => o.number);
+
+  // Page 1 newest: 1053..1004; returns opaque nextCursor (plus first-page next: 50 for compatibility).
+  const newest1 = await call({ action: 'list', order: 'newest' });
+  assert.equal(newest1.total, 53);
+  assert.equal(newest1.next, 50);
+  assert.match(newest1.nextCursor, /^ord1_[A-Za-z0-9_-]+$/);
+  assert.deepEqual(numbers(newest1), Array.from({ length: 50 }, (_, i) => 1053 - i));
+
+  // A brand new order (#1054) arrives concurrently AND an order on page 1 (#1050) is completed.
+  await put(54);
+  assert.equal(await completeOrder(kept, 'o050', 1, {}, '2026-10-10T18:00:00.000Z'), 'saved');
+
+  // Page 2 newest using cursor: starts cleanly at 1003..1001 — zero duplicates, zero skips, no numeric `next`.
+  const newest2 = await call({ action: 'list', order: 'newest', cursor: newest1.nextCursor });
+  assert.deepEqual(numbers(newest2), [1003, 1002, 1001]);
+  assert.equal(newest2.total, 54);
+  assert.equal(Object.hasOwn(newest2, 'next'), false);
+  assert.equal(Object.hasOwn(newest2, 'nextCursor'), false);
+  const newestCombined = [...numbers(newest1), ...numbers(newest2)];
+  assert.equal(newestCombined.length, 53);
+  assert.equal(new Set(newestCombined).size, 53);
+
+  // Now walk oldest-first across pages while another new order (#1055) arrives between page 1 and page 2.
+  const oldest1 = await call({ action: 'list', order: 'oldest' });
+  assert.equal(oldest1.orders.length, 50);
+  assert.match(oldest1.nextCursor, /^ord1_[A-Za-z0-9_-]+$/);
+  assert.deepEqual(numbers(oldest1), Array.from({ length: 50 }, (_, i) => 1001 + i));
+
+  await put(55);
+  const oldest2 = await call({ action: 'list', order: 'oldest', cursor: oldest1.nextCursor });
+  assert.deepEqual(numbers(oldest2), [1051, 1052, 1053, 1054, 1055]);
+  assert.equal(oldest2.total, 55);
+  assert.equal(Object.hasOwn(oldest2, 'next'), false);
+  assert.equal(Object.hasOwn(oldest2, 'nextCursor'), false);
+  const oldestCombined = [...numbers(oldest1), ...numbers(oldest2)];
+  assert.equal(oldestCombined.length, 55);
+  assert.equal(new Set(oldestCombined).size, 55);
+
+  // Wrong-direction cursors fail closed.
+  await assert.rejects(call({ action: 'list', cursor: newest1.nextCursor }), /Invalid orders request/);
+  await assert.rejects(call({ action: 'list', order: 'oldest', cursor: newest1.nextCursor }), /Invalid orders request/);
+  await assert.rejects(call({ action: 'list', order: 'newest', cursor: oldest1.nextCursor }), /Invalid orders request/);
+  // Combining cursor and offset fails closed (even offset: 0).
+  await assert.rejects(call({ action: 'list', order: 'newest', cursor: newest1.nextCursor, offset: 0 }), /Invalid orders request/);
+  await assert.rejects(call({ action: 'list', order: 'oldest', cursor: oldest1.nextCursor, offset: 50 }), /Invalid orders request/);
+});
+
+test('list keyset cursor bridges legacy paidKey:null and modern paidKey orders without duplicates or drops', async () => {
+  const kept = collection();
+  // 52 legacy orders (no paidKey) and 52 modern orders (with paidKey) -> 104 orders across 3 pages in both directions.
+  for (let i = 1; i <= 52; i++) {
+    const id = 'leg-' + String(i).padStart(3, '0');
+    await kept.compareAndSet(id, null, { paidOrder: order(id), number: 1000 + i, revision: 1 });
+  }
+  for (let i = 1; i <= 52; i++) {
+    const id = 'mod-' + String(i).padStart(3, '0');
+    const paidKey = new Date(Date.UTC(2026, 10, 1) + i * 1000).toISOString() + ' ' + id;
+    await kept.compareAndSet(id, null, { paidOrder: order(id), number: 2000 + i, revision: 1, paidKey });
+  }
+  const call = input => ordersApi({ user: { id: 'agent', role: 50 }, input }, { storage: { orders: kept }, settings: settings() });
+  const walkAll = async (orderDir, extra = {}) => {
+    const seen = [];
+    let cursor;
+    let pages = 0;
+    do {
+      const page = await call({ action: 'list', order: orderDir, ...extra, ...(cursor ? { cursor } : {}) });
+      if (cursor) assert.equal(Object.hasOwn(page, 'next'), false);
+      seen.push(...page.orders.map(o => o.orderId));
+      cursor = page.nextCursor;
+      pages++;
+    } while (cursor);
+    return { seen, pages };
+  };
+
+  const legacyDesc = Array.from({ length: 52 }, (_, i) => 'leg-' + String(52 - i).padStart(3, '0'));
+  const modernDesc = Array.from({ length: 52 }, (_, i) => 'mod-' + String(52 - i).padStart(3, '0'));
+  const newest = await walkAll('newest');
+  assert.equal(newest.pages, 3);
+  assert.deepEqual(newest.seen, [...legacyDesc, ...modernDesc]);
+
+  const modernAsc = [...modernDesc].reverse();
+  const legacyAsc = [...legacyDesc].reverse();
+  const oldest = await walkAll('oldest');
+  assert.equal(oldest.pages, 3);
+  assert.deepEqual(oldest.seen, [...modernAsc, ...legacyAsc]);
+
+  // Exact modern-to-legacy page boundary: 50 modern + 2 legacy under "oldest".
+  const exact = collection();
+  for (let i = 1; i <= 50; i++) {
+    const id = 'm-' + String(i).padStart(2, '0');
+    await exact.compareAndSet(id, null, { paidOrder: order(id), number: 1000 + i, revision: 1, paidKey: new Date(Date.UTC(2026, 10, 1) + i * 1000).toISOString() + ' ' + id });
+  }
+  for (let i = 1; i <= 2; i++) {
+    const id = 'l-' + String(i).padStart(2, '0');
+    await exact.compareAndSet(id, null, { paidOrder: order(id), number: 2000 + i, revision: 1 });
+  }
+  const exactCall = input => ordersApi({ user: { id: 'agent', role: 50 }, input }, { storage: { orders: exact }, settings: settings() });
+  const p1 = await exactCall({ action: 'list', order: 'oldest' });
+  assert.equal(p1.orders.length, 50);
+  assert.ok(p1.nextCursor);
+  const p2 = await exactCall({ action: 'list', order: 'oldest', cursor: p1.nextCursor });
+  assert.deepEqual(p2.orders.map(o => o.orderId), ['l-01', 'l-02']);
+  assert.equal(Object.hasOwn(p2, 'nextCursor'), false);
+});
+
 test('complete and reopen follow the Orders page rules and report the order as it now stands', async () => {
   const { call } = await store(order('o1'));
   const saved = await call({ action: 'complete', orderId: 'o1', version: 1, carrier: 'USPS', tracking: '9400 SYNTHETIC' });
@@ -190,6 +305,12 @@ test('malformed requests are refused before anything changes', async () => {
   const before = JSON.stringify([...kept.rows]);
   for (const input of [null, [], 'list', {}, { action: 'delete', orderId: 'o1' }, { action: 'list', status: 'shipped' }, { action: 'list', offset: -1 },
     { action: 'list', offset: 1.5 }, { action: 'list', offset: '50' }, { action: 'list', limit: 10 },
+    { action: 'list', cursor: '' }, { action: 'list', cursor: 50 }, { action: 'list', cursor: null }, { action: 'list', cursor: '50' },
+    { action: 'list', cursor: 'ord1_' }, { action: 'list', cursor: 'ord1_not!valid' }, { action: 'list', cursor: 'ord1_AAAAAAAA' },
+    { action: 'list', cursor: 'ord1_' + Buffer.from(JSON.stringify([2, 'oldest', 'p', 'k'])).toString('base64url') },
+    { action: 'list', cursor: 'ord1_' + Buffer.from(JSON.stringify([1, 'oldest', 'x', 'k'])).toString('base64url') },
+    { action: 'list', cursor: 'ord1_' + Buffer.from(JSON.stringify([1, 'oldest', 'p', ''])).toString('base64url') },
+    { action: 'list', cursor: 'ord1_' + 'A'.repeat(2044) },
     { action: 'list', order: 'recent' }, { action: 'list', order: 'desc' }, { action: 'list', order: 'asc' }, { action: 'list', order: 'NEWEST' },
     { action: 'list', order: 1 }, { action: 'list', order: null }, { action: 'list', order: ['newest'] }, { action: 'show', orderId: 'o1', order: 'newest' },
     { action: 'show' }, { action: 'show', orderId: '' },

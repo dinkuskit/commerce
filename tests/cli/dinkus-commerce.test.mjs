@@ -17,6 +17,8 @@ import {
   PUBLIC_CATALOG_ITEM_ROUTE,
   PUBLIC_CATALOG_ROUTE,
 } from "../../dist/index.js";
+import { ordersApi } from "../../dist/features/orders/index.js";
+import { ordersMemory } from "../helpers/orders-memory.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const { version } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
@@ -488,9 +490,11 @@ test("orders list sends one private POST per page and --all follows the next pag
   assert.deepEqual(bodies.splice(0), [{ action: "list", status: "completed", order: "oldest" }]);
   const newestHuman = await run(["--url", SITE, "orders", "list", "--order", "newest"], { routes, env });
   assert.match(newestHuman.stderr, /More orders: dinkus-commerce orders list --order newest --cursor 50/);
+  const filteredHuman = await run(["--url", SITE, "orders", "list", "--status", "processing", "--order", "newest"], { routes, env });
+  assert.match(filteredHuman.stderr, /More orders: dinkus-commerce orders list --status processing --order newest --cursor 50 \(or --all\)\./);
   bodies.splice(0);
 
-  for (const argv of [["--status", "shipped"], ["--cursor", "abc"], ["--cursor", "-1"], ["--order", "recent"], ["--order", "desc"]]) {
+  for (const argv of [["--status", "shipped"], ["--cursor", ""], ["--cursor", "abc"], ["--cursor", "-1"], ["--cursor", "ord1_bad!"], ["--order", "recent"], ["--order", "desc"]]) {
     const refused = await run(["--url", SITE, "orders", "list", ...argv], { routes, env });
     assert.equal(refused.code, 2, argv.join(" "));
     assert.equal(refused.calls.length, 0);
@@ -498,6 +502,96 @@ test("orders list sends one private POST per page and --all follows the next pag
   const anonymous = await run(["--url", SITE, "orders", "list"], { routes });
   assert.equal(anonymous.code, 4);
   assert.equal(anonymous.calls.length, 0);
+});
+
+test("orders list uses keyset nextCursor across concurrent arrivals, preserves hint flags, and fails closed on bad cursors", async () => {
+  const kept = ordersMemory();
+  const delivery = { name: "Fixture Shopper", line1: "1 Example Way", city: "Testville", postalCode: "00000", country: "US" };
+  const putOrder = (i) => {
+    const id = `order:${String(i).padStart(3, "0")}`;
+    const paidKey = new Date(Date.UTC(2026, 10, 1) + i * 1000).toISOString() + " " + id;
+    return kept.compareAndSet(id, null, {
+      paidOrder: {
+        schema: "dinkuskit.commerce.paid-order/v1",
+        orderId: id,
+        receiptId: "r-" + id,
+        attemptId: "a-" + id,
+        paidAt: "2026-10-10T01:00:00Z",
+        lines: [{ catalogItemId: "hat", quantity: 1, name: "Hat", unitPrice: { currency: "USD", minor: "1250" } }],
+        total: { currency: "USD", minor: "1250" },
+        contactSnapshot: { schema: "dinkuskit.commerce.checkout-contact/v1", requirePhoneNumber: false, revision: null, contact: { email: "shopper@example.test", delivery } },
+      },
+      number: 1000 + i,
+      revision: 1,
+      paidKey,
+    });
+  };
+  for (let i = 1; i <= 53; i++) await putOrder(i);
+
+  const bodies = [];
+  let onCall;
+  const fetchImpl = async (url, init) => {
+    assert.equal(new URL(url).pathname, "/_emdash/api/plugins/dinkus-commerce/orders");
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    try {
+      const data = await ordersApi({ user: { id: "agent", role: 50 }, input: body }, { storage: { orders: kept }, settings: {} });
+      if (onCall) await onCall(bodies.length);
+      return new Response(JSON.stringify({ success: true, data }), { status: 200 });
+    } catch (error) {
+      return new Response(JSON.stringify({ success: false, error: { code: "ROUTE_ERROR", message: `Plugin dinkus-commerce:0.8.0 route orders failed: ${error.message}` } }), { status: 400 });
+    }
+  };
+  const env = { EMDASH_TOKEN: TOKEN };
+
+  // Human hint preserves BOTH --status and --order alongside the opaque keyset cursor.
+  const page1Human = await run(["--url", SITE, "orders", "list", "--status", "processing", "--order", "newest"], { fetchImpl, env });
+  assert.equal(page1Human.code, 0, page1Human.stderr);
+  assert.match(page1Human.stderr, /^More orders: dinkus-commerce orders list --status processing --order newest --cursor ord1_[A-Za-z0-9_-]+ \(or --all\)\.\n$/);
+  const newestCursor = /--cursor (ord1_[A-Za-z0-9_-]+)/.exec(page1Human.stderr)[1];
+
+  // Wrong-direction cursor (newest cursor passed with --order oldest or omitted) exits 2 with invalid_cursor.
+  for (const extra of [[], ["--order", "oldest"]]) {
+    const mismatch = await run(["--url", SITE, "orders", "list", ...extra, "--cursor", newestCursor, "--json"], { fetchImpl, env });
+    assert.equal(mismatch.code, 2, extra.join(" "));
+    assert.equal(singleJson(mismatch.stdout).error.code, "invalid_cursor");
+  }
+  const craftedBad = await run(["--url", SITE, "orders", "list", "--cursor", "ord1_AAAAAAAA", "--json"], { fetchImpl, env });
+  assert.equal(craftedBad.code, 2);
+  assert.equal(singleJson(craftedBad.stdout).error.code, "invalid_cursor");
+
+  // --order newest --all while a concurrent new order (#1054) arrives after page 1 -> zero duplicates, zero skips.
+  bodies.splice(0);
+  onCall = async (count) => { if (count === 1) await putOrder(54); };
+  const newestAll = await run(["--url", SITE, "orders", "list", "--order", "newest", "--all", "--json"], { fetchImpl, env });
+  onCall = undefined;
+  assert.equal(newestAll.code, 0, newestAll.stderr);
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[0], { action: "list", order: "newest" });
+  assert.equal(bodies[1].order, "newest");
+  assert.match(bodies[1].cursor, /^ord1_[A-Za-z0-9_-]+$/);
+  assert.equal(Object.hasOwn(bodies[1], "offset"), false);
+  const newestNumbers = singleJson(newestAll.stdout).data.orders.map((o) => o.number);
+  assert.deepEqual(newestNumbers, Array.from({ length: 53 }, (_, i) => 1053 - i));
+  assert.equal(new Set(newestNumbers).size, 53);
+
+  // --order oldest --all while another concurrent new order (#1055) arrives after page 1 -> picks up #1055 at the end.
+  bodies.splice(0);
+  onCall = async (count) => { if (count === 1) await putOrder(55); };
+  const oldestAll = await run(["--url", SITE, "orders", "list", "--order", "oldest", "--all", "--json"], { fetchImpl, env });
+  onCall = undefined;
+  assert.equal(oldestAll.code, 0, oldestAll.stderr);
+  const oldestNumbers = singleJson(oldestAll.stdout).data.orders.map((o) => o.number);
+  assert.deepEqual(oldestNumbers, Array.from({ length: 55 }, (_, i) => 1001 + i));
+  assert.equal(new Set(oldestNumbers).size, 55);
+
+  // Repeated nextCursor from a misbehaving server exits 5 (contract violation).
+  const looping = await run(["--url", SITE, "orders", "list", "--all"], {
+    env,
+    routes: { orders: ok({ orders: [apiOrder(1001)], total: 51, nextCursor: "ord1_samecursor" }) },
+  });
+  assert.equal(looping.code, 5);
+  assert.match(looping.stderr, /repeated a page cursor/);
 });
 
 test("orders show prints one order and exits 1 when no order has that id", async () => {
