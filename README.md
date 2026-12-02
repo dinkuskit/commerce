@@ -252,7 +252,9 @@ The draft contract is [docs/CLI-SPEC.md](docs/CLI-SPEC.md).
 - DinkusKit Inventory is the default first-party inventory system; it remains
   the authority for physical quantities, locations, reservations, and stock
   movements.
-- Stripe-first checkout comes before additional payment or reward systems.
+- Checkout is processor-agnostic across Stripe, Authorize.Net, and agentic
+  rails; Payments handles processor calls and webhooks while Commerce owns
+  pricing math and final totals.
 - Humans remain in charge. The EmDash admin and agent surfaces must expose the
   same durable operations and understandable recovery states.
 
