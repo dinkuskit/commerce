@@ -261,8 +261,12 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     `<div href="/cart/c/missing?key=x&amp;stop=1">Receipt</div>`,
     `<p href="${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1">Receipt</p>`,
     `<svg><area href="/cart/c/missing?key=x&amp;stop=1"/></svg><p>Thanks</p>`,
+    `<svg><svg></svg><area href="/cart/c/missing?key=x&amp;stop=1"/></svg><p>Thanks</p>`,
     `<a xlink:href="/cart/c/missing?key=x&amp;stop=1">HTML xlink</a>`,
+    `<a href="https://other-store.example/ok" href="/cart/c/missing?key=x&amp;stop=1">Partner</a>`,
+    `<svg><a href="https://other-store.example/ok" xlink:href="/cart/c/missing?key=x&amp;stop=1">Partner</a></svg>`,
     `<a href="/cart/c/missing?key=x&amp;stop=1">Partner</a><base href="https://other-store.example/">`,
+    `<base href="https://other-store.example/"><a href="/cart/c/missing?key=x&amp;stop=1">/cart/c/missing?key=x&amp;stop=1</a>`,
     `<p>https://other-store.example<wbr>/cart/c/missing?key=x&amp;stop=1</p>`,
     `<p>https://other-store.example<abbr title="c">/cart/c/missing?key=x&amp;stop=1</abbr></p>`,
     `<template><a href="/cart/c/missing?key=x&amp;stop=1">Inert</a></template><p>Thanks</p>`,
@@ -283,11 +287,12 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
   }
   assert.equal((await f.send({ ...orderEmail, text: "Partner: https://other-store.example/a,/cart/c/missing?key=x&stop=1" })).subject, "Order #1041 confirmed");
   assert.equal((await f.send({ ...orderEmail, text: `Receipt: <https://other-store.example/x,${TRUSTED_SITE}/cart/c/missing?key=x&stop=1>` })).subject, "Order #1041 confirmed");
+  assert.equal((await f.send({ ...orderEmail, text: `Literal amp: ${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1` })).subject, "Order #1041 confirmed");
 
-  // Long cart paths without stop=1, long punctuation runs followed by a letter, and repeated attr-like tokens run in linear time.
+  // Long cart paths without stop=1, long punctuation runs followed by a letter, repeated attr-like tokens, and deep SVG + unmatched closing tags run in linear time.
   const longPath = { ...orderEmail, text: `Track: ${TRUSTED_SITE}/cart/c/${"a".repeat(20_000)}?key=x` };
   assert.equal((await f.send(longPath)).subject, "Order #1041 confirmed");
-  const punctRun = { ...orderEmail, text: `${TRUSTED_SITE}/cart/c/missing?key=x${".".repeat(50_000)}a`, html: `<a x=${'a="'.repeat(10_000)}>ok</a>` };
+  const punctRun = { ...orderEmail, text: `${TRUSTED_SITE}/cart/c/missing?key=x${".".repeat(50_000)}a`, html: `<a x=${'a="'.repeat(10_000)}>ok</a>${"<svg>".repeat(500)}${"</span>".repeat(10_000)}` };
   assert.equal((await f.send(punctRun)).subject, "Order #1041 confirmed");
 
   // Parenthesized plain-text (including `)?`), `Stop:<URL>` / `Stop:(//<host>)`, `/cart/./c/`, `<base href>`, `<svg><style/>`, unquoted U+00A0, `&Tab;`/`&NewLine;`/`&period;`/`&percnt;`/`&nbsp;`/`&NonBreakingSpace;`, `--!>`, `&equals;`, whitespace before `=`, and CRLF inside `/cart/c/` are gated.
@@ -320,9 +325,17 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="${pathRelNoLead}&amp;stop=1">Stop</a><base href="${TRUSTED_SITE}/">` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="/\\${localHost}${relPath}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><base href="https://other-store.example/"/></svg><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><svg></svg><base href="https://other-store.example/"/></svg><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<base href="data:text/html,hi"><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<base href="data:text/html,hi"><base href="https://other-store.example/"><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<math><annotation-xml encoding="application/xml"><base href="https://other-store.example/"/></annotation-xml></math><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<template><math><annotation-xml encoding="text/html"><textarea></template></textarea><base href="https://other-store.example/"/></annotation-xml></math></template><a href="${relPath}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<template><base href="https://other-store.example/"></template><a href="${relPath}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<template><textarea></template></textarea><base href="https://other-store.example/"></template><a href="${relPath}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<template><svg><foreignObject><textarea></template></textarea><base href="https://other-store.example/"></foreignObject></svg></template><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<template><svg><foreignObject><foreignObject></foreignObject><textarea></template></textarea><base href="https://other-store.example/"></foreignObject></svg></template><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><a xlink:href="https://other-store.example/ok" href="${f.news.data.link}&amp;stop=1">Stop</a></svg>` },
+    { to: contact.email, subject: "Reminder", text: `Stop: ${relPath}&stop=1`, html: `<base href="https://other-store.example/"><p>Thanks</p>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<center>Stop</center><center>${f.news.data.link}&amp;stop=1</center>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<template><base href="https://other-store.example/"></template><base href="${TRUSTED_SITE}/"><a href="${pathRelNoLead}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<area href="${f.news.data.link}&amp;stop=1">` },
@@ -397,6 +410,9 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     ["https://xn--caf-dma.example", "caf&Eacute;.example"],
     ["https://xn--caf-dma.example", "caf&eacute.example"],
     ["https://xn--mxa.example", "&alpha;.example"],
+    ["https://xn--bya.example", "&ohm;.example"],
+    ["https://xn--5ca.example", "&angst;.example"],
+    ["https://c.example", "&Copf;.example"],
     ["https://xn--tfa.example", "&lstrok;.example"],
     ["https://xn--80a.example", "&acy;.example"],
   ]) {

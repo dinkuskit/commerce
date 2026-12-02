@@ -56,6 +56,19 @@ const NAMED: Record<string, string> = {
   piv: "\u03d6", varpi: "\u03d6", Gammad: "\u03dc", gammad: "\u03dd", digamma: "\u03dd",
   varkappa: "\u03f0", kappav: "\u03f0", varrho: "\u03f1", rhov: "\u03f1",
   varepsilon: "\u03f5", epsiv: "\u03f5", straightepsilon: "\u03f5", epsi: "\u03b5", upsi: "\u03c5",
+  ohm: "\u2126", angst: "\u212b", mho: "\u2127", ell: "\u2113", planckh: "\u210e",
+  planck: "\u210f", hbar: "\u210f", hslash: "\u210f",
+  real: "\u211c", Re: "\u211c", Rfr: "\u211c", image: "\u2111", Im: "\u2111", Ifr: "\u2111",
+  Imaginaries: "\u2110", weierp: "\u2118", wp: "\u2118",
+  alefsym: "\u2135", aleph: "\u2135", beth: "\u2136", gimel: "\u2137", daleth: "\u2138",
+  complexes: "\u2102", Copf: "\u2102", quaternions: "\u210d", Hopf: "\u210d",
+  naturals: "\u2115", Nopf: "\u2115", primes: "\u2119", Popf: "\u2119",
+  rationals: "\u211a", Qopf: "\u211a", reals: "\u211d", Ropf: "\u211d", integers: "\u2124", Zopf: "\u2124",
+  Cfr: "\u212d", Hfr: "\u210c", Poincareplane: "\u210c", Zfr: "\u2128",
+  bernou: "\u212c", Bernoullis: "\u212c", Bscr: "\u212c", Escr: "\u2130",
+  Fscr: "\u2131", Fouriertrf: "\u2131", Hscr: "\u210b", HilbertSpace: "\u210b",
+  Iscr: "\u2110", Lscr: "\u2112", Laplacetrf: "\u2112", Mscr: "\u2133", Mellintrf: "\u2133",
+  Rscr: "\u211b", escr: "\u212f", gscr: "\u210a", oscr: "\u2134", order: "\u2134", orderof: "\u2134",
 };
 const addEnt = (map: Record<string, string>, base: number, names: string) => {
   names.split(" ").forEach((n, i) => { if (n !== "-") map[n] = String.fromCodePoint(base + i); });
@@ -71,6 +84,16 @@ addEnt(NAMED, 0x100, "Amacr amacr Abreve abreve Aogon aogon Cacute cacute Ccirc 
 "IO DJ GJ Juk DS Iuk YI Jser LJ NJ TSH KJ - Ubr DZ".split(" ").forEach((n, i) => {
   if (n !== "-") { NAMED[n + "cy"] = String.fromCodePoint(0x401 + i); NAMED[n.toLowerCase() + "cy"] = String.fromCodePoint(0x451 + i); }
 });
+for (let i = 0; i < 26; i++) {
+  const U = String.fromCharCode(65 + i), l = String.fromCharCode(97 + i);
+  for (const [k, cp] of [
+    [U + "opf", 0x1d538 + i], [l + "opf", 0x1d552 + i],
+    [U + "fr", 0x1d504 + i], [l + "fr", 0x1d51e + i],
+    [U + "scr", 0x1d49c + i], [l + "scr", 0x1d4b6 + i],
+  ] as const) {
+    if (!Object.hasOwn(NAMED, k)) NAMED[k] = String.fromCodePoint(cp);
+  }
+}
 const ENT: Record<string, string> = {
   amp: "&", lt: "<", gt: ">", nonbreakingspace: "\u00a0",
   quot: '"', apos: "'", equals: "=", sol: "/", quest: "?", num: "#", colon: ":",
@@ -83,13 +106,7 @@ const ENT: Record<string, string> = {
 const LEGACY_ASCII = /^(?:amp|lt|gt|quot)$/i;
 const W = "\\t\\n\\f\\r ";
 const BREAK_TAG = /^\/?(?:address|applet|area|article|aside|audio|base|basefont|bgsound|blockquote|body|br|button|canvas|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|embed|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hgroup|hr|html|iframe|img|input|isindex|keygen|legend|li|link|listing|main|map|marquee|menu|menuitem|meta|multicol|nav|noembed|noframes|noscript|object|ol|optgroup|option|p|param|picture|plaintext|pre|script|search|section|select|source|style|summary|svg|table|tbody|td|template|textarea|tfoot|th|thead|title|tr|track|ul|video|xmp)$/;
-const isLinkAttr = (tag: string, name: string, isForeign: boolean) =>
-  isForeign
-    ? tag === "a" && (name === "href" || name === "xlink:href")
-    : (name === "href" && (tag === "a" || tag === "area")) ||
-      (name === "action" && tag === "form") ||
-      (name === "formaction" && (tag === "button" || tag === "input")) ||
-      (name === "src" && /^(?:img|iframe|input|embed|frame)$/.test(tag));
+const TRACKED_NS = /^(?:svg|math|foreignobject|desc|title|mtext|mi|mo|mn|ms|annotation-xml)$/;
 
 const decodeHtml = (s: string) => s.replace(
   /&(?:([a-z][a-z0-9]*);|([a-z][a-z0-9]*)(?![0-9a-z=])|#(\d+);?|#x([0-9a-f]+);?)/gi,
@@ -123,8 +140,8 @@ function door(code: string, words: string, status: number): never {
 export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, ctx: PluginContext, now?: number): Promise<EmailMessage> {
   const origin = canonicalizeHttpOrigin(ctx.site?.url), ids = new Set<string>();
   let flags = 0, docBase1 = "", docBase2 = "", buf = "";
-  const check = (raw: string, attr: boolean) => {
-    const b1 = attr ? docBase1 : "", b2 = attr ? docBase2 : "";
+  const check = (raw: string, attr: boolean, fromHtml: boolean) => {
+    const b1 = fromHtml ? docBase1 : "", b2 = fromHtml ? docBase2 : "";
     if (attr) raw = raw.replace(/[\t\r\n]/g, "").replace(/^[\x00- ]+/, "");
     else {
       raw = raw.replace(/^[([{"']+/, "");
@@ -137,7 +154,9 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       if (m > 0 && m < k && okPrefix(m)) raw = raw.slice(m);
       else if (m && okPrefix(k)) raw = raw.slice(k);
     }
-    if (!b1 && (attr ? !/^[/\\]|^https?:/i.test(raw) : !/^\/(?![/\\])/.test(raw) && !/^(?:https?:)?\/\//i.test(raw))) return;
+    if (attr) {
+      if (!b1 && !/^[/\\]|^https?:/i.test(raw)) return;
+    } else if (!/^\/(?![/\\])/.test(raw) && !/^(?:https?:)?\/\//i.test(raw)) return;
     try {
       const u = new URL(raw, b1 || origin || D1), id = /^\/cart\/c\/([^/]+)$/.exec(u.pathname)?.[1];
       if (!id || u.username + u.password || !/^https?:/.test(u.href)) return;
@@ -151,14 +170,18 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       }
     } catch {}
   };
-  const flush = (s = buf) => { for (const t of s.split(/[\s<>]+/)) check(t, false); buf = ""; };
-  if (typeof message.text === "string") flush(message.text.replace(/&amp;/gi, "&"));
+  if (typeof message.text === "string") {
+    for (const t of message.text.split(/[\s<>]+/)) check(t, false, false);
+  }
   const html = message.html;
   if (typeof html === "string") {
     type NsEntry = { tag: string; ns: "h" | "s" | "m" };
-    const n = html.length, tplStack: NsEntry[][] = [], htmlLinks: string[] = [];
-    let nsStack: NsEntry[] = [], templateDepth = 0;
+    type TplFrame = { nsStack: NsEntry[]; nsCounts: Map<string, number> };
+    const n = html.length, tplStack: TplFrame[] = [], htmlLinks: string[] = [], htmlTexts: string[] = [];
+    let nsStack: NsEntry[] = [], nsCounts = new Map<string, number>(), templateDepth = 0, seenBase = false;
     const curNs = () => nsStack.at(-1)?.ns ?? "h";
+    const pushNs = (tag: string, ns: "h" | "s" | "m") => { nsStack.push({ tag, ns }); nsCounts.set(tag, (nsCounts.get(tag) ?? 0) + 1); };
+    const flushHtml = () => { if (buf) { htmlTexts.push(buf); buf = ""; } };
     for (let i = 0; i < n;) {
       const lt = html.indexOf("<", i);
       if (!templateDepth) buf += decodeHtml(html.slice(i, lt < 0 ? n : lt));
@@ -170,7 +193,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         continue;
       }
       i = lt + 1;
-      if (!/[a-z/!]/i.test(html[i] ?? "")) { if (!templateDepth) flush(); continue; }
+      if (!/[a-z/!]/i.test(html[i] ?? "")) { if (!templateDepth) flushHtml(); continue; }
       for (let eq = 0; i < n && html[i] !== ">" && html[i] !== "<"; i++) {
         const c = html[i]!;
         if (eq && (c === '"' || c === "'")) { i = html.indexOf(c, i + 1); if (i < 0) i = n; eq = 0; }
@@ -178,8 +201,9 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       }
       const head = html.slice(lt + 1, i), tagMatch = /^(\/?[a-z0-9-]+)(?=[ \t\n\f\r/>]|$)/i.exec(head);
       const tag = tagMatch?.[1]?.toLowerCase() ?? "", ns = curNs(), isForeign = ns !== "h";
-      if (!templateDepth && (!tag || BREAK_TAG.test(tag))) flush();
+      if (!templateDepth && (!tag || BREAK_TAG.test(tag))) flushHtml();
       let selfClose = false;
+      const attrs = new Map<string, string>();
       if (tag && tag[0] !== "/") {
         let p = tagMatch![0].length;
         const hLen = head.length;
@@ -208,31 +232,62 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
             while (p < hLen && !/[\t\n\f\r ]/.test(head[p]!)) p++;
             val = head.slice(vs, p);
           }
-          if (!templateDepth) {
-            if (!isForeign && tag === "base" && name === "href" && !docBase1) {
-              const clean = decodeHtml(val).replace(/[\t\r\n]/g, "").replace(/^[\x00- ]+/, "");
-              try {
-                docBase1 = new URL(clean, origin || D1).href;
-                if (!origin) docBase2 = new URL(clean, D2).href;
-              } catch {}
-            } else if (isLinkAttr(tag, name, isForeign)) {
-              htmlLinks.push(decodeHtml(val));
+          if (!attrs.has(name)) attrs.set(name, val);
+        }
+        if (!templateDepth) {
+          if (!isForeign && tag === "base" && attrs.has("href") && !seenBase) {
+            seenBase = true;
+            const clean = decodeHtml(attrs.get("href")!).replace(/[\t\r\n]/g, "").replace(/^[\x00- ]+/, "");
+            try {
+              const b1 = new URL(clean, origin || D1).href;
+              new URL("/", b1);
+              docBase1 = b1;
+              if (!origin) docBase2 = new URL(clean, D2).href;
+            } catch {}
+          } else if (isForeign) {
+            if (tag === "a") {
+              const v = attrs.get("href") ?? attrs.get("xlink:href");
+              if (v !== undefined) htmlLinks.push(decodeHtml(v));
             }
+          } else {
+            if ((tag === "a" || tag === "area") && attrs.has("href")) htmlLinks.push(decodeHtml(attrs.get("href")!));
+            else if (tag === "form" && attrs.has("action")) htmlLinks.push(decodeHtml(attrs.get("action")!));
+            else if ((tag === "button" || tag === "input") && attrs.has("formaction")) htmlLinks.push(decodeHtml(attrs.get("formaction")!));
+            if (/^(?:img|iframe|input|embed|frame)$/.test(tag) && attrs.has("src")) htmlLinks.push(decodeHtml(attrs.get("src")!));
           }
         }
       }
       if (html[i] === ">") i++;
-      if (tag === "template" && !(isForeign && selfClose)) { tplStack.push(nsStack); nsStack = []; templateDepth++; }
-      else if (tag === "/template" && templateDepth) { templateDepth--; nsStack = tplStack.pop() ?? []; }
-      else if (tag.startsWith("/")) {
+      if (tag === "template" && !(isForeign && selfClose)) {
+        tplStack.push({ nsStack, nsCounts });
+        nsStack = [];
+        nsCounts = new Map<string, number>();
+        templateDepth++;
+      } else if (tag === "/template" && templateDepth) {
+        templateDepth--;
+        const frame = tplStack.pop();
+        nsStack = frame?.nsStack ?? [];
+        nsCounts = frame?.nsCounts ?? new Map<string, number>();
+      } else if (tag.startsWith("/")) {
         const closeTag = tag.slice(1);
-        for (let k = nsStack.length - 1; k >= 0; k--) {
-          if (nsStack[k]!.tag === closeTag) { nsStack.length = k; break; }
+        if ((nsCounts.get(closeTag) ?? 0) > 0) {
+          while (nsStack.length) {
+            const popped = nsStack.pop()!;
+            nsCounts.set(popped.tag, nsCounts.get(popped.tag)! - 1);
+            if (popped.tag === closeTag) break;
+          }
         }
-      } else if (!selfClose) {
-        if (!isForeign && (tag === "svg" || tag === "math")) nsStack.push({ tag, ns: tag === "svg" ? "s" : "m" });
-        else if (ns === "s" && /^(?:foreignobject|desc|title)$/.test(tag)) nsStack.push({ tag, ns: "h" });
-        else if (ns === "m" && /^(?:mtext|mi|mo|mn|ms|annotation-xml)$/.test(tag)) nsStack.push({ tag, ns: "h" });
+      } else if (TRACKED_NS.test(tag)) {
+        if (tag === "svg" && !selfClose) pushNs(tag, "s");
+        else if (tag === "math" && !selfClose) pushNs(tag, "m");
+        else if (ns === "s" && /^(?:foreignobject|desc|title)$/.test(tag) && !selfClose) pushNs(tag, "h");
+        else if (ns === "m" && /^(?:mtext|mi|mo|mn|ms)$/.test(tag) && !selfClose) pushNs(tag, "h");
+        else if (ns === "m" && tag === "annotation-xml" && !selfClose) {
+          const enc = decodeHtml(attrs.get("encoding") ?? "").trim().toLowerCase();
+          pushNs(tag, enc === "text/html" || enc === "application/xhtml+xml" ? "h" : "m");
+        } else if (tag !== "title" && !(isForeign && selfClose)) {
+          pushNs(tag, ns);
+        }
       }
       if ((tag === "style" || tag === "script" || (!isForeign && /^(?:textarea|title|xmp|iframe|noembed|noframes)$/.test(tag))) && !(isForeign && selfClose)) {
         const r = new RegExp(`</${tag}(?=[${W}/>])`, "gi");
@@ -240,8 +295,9 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         i = r.exec(html)?.index ?? n;
       }
     }
-    flush();
-    for (const link of htmlLinks) check(link, true);
+    flushHtml();
+    for (const s of htmlTexts) for (const t of s.split(/[\s<>]+/)) check(t, false, true);
+    for (const link of htmlLinks) check(link, true, true);
   }
   if (flags < 2) return message;
   let state = 0;
