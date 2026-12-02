@@ -1,6 +1,7 @@
 import { epochSeconds } from "../../shared/clock.js";
 import { catalogItemIdOf, fieldHasText, isRecord, sortedKeys } from "../../shared/record.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
+import { sha256Hex } from "../../shared/secret.js";
 import { normalizeMoney, parseMinorUnits } from "../catalog/kernel/index.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
 import { createCurrentPaymentRequest, providerSessionWindowIsValid } from "./payment-window.js";
@@ -18,7 +19,7 @@ import {
 export class CheckoutError extends Error {}
 function fail(message: string): never { throw new CheckoutError(message); }
 
-export const REVIEW_TOKEN_PATTERN = /^review:[0-9a-f]{8}:\d+$/u;
+export const REVIEW_TOKEN_PATTERN = /^review:[0-9a-f]{64}:\d+$/u;
 const UNIT_MINOR_PATTERN = /^(0|[1-9][0-9]{0,15})$/u;
 
 export interface ReviewedCartLine {
@@ -26,14 +27,14 @@ export interface ReviewedCartLine {
   quantity: number;
 }
 
-export function computeReviewedCartToken(
-  version: string | null,
+export async function computeReviewedCartToken(
+  version: string | number | null,
   lines: readonly ReviewedCartLine[],
   unitMinors: readonly (string | undefined)[],
-): string {
+): Promise<string> {
   const sorted = lines
     .map((line, index) => ({ line, unit: unitMinors[index] }))
-    .sort((a, b) => a.line.catalogItemId.localeCompare(b.line.catalogItemId));
+    .sort((a, b) => (a.line.catalogItemId < b.line.catalogItemId ? -1 : a.line.catalogItemId > b.line.catalogItemId ? 1 : 0));
   let subtotal = 0n;
   let priced = true;
   const parts: string[] = [];
@@ -43,14 +44,8 @@ export function computeReviewedCartToken(
     else subtotal += BigInt(unit) * BigInt(line.quantity);
     parts.push(`${line.catalogItemId}:${line.quantity}:${unit}`);
   }
-  const versionText = version === null || version === undefined ? "null" : String(version);
-  const canonical = `v1|${versionText}|USD|${parts.join("|")}|${priced ? subtotal.toString() : "unpriced"}`;
-  let hash = 2166136261;
-  for (let i = 0; i < canonical.length; i += 1) {
-    hash ^= canonical.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `review:${(hash >>> 0).toString(16).padStart(8, "0")}:${lines.length}`;
+  const canonical = `v2|${version ?? "null"}|USD|${parts.join("|")}|${priced ? subtotal.toString() : "unpriced"}`;
+  return `review:${await sha256Hex(canonical)}:${lines.length}`;
 }
 
 const QUOTE_FAILURES = {
@@ -94,7 +89,7 @@ async function freeze(
   const quote = await quoteCatalogBasket(e.catalog, cart.map(catalogItemIdOf), e.availability);
   if (!quote.ok) fail(QUOTE_FAILURES[quote.reason]!);
   if (reviewToken !== undefined) {
-    const computed = computeReviewedCartToken(cartVersion ?? null, cart, quote.lines.map(quoted => quoted.unitPrice?.minor));
+    const computed = await computeReviewedCartToken(cartVersion ?? null, cart, quote.lines.map(quoted => quoted.unitPrice?.minor));
     if (reviewToken !== computed) fail("Reviewed cart mismatch");
   }
   const shipsGoods = quote.lines.some(line => line.fulfillment === "physical");
