@@ -27,7 +27,24 @@ export interface ShipConnection {
 }
 
 /** Whether a catalog item goes in the box, and its shipping weight in ounces when set; null when it is gone. */
-export type ShipItemLookup = (catalogItemId: string) => Promise<{ physical: boolean; weightOz?: number } | null>;
+export interface ShipItemFacts { physical: boolean; weightOz?: number }
+/**
+ * One catalog item, or every distinct item on one order when `getMany` is set.
+ * A lookup without `getMany` is still read one id at a time.
+ */
+export type ShipItemLookup = ((catalogItemId: string) => Promise<ShipItemFacts | null>) & {
+  getMany?: (catalogItemIds: readonly string[]) => Promise<ReadonlyMap<string, ShipItemFacts | null>>;
+};
+
+async function loadShipItems(item: ShipItemLookup, ids: readonly string[]): Promise<ReadonlyMap<string, ShipItemFacts | null>> {
+  if (item.getMany) {
+    const rows = await item.getMany(ids);
+    return new Map(ids.map(id => [id, rows.get(id) ?? null]));
+  }
+  const rows = new Map<string, ShipItemFacts | null>();
+  for (const id of ids) rows.set(id, await item(id));
+  return rows;
+}
 
 function unavailable(): never {
   throw new Error("Ship unavailable");
@@ -82,11 +99,13 @@ export async function syncShip(collection: OrdersCollection, ship: ShipConnectio
     if (!facts.shipTo || record.shipPin || record.shipVersion === facts.version) return;
     if (!room--) return false;
     const lines = [];
+    // One lookup for this order's distinct items, not one storage read per paid line.
+    const loaded = await loadShipItems(item, [...new Set(record.paidOrder.lines.map(line => line.catalogItemId))]);
     for (const { catalogItemId, name, quantity, unitPrice } of record.paidOrder.lines) {
       // Digital items never go in the box; an item since removed from the catalog goes without a weight.
       // Each line carries what the shopper paid for one of it, for insurance and packing slips, and the
       // options they chose ("Size: M"), the same text as the order page, so two sizes never look alike.
-      const found = await item(catalogItemId), options = cut(lineOptions(record.paidOrder, catalogItemId));
+      const found = loaded.get(catalogItemId) ?? null, options = cut(lineOptions(record.paidOrder, catalogItemId));
       if (found?.physical !== false) lines.push({ catalogItemId, name: oneLine(name), quantity, unitPrice, ...(options ? { options } : {}), ...(found?.weightOz ? { weightOz: found.weightOz } : {}) });
     }
     // What people typed (the address, item names, carrier and tracking number) goes as one line, and an
