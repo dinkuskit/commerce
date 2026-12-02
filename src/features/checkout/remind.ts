@@ -47,10 +47,30 @@ export async function remindCarts(ctx: PluginContext, now: number): Promise<void
 
 const PREFIX = "CART_EMAIL_", STOPPED = PREFIX + "STOPPED", FINISHED = PREFIX + "FINISHED", UNREAD = PREFIX + "UNREAD";
 const D1 = "http://a.invalid", D2 = "http://b.invalid";
-const LATIN1: Record<string, string> = Object.fromEntries(
-  "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml"
-    .split(" ").map((name, i) => [name, String.fromCodePoint(0xa0 + i)]),
-);
+const LATIN1: Record<string, string> = {};
+const NAMED: Record<string, string> = {
+  inodot: "\u0131", fnof: "\u0192", jmath: "\u0237",
+  sigmaf: "\u03c2", varsigma: "\u03c2", sigmav: "\u03c2",
+  thetasym: "\u03d1", vartheta: "\u03d1", thetav: "\u03d1",
+  upsih: "\u03d2", Upsi: "\u03d2", varphi: "\u03d5", phiv: "\u03d5", straightphi: "\u03d5",
+  piv: "\u03d6", varpi: "\u03d6", Gammad: "\u03dc", gammad: "\u03dd", digamma: "\u03dd",
+  varkappa: "\u03f0", kappav: "\u03f0", varrho: "\u03f1", rhov: "\u03f1",
+  varepsilon: "\u03f5", epsiv: "\u03f5", straightepsilon: "\u03f5", epsi: "\u03b5", upsi: "\u03c5",
+};
+const addEnt = (map: Record<string, string>, base: number, names: string) => {
+  names.split(" ").forEach((n, i) => { if (n !== "-") map[n] = String.fromCodePoint(base + i); });
+};
+addEnt(LATIN1, 0xa0, "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml");
+addEnt(NAMED, 0x100, "Amacr amacr Abreve abreve Aogon aogon Cacute cacute Ccirc ccirc Cdot cdot Ccaron ccaron Dcaron dcaron Dstrok dstrok Emacr emacr - - Edot edot Eogon eogon Ecaron ecaron Gcirc gcirc Gbreve gbreve Gdot gdot Gcedil - Hcirc hcirc Hstrok hstrok Itilde itilde Imacr imacr - - Iogon iogon Idot imath IJlig ijlig Jcirc jcirc Kcedil kcedil kgreen Lacute lacute Lcedil lcedil Lcaron lcaron Lmidot lmidot Lstrok lstrok Nacute nacute Ncedil ncedil Ncaron ncaron napos ENG eng Omacr omacr - - Odblac odblac OElig oelig Racute racute Rcedil rcedil Rcaron rcaron Sacute sacute Scirc scirc Scedil scedil Scaron scaron Tcedil tcedil Tcaron tcaron Tstrok tstrok Utilde utilde Umacr umacr Ubreve ubreve Uring uring Udblac udblac Uogon uogon Wcirc wcirc Ycirc ycirc Yuml Zacute zacute Zdot zdot Zcaron zcaron");
+"Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho - Sigma Tau Upsilon Phi Chi Psi Omega".split(" ").forEach((n, i) => {
+  if (n !== "-") { NAMED[n] = String.fromCodePoint(0x391 + i); NAMED[n.toLowerCase()] = String.fromCodePoint(0x3b1 + i); }
+});
+"A B V G D IE ZH Z I J K L M N O P R S T U F KH TS CH SH SHCH HARD Y SOFT E YU YA".split(" ").forEach((n, i) => {
+  NAMED[n + "cy"] = String.fromCodePoint(0x410 + i); NAMED[n.toLowerCase() + "cy"] = String.fromCodePoint(0x430 + i);
+});
+"IO DJ GJ Juk DS Iuk YI Jser LJ NJ TSH KJ - Ubr DZ".split(" ").forEach((n, i) => {
+  if (n !== "-") { NAMED[n + "cy"] = String.fromCodePoint(0x401 + i); NAMED[n.toLowerCase() + "cy"] = String.fromCodePoint(0x451 + i); }
+});
 const ENT: Record<string, string> = {
   amp: "&", lt: "<", gt: ">", nonbreakingspace: "\u00a0",
   quot: '"', apos: "'", equals: "=", sol: "/", quest: "?", num: "#", colon: ":",
@@ -59,17 +79,17 @@ const ENT: Record<string, string> = {
   numsp: "\u2007", puncsp: "\u2008", thinsp: "\u2009", thinspace: "\u2009",
   hairsp: "\u200a", verythinspace: "\u200a", mediumspace: "\u205f", thickspace: "\u205f\u200a",
   semi: ";", comma: ",", plus: "+", lowbar: "_", hyphen: "-", dash: "-", lpar: "(", rpar: ")",
-  oelig: "\u0153", scaron: "\u0161", yuml: "\u00ff",
 };
 const LEGACY_ASCII = /^(?:amp|lt|gt|quot)$/i;
 const W = "\\t\\n\\f\\r ";
-const BREAK_TAG = /^\/?(?:address|area|article|aside|audio|base|blockquote|body|br|button|canvas|caption|col|colgroup|dd|details|dialog|dir|div|dl|dt|embed|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hgroup|hr|html|iframe|img|input|li|link|listing|main|map|marquee|menu|meta|nav|noframes|noscript|object|ol|optgroup|option|p|param|picture|plaintext|pre|script|search|section|select|source|style|summary|svg|table|tbody|td|template|textarea|tfoot|th|thead|title|tr|track|ul|video|xmp)$/;
-const isLinkAttr = (tag: string, name: string) =>
-  (name === "href" && (tag === "a" || tag === "area")) ||
-  (name === "xlink:href" && tag === "a") ||
-  (name === "action" && tag === "form") ||
-  (name === "formaction" && (tag === "button" || tag === "input")) ||
-  (name === "src" && /^(?:img|iframe|input|embed|frame)$/.test(tag));
+const BREAK_TAG = /^\/?(?:address|applet|area|article|aside|audio|base|basefont|bgsound|blockquote|body|br|button|canvas|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|embed|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hgroup|hr|html|iframe|img|input|isindex|keygen|legend|li|link|listing|main|map|marquee|menu|menuitem|meta|multicol|nav|noembed|noframes|noscript|object|ol|optgroup|option|p|param|picture|plaintext|pre|script|search|section|select|source|style|summary|svg|table|tbody|td|template|textarea|tfoot|th|thead|title|tr|track|ul|video|xmp)$/;
+const isLinkAttr = (tag: string, name: string, isForeign: boolean) =>
+  isForeign
+    ? tag === "a" && (name === "href" || name === "xlink:href")
+    : (name === "href" && (tag === "a" || tag === "area")) ||
+      (name === "action" && tag === "form") ||
+      (name === "formaction" && (tag === "button" || tag === "input")) ||
+      (name === "src" && /^(?:img|iframe|input|embed|frame)$/.test(tag));
 
 const decodeHtml = (s: string) => s.replace(
   /&(?:([a-z][a-z0-9]*);|([a-z][a-z0-9]*)(?![0-9a-z=])|#(\d+);?|#x([0-9a-f]+);?)/gi,
@@ -77,6 +97,7 @@ const decodeHtml = (s: string) => s.replace(
     const raw = a || b;
     if (raw) {
       if (Object.hasOwn(LATIN1, raw)) return LATIN1[raw]!;
+      if (a && Object.hasOwn(NAMED, raw)) return NAMED[raw]!;
       const k = raw.toLowerCase();
       if (a ? Object.hasOwn(ENT, k) : LEGACY_ASCII.test(k)) return ENT[k]!;
       return m;
@@ -116,8 +137,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       if (m > 0 && m < k && okPrefix(m)) raw = raw.slice(m);
       else if (m && okPrefix(k)) raw = raw.slice(k);
     }
-    const rel = /^\/(?![/\\])/.test(raw);
-    if (!b1 && !rel && !/^(?:https?:)?\/\//i.test(raw)) return;
+    if (!b1 && (attr ? !/^[/\\]|^https?:/i.test(raw) : !/^\/(?![/\\])/.test(raw) && !/^(?:https?:)?\/\//i.test(raw))) return;
     try {
       const u = new URL(raw, b1 || origin || D1), id = /^\/cart\/c\/([^/]+)$/.exec(u.pathname)?.[1];
       if (!id || u.username + u.password || !/^https?:/.test(u.href)) return;
@@ -135,8 +155,10 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
   if (typeof message.text === "string") flush(message.text.replace(/&amp;/gi, "&"));
   const html = message.html;
   if (typeof html === "string") {
-    const n = html.length, foreignStack: number[] = [];
-    let foreign = 0, templateDepth = 0;
+    type NsEntry = { tag: string; ns: "h" | "s" | "m" };
+    const n = html.length, tplStack: NsEntry[][] = [], htmlLinks: string[] = [];
+    let nsStack: NsEntry[] = [], templateDepth = 0;
+    const curNs = () => nsStack.at(-1)?.ns ?? "h";
     for (let i = 0; i < n;) {
       const lt = html.indexOf("<", i);
       if (!templateDepth) buf += decodeHtml(html.slice(i, lt < 0 ? n : lt));
@@ -154,8 +176,8 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         if (eq && (c === '"' || c === "'")) { i = html.indexOf(c, i + 1); if (i < 0) i = n; eq = 0; }
         else eq = c === "=" ? 1 : c > " " ? 0 : eq;
       }
-      const head = html.slice(lt + 1, i), tagMatch = /^(\/?[a-z0-9]+)(?=[ \t\n\f\r/>]|$)/i.exec(head);
-      const tag = tagMatch?.[1]?.toLowerCase() ?? "";
+      const head = html.slice(lt + 1, i), tagMatch = /^(\/?[a-z0-9-]+)(?=[ \t\n\f\r/>]|$)/i.exec(head);
+      const tag = tagMatch?.[1]?.toLowerCase() ?? "", ns = curNs(), isForeign = ns !== "h";
       if (!templateDepth && (!tag || BREAK_TAG.test(tag))) flush();
       let selfClose = false;
       if (tag && tag[0] !== "/") {
@@ -169,9 +191,9 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
             if (p === hLen) selfClose = true;
             continue;
           }
-          const ns = p;
+          const nsStart = p;
           while (p < hLen && !/[\t\n\f\r =/]/.test(head[p]!)) p++;
-          const name = head.slice(ns, p).toLowerCase();
+          const name = head.slice(nsStart, p).toLowerCase();
           while (p < hLen && /[\t\n\f\r ]/.test(head[p]!)) p++;
           if (head[p] !== "=") continue;
           p++;
@@ -187,30 +209,39 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
             val = head.slice(vs, p);
           }
           if (!templateDepth) {
-            if (tag === "base" && name === "href" && !docBase1) {
+            if (!isForeign && tag === "base" && name === "href" && !docBase1) {
               const clean = decodeHtml(val).replace(/[\t\r\n]/g, "").replace(/^[\x00- ]+/, "");
               try {
                 docBase1 = new URL(clean, origin || D1).href;
                 if (!origin) docBase2 = new URL(clean, D2).href;
               } catch {}
-            } else if (isLinkAttr(tag, name)) {
-              check(decodeHtml(val), true);
+            } else if (isLinkAttr(tag, name, isForeign)) {
+              htmlLinks.push(decodeHtml(val));
             }
           }
         }
       }
       if (html[i] === ">") i++;
-      if (tag === "template" && !(foreign && selfClose)) { foreignStack.push(foreign); foreign = 0; templateDepth++; }
-      else if (tag === "/template" && templateDepth) { templateDepth--; foreign = foreignStack.pop() ?? 0; }
-      else if ((tag === "svg" || tag === "math") && !selfClose) foreign++;
-      else if ((tag === "/svg" || tag === "/math") && foreign) foreign--;
-      if ((tag === "style" || tag === "script" || (!foreign && /^(?:textarea|title|xmp|iframe|noembed|noframes)$/.test(tag))) && !(foreign && selfClose)) {
+      if (tag === "template" && !(isForeign && selfClose)) { tplStack.push(nsStack); nsStack = []; templateDepth++; }
+      else if (tag === "/template" && templateDepth) { templateDepth--; nsStack = tplStack.pop() ?? []; }
+      else if (tag.startsWith("/")) {
+        const closeTag = tag.slice(1);
+        for (let k = nsStack.length - 1; k >= 0; k--) {
+          if (nsStack[k]!.tag === closeTag) { nsStack.length = k; break; }
+        }
+      } else if (!selfClose) {
+        if (!isForeign && (tag === "svg" || tag === "math")) nsStack.push({ tag, ns: tag === "svg" ? "s" : "m" });
+        else if (ns === "s" && /^(?:foreignobject|desc|title)$/.test(tag)) nsStack.push({ tag, ns: "h" });
+        else if (ns === "m" && /^(?:mtext|mi|mo|mn|ms|annotation-xml)$/.test(tag)) nsStack.push({ tag, ns: "h" });
+      }
+      if ((tag === "style" || tag === "script" || (!isForeign && /^(?:textarea|title|xmp|iframe|noembed|noframes)$/.test(tag))) && !(isForeign && selfClose)) {
         const r = new RegExp(`</${tag}(?=[${W}/>])`, "gi");
         r.lastIndex = i;
         i = r.exec(html)?.index ?? n;
       }
     }
     flush();
+    for (const link of htmlLinks) check(link, true);
   }
   if (flags < 2) return message;
   let state = 0;
