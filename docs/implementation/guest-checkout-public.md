@@ -195,9 +195,22 @@ read (`null` for a cart never saved):
   `store-emails-plugin-20261122` the link reaches the shopper through the
   Store emails plugin's abandoned cart email, from the courier's `cart.left`).
   Since `cart-email-stop-at-send-20261123` Commerce's `email:beforeSend` hook
-  also refuses, with `CART_EMAIL_STOPPED`, any email carrying a cart stop link
+  also refuses, with `CART_EMAIL_STOPPED`, an email carrying a cart stop link
   to a stopped address, so a cart email already waiting or being retried when
-  the shopper stops is never sent.
+  the shopper stops is never sent. The same hook refuses a paid, empty, expired,
+  or missing cart with `CART_EMAIL_FINISHED` (and likewise refuses an email
+  carrying more than 16 distinct store cart capability IDs or capability IDs
+  pointing to different carts, after checking the stop list): Commerce's terminal refusal (do
+  not send, and a sender honoring it must not retry). Commerce does not control
+  the sender's retry queue, and Store emails 0.1.0 does not yet honor this
+  refusal: it keeps the queued reminder and retries it, so the old reminder can
+  still be sent if the cart is filled again, until Store emails is updated to
+  drop a reminder on this terminal refusal. When the stop list or the cart
+  cannot be read, the hook refuses with `CART_EMAIL_UNREAD` (do not send; ask
+  again later). Order confirmations are not refused.
+  `POST checkout/cart-email` (`{ to, text, html? }`, private, nobody signed in)
+  answers the same check for the store's own code: `{ send: true }`,
+  `{ send: false, terminal: true, code }`, or `CART_EMAIL_UNREAD` at status 503.
 
 The answer carries `data.cart`:
 `{ lines: [{ catalogItemId, quantity }], version, expiresAt }`, with
