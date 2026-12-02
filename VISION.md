@@ -1,28 +1,41 @@
 # Vision
 
 DinkusKit Commerce makes an agent-built EmDash store genuinely operable by a
-human after scaffolding. The human controls products, presentation,
-sellability, inventory policy, checkout, and recovery through understandable
-admin surfaces; agents use the same explicit application contracts.
+human. Owners control catalog, pricing, checkout, and recovery in admin;
+agents use the same explicit contracts.
 
-## In scope
+## What Commerce owns
 
-- Sellable products, variants, SKUs, prices, and manual sellability.
-- Per-product managed-stock choice with one fail-closed provider.
-- Cart, Stripe-first checkout orchestration, Commerce receipts, and orders.
-- EmDash admin and agent-oriented application surfaces.
-- Open conformance seams for advanced third-party inventory providers.
+- Products, variants, SKUs, prices, and manual or managed sellability.
+- Versioned guest-first carts, checkout pricing math, paid orders, and receipts.
+- Email-keyed order lookup and recovery, with no shopper account system.
+- Cart attributes and paid order truth for downstream events and instant unlocks.
+- WebMCP and UCP agentic shopping on the same contracts as human shoppers.
+
+## Open by design
+
+Any plugin—first-party or third-party—can extend Commerce without lock-in.
+
+- **Processor-agnostic payments:** Checkout works with Stripe, Authorize.Net,
+  or agentic rails; Payments handles calls and webhooks, never totals.
+- **Add-ons door (inline):** Coupons, tax, and custom add-ons answer during
+  checkout; Commerce validates line items and computes all final totals.
+- **Order outbox (async):** External integrations subscribe to paid and shipped
+  order events without custom store wiring.
+- **Provider ports:** Storefront stock connects to one explicit inventory
+  provider per store rather than a hidden internal ledger.
 
 ## Out of scope
 
-- Physical stock balances, locations, receiving, transfers, and adjustments.
-- Brand-specific storefront content or design.
-- Shipping-label systems, manufacturing/MRP, and production business data.
-- Cryptocurrency acceptance or rewards before the Stripe-first path works.
+- Physical stock balances, locations, transfers, and adjustments (Inventory).
+- Carrier shipping labels and rates (Ship), manufacturing/MRP, and brand design.
+- Self-hosted Node deployment, legacy history imports, and production store data.
 
 ## Guardrails
 
-- One public product identity: DinkusKit Commerce at `dinkuskit/commerce`.
-- No hidden local stock ledger, provider fan-out, or automatic fallback.
-- No legacy history import. Useful behavior is re-proven in this repository.
-- Package publication follows working end-to-end proof; it does not precede it.
+- **One build:** A single sandboxed Registry plugin with Block Kit admin; host
+  apps import exported feature libraries.
+- **Fail closed within platform limits:** Designed for Cloudflare Workers Free
+  and the Registry sandbox; stale versions and unavailable providers refuse
+  rather than guessing totals or stock.
+- **Human authority stays clear:** Agent actions are visible and recoverable in admin.

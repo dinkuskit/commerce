@@ -2,7 +2,7 @@ import { catalogValue, saveProductData, type CatalogReader } from "./product-sta
 import { isRecord } from "../../shared/record.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { normalizeStoredStockManagement } from "../inventory-provider/kernel/index.js";
-import { CatalogError, catalogStorage } from "./errors.js";
+import { catalogFail, catalogStorage, invalidCatalogInput } from "./errors.js";
 import {
   DEFAULT_CATALOG_MANUAL_AVAILABILITY,
   type CatalogManualAvailabilityRecord,
@@ -20,10 +20,7 @@ const MANUAL_AVAILABILITY_STATUSES = new Set<CatalogManualAvailabilityStatus>([
 
 function normalizeInput(value: unknown): SetCatalogItemManualAvailabilityInput {
   if (!isRecord(value)) {
-    throw new CatalogError(
-      "INVALID_INPUT",
-      "manual availability input must be an object",
-    );
+    invalidCatalogInput("manual availability input must be an object");
   }
   const input = value as Record<string, unknown>;
   if (
@@ -35,10 +32,7 @@ function normalizeInput(value: unknown): SetCatalogItemManualAvailabilityInput {
       input.status as CatalogManualAvailabilityStatus,
     )
   ) {
-    throw new CatalogError(
-      "INVALID_INPUT",
-      "manual availability accepts catalogItemId and status only",
-    );
+    invalidCatalogInput("manual availability accepts catalogItemId and status only");
   }
   return {
     catalogItemId: input.catalogItemId.trim(),
@@ -64,10 +58,7 @@ function normalizeStoredAvailability(
     value.catalogItemId !== catalogItemId ||
     !MANUAL_AVAILABILITY_STATUSES.has(value.status)
   ) {
-    throw new CatalogError(
-      "STORAGE_UNAVAILABLE",
-      "stored manual availability is invalid",
-    );
+    catalogFail("STORAGE_UNAVAILABLE", "stored manual availability is invalid");
   }
   return value;
 }
@@ -90,7 +81,7 @@ export async function setCatalogItemManualAvailability(
   return saveProductData(storage.catalog, input.catalogItemId, async (data, item) => {
     // The Registry build never sets stock up, so only the library build can hold a managed item.
     if (!REGISTRY_BUILD && normalizeStoredStockManagement(item.stockManagement).mode === "managed")
-      throw new CatalogError("MANAGE_STOCK_ENABLED", "manual availability requires Manage Stock off");
+      catalogFail("MANAGE_STOCK_ENABLED", "manual availability requires Manage Stock off");
     const values = data.items[input.catalogItemId] ?? {};
     const availability = values.availability ?? await loadCatalogItemManualAvailability(storage.availability, input.catalogItemId, storage.catalog);
     if (availability.status === input.status) return { changed: false, availability };

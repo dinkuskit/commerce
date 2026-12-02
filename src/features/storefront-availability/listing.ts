@@ -1,5 +1,5 @@
 import { isRecord } from "../../shared/record.js";
-import { StorefrontAvailabilityError } from "./errors.js";
+import { availabilityUnavailable, invalidAvailabilityInput } from "./errors.js";
 import {
   DEFAULT_HIDE_OUT_OF_STOCK,
   STOREFRONT_OUT_OF_STOCK_LISTING_RECORD_ID,
@@ -30,10 +30,7 @@ function normalizeStoredListing(
     typeof value.updatedAt !== "string" ||
     value.updatedAt.trim().length === 0
   ) {
-    throw new StorefrontAvailabilityError(
-      "STORAGE_UNAVAILABLE",
-      "stored out-of-stock listing is invalid",
-    );
+    availabilityUnavailable("stored out-of-stock listing is invalid");
   }
   return {
     ...value,
@@ -48,10 +45,7 @@ export async function loadOutOfStockListing(
   try {
     stored = await storage.get(STOREFRONT_OUT_OF_STOCK_LISTING_RECORD_ID);
   } catch {
-    throw new StorefrontAvailabilityError(
-      "STORAGE_UNAVAILABLE",
-      "out-of-stock listing lookup failed",
-    );
+    availabilityUnavailable("out-of-stock listing lookup failed");
   }
   return normalizeStoredListing(stored);
 }
@@ -98,10 +92,7 @@ export async function setOutOfStockListing(
   options: SetOutOfStockListingOptions = {},
 ): Promise<SetOutOfStockListingResult> {
   if (!isRecord(rawInput)) {
-    throw new StorefrontAvailabilityError(
-      "INVALID_INPUT",
-      "request body must be an object",
-    );
+    invalidAvailabilityInput("request body must be an object");
   }
   const versioned = versionedListingStorage(storage);
   if (!versioned) {
@@ -113,10 +104,7 @@ export async function setOutOfStockListing(
       typeof hideOutOfStock !== "boolean" ||
       typeof offCatalog !== "boolean"
     ) {
-      throw new StorefrontAvailabilityError(
-        "INVALID_INPUT",
-        "request body has an invalid field",
-      );
+      invalidAvailabilityInput("request body has an invalid field");
     }
     // A 0.9.0 beta's cart email choice is dropped on the next save, even one that changes nothing else.
     if (listing.hideOutOfStock === hideOutOfStock && !!listing.offCatalog === offCatalog && !("cartEmail" in listing)) {
@@ -126,10 +114,7 @@ export async function setOutOfStockListing(
     try {
       await storage.put(updated.recordId, updated);
     } catch {
-      throw new StorefrontAvailabilityError(
-        "STORAGE_UNAVAILABLE",
-        "out-of-stock listing update failed",
-      );
+      availabilityUnavailable("out-of-stock listing update failed");
     }
     return { changed: true, listing: updated };
   }
@@ -140,20 +125,14 @@ export async function setOutOfStockListing(
     typeof hideOutOfStock !== "boolean" ||
     (requestedOffCatalog !== undefined && typeof requestedOffCatalog !== "boolean")
   ) {
-    throw new StorefrontAvailabilityError(
-      "INVALID_INPUT",
-      "request body has an invalid field",
-    );
+    invalidAvailabilityInput("request body has an invalid field");
   }
   for (let attempt = 0; attempt < 4; attempt += 1) {
     let row: { value: StorefrontOutOfStockListingRecord | null; revision: string } | null;
     try {
       row = await versioned.getVersioned(STOREFRONT_OUT_OF_STOCK_LISTING_RECORD_ID);
     } catch {
-      throw new StorefrontAvailabilityError(
-        "STORAGE_UNAVAILABLE",
-        "out-of-stock listing lookup failed",
-      );
+      availabilityUnavailable("out-of-stock listing lookup failed");
     }
     const listing = normalizeStoredListing(row?.value ?? null);
     // offCatalog left out keeps the owner's catalog choice from this revision.
@@ -170,15 +149,9 @@ export async function setOutOfStockListing(
         updated,
       );
     } catch {
-      throw new StorefrontAvailabilityError(
-        "STORAGE_UNAVAILABLE",
-        "out-of-stock listing update failed",
-      );
+      availabilityUnavailable("out-of-stock listing update failed");
     }
     if (applied.applied) return { changed: true, listing: updated };
   }
-  throw new StorefrontAvailabilityError(
-    "STORAGE_UNAVAILABLE",
-    "out-of-stock listing update lost to a concurrent write",
-  );
+  availabilityUnavailable("out-of-stock listing update lost to a concurrent write");
 }

@@ -13,8 +13,10 @@ import {
   type CatalogProductPriceForm, type CatalogProductListItem, type CatalogMediaRecord, type CatalogMediaStorage,
 } from "../features/catalog/kernel/index.js";
 import { loadProductFeedEligibility, setProductFeedEligibility, type ProductFeedChannel, type ProductFeedEligibilityRecord } from "../features/feeds/kernel/index.js";
-import { alert, button, failed, fresh, header, input, message, note, object, radio, refused, submit, text, toggle } from "./common.js";
+import { alert, button, failed, fresh, header, input, message, note, object, radio, refused, submit, text, toastMessage, toggle } from "./common.js";
 import { REGISTRY_BUILD } from "../shared/registry-build.js";
+import { actionsBlock, formBlock } from "../shared/admin-blocks.js";
+import { utcTimestamp } from "../shared/clock.js";
 import { library, preview, target } from "./media.js";
 
 const STOCK_OPTIONS = [
@@ -47,7 +49,7 @@ type ProductFields = {
 };
 type Form = Extract<Block, { type: "form" }>;
 const panelForm = (fields: Form["fields"], label: string, action: string): Form =>
-  ({ type: "form", block_id: fresh("p"), fields, submit: submit(label, action) });
+  formBlock(fresh("p"), fields, submit(label, action));
 function manageStockNotice(managed: boolean | null): Block {
   // The Registry build never manages a product (registry-headroom-20261031), so it has the one text.
   return note("Manage stock — Coming soon" + (!REGISTRY_BUILD && managed ? ". This product stays managed." : ""));
@@ -69,7 +71,7 @@ function productForm(id: string, values: ProductFields, action = "save:" + id): 
       ...(values.sku === undefined ? [] : [input("sku", "SKU", values.sku)]),
       ...(values.manageStock === false ? [radio("stockStatus", "Stock status", STOCK_OPTIONS, values.stockStatus ?? undefined),
         // Google needs it for a backorder; a passed one counts as none (google-backorder-ship-date-20261124).
-        { type: "date_input" as const, action_id: "shipBy", label: "Expected ship date" + ((values.shipBy || "z") < new Date().toISOString().slice(0, 10) ? " (passed: pick a new one)" : ""),
+        { type: "date_input" as const, action_id: "shipBy", label: "Expected ship date" + ((values.shipBy || "z") < utcTimestamp().slice(0, 10) ? " (passed: pick a new one)" : ""),
           initial_value: values.shipBy, condition: { field: "stockStatus", eq: "on-backorder" } }] : []),
       ...feedFields(values.feedChannels),
     ], "Save", action);
@@ -95,6 +97,9 @@ function shippingCard(selected: CatalogProductListItem, open: boolean): Block[] 
   return fields.length ? [card("shipping:" + selected.catalogItemId, "Shipping", [panelForm(fields,
     "Save weight", "weight:" + JSON.stringify([selected.catalogItemId, selected.revision]))], open)] : [];
 }
+const variantAction = (...parts: [operation: string, productId: string, ...args: unknown[]]): string =>
+  "variant:" + JSON.stringify(parts);
+
 /**
  * The Variants card. A product is simple until it has an option (product-variant-model-20261008): the card stays
  * collapsed and asks for an option name and its values, as Shopify's "Add options like size or color" does. Once it
@@ -104,16 +109,16 @@ function variantsCard(id: string, selected: CatalogProductListItem, focus?: stri
   const variant = selected.variantProduct;
   if (!variant?.options.length) return card("variants:" + id, "Variants · none", [
     note("The product is the first variant."),
-    { type: "form", block_id: "a" + id, fields: [
+    formBlock("a" + id, [
       input("optionLabel", "Option name", "Size"),
       { type: "text_input", action_id: "values", label: "Option values", placeholder: "Small, Large" },
-    ], submit: submit("Add options", "variant:" + JSON.stringify(["add", id, crypto.randomUUID()])) },
+    ], submit("Add options", variantAction("add", id, crypto.randomUUID()))),
   ], focus === "add");
   return card("variants:" + id, "Variants · " + variant.members.length, [
     // The variant just saved or refused stays open; otherwise the first one is.
     ...variant.members.map((m, i) => card("variant:" + m.catalogItemId, label(m) + (m.regular ? " · $" + m.regular : ""), [
       manageStockNotice(m.manageStock),
-      productForm(m.catalogItemId, { ...m, regular: m.regular ?? "", sale: m.sale ?? "" }, "variant:" + JSON.stringify(["price", id, m.catalogItemId, m.priceRevision, m.sku])),
+      productForm(m.catalogItemId, { ...m, regular: m.regular ?? "", sale: m.sale ?? "" }, variantAction("price", id, m.catalogItemId, m.priceRevision, m.sku)),
     ], focus === m.catalogItemId || !i && !variant.members.some(x => x.catalogItemId === focus))),
     card("options:" + id, "Edit options", [panelForm([
       ...variant.options.flatMap((o, i) => [
@@ -121,17 +126,17 @@ function variantsCard(id: string, selected: CatalogProductListItem, focus?: stri
         ...o.values.map(v => input("label:" + JSON.stringify([o.optionId, v.valueId]), "Value: " + v.label, v.label)),
       ]),
       ...variant.members.map(m => radio("fulfillment:" + m.catalogItemId, label(m) + " fulfillment", FULFILLMENT, m.fulfillment)),
-    ], "Save options", "variant:" + JSON.stringify(["details", id, variant.revision]))], focus === "details"),
-    ...(variant.options.length < 3 ? [card("add-option:" + id, "Add another option", [{ type: "form" as const, block_id: fresh("o"), fields: [
+    ], "Save options", variantAction("details", id, variant.revision))], focus === "details"),
+    ...(variant.options.length < 3 ? [card("add-option:" + id, "Add another option", [formBlock(fresh("o"), [
       input("optionLabel", "Option name", ["Color", "Material"][variant.options.length - 1]),
       input("values", "Option values"),
       ...variant.members.map(m => input("member:" + m.catalogItemId, "Value for " + label(m))),
-    ], submit: submit("Add option", "variant:" + JSON.stringify(["option", id, variant.revision])) }], focus === "option")] : []),
-    ...(variant.members.length < 50 ? [card("add-variant:" + id, "Add a variant", [{ type: "form" as const, block_id: fresh("m"), fields: [
+    ], submit("Add option", variantAction("option", id, variant.revision)))], focus === "option")] : []),
+    ...(variant.members.length < 50 ? [card("add-variant:" + id, "Add a variant", [formBlock(fresh("m"), [
       ...variant.options.map(o => input("value:" + o.optionId, o.label)),
       input("sku", "SKU"),
       radio("fulfillment", "Fulfillment", FULFILLMENT, selected.fulfillment),
-    ], submit: submit("Add variant", "variant:" + JSON.stringify(["member", id, variant.revision, crypto.randomUUID()])) }], focus === "member")] : []),
+    ], submit("Add variant", variantAction("member", id, variant.revision, crypto.randomUUID())))], focus === "member")] : []),
   ], true);
 }
 /** The Product image & gallery panel (catalog-media-panel-20261027): Commerce's picture and gallery for this product. */
@@ -139,20 +144,20 @@ async function mediaView(ctx: PluginContext, id: string, toast?: string): Promis
   const store = storage(ctx);
   const selected = await loadCatalogProduct(store, id) ?? productNotFound();
   const name = selected.name, media: CatalogMediaRecord = await loadCatalogItemMedia(store.media, id);
-  const blocks: Block[] = [header("Product image"), await preview(ctx, media.image, name), { type: "actions", elements: [
+  const blocks: Block[] = [header("Product image"), await preview(ctx, media.image, name), actionsBlock(
     button(media.image ? "Change image" : "Choose image", "media.pick", { t: "image", id }),
     ...(media.image ? [button("Remove image", "media.clear", { t: "image", id })] : []),
-  ] }, note("Gallery (" + media.gallery.length + " of " + CATALOG_GALLERY_LIMIT + ")")];
+  ), note("Gallery (" + media.gallery.length + " of " + CATALOG_GALLERY_LIMIT + ")")];
   for (const [index, entry] of media.gallery.entries()) {
-    blocks.push(await preview(ctx, entry, name + " gallery image " + (index + 1)), { type: "actions", elements: [
+    blocks.push(await preview(ctx, entry, name + " gallery image " + (index + 1)), actionsBlock(
       ...(index ? [button("Move image " + (index + 1) + " up", "media.up", { id, index, m: entry.mediaId })] : []),
       button("Remove image " + (index + 1), "media.remove", { id, index, m: entry.mediaId }),
-    ] });
+    ));
   }
   if (media.gallery.length < CATALOG_GALLERY_LIMIT) {
-    blocks.push({ type: "actions", elements: [button("Add to gallery", "media.pick", { t: "gallery", id })] });
+    blocks.push(actionsBlock(button("Add to gallery", "media.pick", { t: "gallery", id })));
   }
-  return { blocks, ...(toast ? { toast: { type: "success", message: toast } } : {}) };
+  return { blocks, ...(toast ? { toast: toastMessage("success", toast) } : {}) };
 }
 type PriceForm = CatalogProductPriceForm & { feedChannels?: readonly ProductFeedChannel[]; sku?: string };
 /** `focus` names the card to draw open: the variant, or the card, just saved or refused, so the owner stays where they were. */
@@ -175,13 +180,13 @@ async function product(ctx: PluginContext, id: string, form?: PriceForm, toast?:
       productForm(id, { ...values, sku: form?.sku ?? selected.sku, stockStatus: values.stockStatus ?? status, shipBy: form?.shipBy ?? selected.shipBy }, "save:" + JSON.stringify([id, selected.revision]))] : []),
     variantsCard(id, selected, focus),
     ...(!simple && feedChannels ? [card("feeds:" + id, "Feeds", [panelForm(feedFields(feedChannels),
-      "Save feeds", "variant:" + JSON.stringify(["feeds", id, selected.revision]))], focus === "feeds")] : []),
+      "Save feeds", variantAction("feeds", id, selected.revision))], focus === "feeds")] : []),
     ...shippingCard(selected, focus === "weight"),
     // Barcode and brand for shopping feeds and the product page's structured data; empty clears one.
     card("identifiers:" + id, "Identifiers", [panelForm(IDENTIFIERS.map(([key, l]) =>
         input(key, l, selected[key] ?? "")), "Save identifiers", "ids:" + id)], focus === "ids"),
     // Archive is the page's own Move to trash: the store's publish check takes the product off sale and keeps it (catalog-archive-is-page-trash-20261115).
-  ], ...(toast ? { toast: { type: toast === NO_PRICE ? "info" : "success", message: toast } } : {}) };
+  ], ...(toast ? { toast: toastMessage(toast === NO_PRICE ? "info" : "success", toast) } : {}) };
 }
 async function saveGallery(ctx: PluginContext, id: string, edit: (gallery: string[]) => string[], toast: string): Promise<BlockResponse> {
   const store = storage(ctx);
@@ -229,14 +234,14 @@ function unlinked(values: Record<string, unknown> = {}, command: string = crypto
   const v = (key: string, fallback = "") => typeof values[key] === "string" ? values[key] as string : fallback;
   return { blocks: [
     note("Save makes the product as a Draft."),
-    { type: "form", block_id: fresh("s"), fields: [
+    formBlock(fresh("s"), [
       input("regular", "Regular", v("regular")),
       input("sale", "Sale", v("sale")),
       input("sku", "SKU", v("sku")),
       radio("stockStatus", "Stock status", STOCK_OPTIONS, v("stockStatus", "in-stock")),
       toggle("physical", "Physical", values.physical !== false),
       { type: "text_input", action_id: "weightOz", label: "Weight (oz)", initial_value: v("weightOz"), condition: { field: "physical", eq: true } },
-    ], submit: submit("Save", "sell:" + command) },
+    ], submit("Save", "sell:" + command)),
   ] };
 }
 /** A SKU from the page title, made unique with a tail from its create command so a retry asks for the same SKU. */
@@ -250,7 +255,8 @@ async function sell(ctx: PluginContext, entryId: string, fields: Record<string, 
   const made = await createProductForPage(storage(ctx), { entryId, commandId: "page:" + command, name: title, sku: sku || skuFrom(title, command),
     fulfillment: physical ? "physical" : "digital", regular: values.regular, sale: values.sale, stockStatus: values.stockStatus, weightOz: physical ? values.weightOz : undefined }, unique(ctx));
   const price = made.price;
-  if (price && !price.saved) return { ...await product(ctx, made.catalogItemId, { ...price, ...(sku ? { sku } : {}) }), toast: { type: "error", message: price.message ?? NO_PRICE } };
+  if (price && !price.saved) return { ...await product(ctx, made.catalogItemId, { ...price, ...(sku ? { sku } : {}) }),
+    toast: toastMessage("error", price.message ?? NO_PRICE) };
   return product(ctx, made.catalogItemId, undefined, "Draft made. Publish the page to sell it.");
 }
 /** The product a page sells, when Commerce still has it. */
@@ -291,12 +297,17 @@ export async function productMediaPanel(route: SandboxedRouteContext, ctx: Plugi
     return failed(message(error));
   }
 }
+function prefixedFields<T>(values: Record<string, unknown>, prefix: string, read: (key: string, value: unknown) => T): T[] {
+  return Object.entries(values).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => read(key.slice(prefix.length), value));
+}
+
 async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Promise<BlockResponse> {
   let committed: { id: string; message: string } | undefined;
   let input: Record<string, unknown> = {};
   let values: Record<string, unknown> = {};
   /** The feed toggles as submitted, when the form had them: the channels switched on. */
   const feeds = () => "feed:google-merchant" in values ? FEEDS.map(([c]) => c).filter(c => values["feed:" + c] === true) : undefined;
+  const show = (id: string, toast: string | undefined, focus: string) => product(ctx, id, undefined, toast, focus);
   try {
     input = object(route.input);
     const action = text(input.action_id);
@@ -355,21 +366,22 @@ async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Pr
         const saved = await saveCatalogProductPrices(store, admitV1CatalogPriceSaveInput(payload, wasManaged));
         if (saved.saved) committed = { id, message: saved.regular ? "Product saved" : NO_PRICE };
         const typed = values.sku === undefined ? {} : { sku: text(values.sku) };
-        return { ...await product(ctx, id, { ...saved, ...typed, ...(!saved.saved && channels ? { feedChannels: channels } : {}) }), toast: { type: !saved.saved ? "error" : saved.regular ? "success" : "info", message: saved.message ?? (saved.regular ? "Product saved" : NO_PRICE) } };
+        return { ...await product(ctx, id, { ...saved, ...typed, ...(!saved.saved && channels ? { feedChannels: channels } : {}) }),
+          toast: toastMessage(!saved.saved ? "error" : saved.regular ? "success" : "info", saved.message ?? (saved.regular ? "Product saved" : NO_PRICE)) };
       }
       if (action.startsWith("ids:")) {
         const id = action.slice(4);
         // The same checks as the identifiers route (GS1 check digit, 256 characters); an empty box clears its field.
         const typed = normalizeIdentifierPatch(Object.fromEntries(IDENTIFIERS.map(([key]) => [key, text(values[key])])));
         await editProduct(store.catalog, id, ({ gtin: _gtin, mpn: _mpn, brand: _brand, ...item }) => ({ ...item, ...Object.fromEntries(Object.entries(typed).filter(([, value]) => value)) }));
-        return await product(ctx, id, undefined, "Identifiers saved", "ids");
+        return await show(id, "Identifiers saved", "ids");
       }
       if (action.startsWith("weight:")) {
         const [id, expectedRevision] = tail(action.slice(7));
-        const typed = Object.entries(values).filter(([key]) => key.startsWith("w:")).map(([key, value]) => [key.slice(2), value] as const);
+        const typed = prefixedFields(values, "w:", (key, value) => [key, value] as const);
         await setCatalogWeights(store.catalog, id, typed, expectedRevision);
         committed = { id, message: "Weight saved" };
-        return await product(ctx, id, undefined, "Weight saved", "weight");
+        return await show(id, "Weight saved", "weight");
       }
       if (action.startsWith("variant:")) {
         const [operation, id, ...args] = JSON.parse(action.slice(8));
@@ -418,35 +430,34 @@ async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Pr
           // A price refused after the fence held is this request's own doing: the typing comes back on a form that reads the product as it now is.
           if (!saved.saved) throw Object.assign(new CatalogError("INVALID_INPUT", saved.message ?? NO_PRICE), { fresh: true });
           committed = { id, message: saved.regular ? "Changes saved" : NO_PRICE };
-          if (!saved.regular) return await product(ctx, id, undefined, NO_PRICE, args[0]);
+          if (!saved.regular) return await show(id, NO_PRICE, args[0]);
         } else if (operation === "details") await updateCatalogVariantLabels(store, {
           productId: id, expectedRevision: args[0],
           ...(values.optionLabel !== undefined ? { optionLabel: text(values.optionLabel) } : {}),
-          options: Object.entries(values).filter(([k]) => k.startsWith("option:")).map(([k, v]) => ({ optionId: k.slice(7), label: text(v) })),
-          values: Object.entries(values).filter(([k]) => k.startsWith("label:")).map(([k, v]) => {
-            const key = k.slice(6);
-            if (!key.startsWith("[")) return { valueId: key, label: text(v) };
+          options: prefixedFields(values, "option:", (optionId, value) => ({ optionId, label: text(value) })),
+          values: prefixedFields(values, "label:", (key, value) => {
+            if (!key.startsWith("[")) return { valueId: key, label: text(value) };
             const [optionId, valueId] = JSON.parse(key);
-            return { optionId, valueId, label: text(v) };
+            return { optionId, valueId, label: text(value) };
           }),
-          members: Object.entries(values).filter(([k]) => k.startsWith("fulfillment:")).map(([k, v]) => ({ catalogItemId: k.slice(12), fulfillment: v as never })),
+          members: prefixedFields(values, "fulfillment:", (catalogItemId, value) => ({ catalogItemId, fulfillment: value as never })),
         });
         else if (operation === "feeds") {
           await setProductFeedEligibility(feedEligibility(ctx)!, store.catalog, { catalogItemId: id, channels: feeds()! }, args[0]);
           committed = { id, message: "Changes saved" };
         }
         else throw new Error("Unknown action");
-        return await product(ctx, id, undefined, "Changes saved", operation === "price" ? args[0] : operation);
+        return await show(id, "Changes saved", operation === "price" ? args[0] : operation);
       }
     }
     throw new Error("Unknown action");
   } catch (error) {
-    if (committed) return { toast: { type: committed.message === NO_PRICE ? "info" : "success", message: committed.message }, blocks: [
+    if (committed) return { toast: toastMessage(committed.message === NO_PRICE ? "info" : "success", committed.message), blocks: [
       note("Saved. Reload the product."),
-      { type: "actions", elements: [button("Reload product", "open", committed.id)] },
+      actionsBlock(button("Reload product", "open", committed.id)),
     ] };
     if (error instanceof CatalogError && error.code === "SAVE_OUTCOME_UNKNOWN") return {
-      toast: { type: "info", message: error.message }, blocks: [note(error.message)],
+      toast: toastMessage("info", error.message), blocks: [note(error.message)],
     };
     const failure = message(error);
     // A refused media choice returns the clerk to the pictures with the reason; stored values are unchanged.
@@ -463,7 +474,7 @@ async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Pr
         // An action id names its form: the operation, the product, and for a variant's price form the variant.
         const sent = input.action_id, named = (a: string): string[] => a.startsWith("variant:") ? JSON.parse(a.slice(8)) : [a.split(":")[0], tail(a.replace(/^\w+:/, ""))[0]];
         const [op, target, member] = named(sent);
-        const back = await product(ctx, target, undefined, undefined, op === "price" ? member : op);
+        const back = await show(target, undefined, op === "price" ? member : op);
         for (const block of forms(back.blocks)) {
           const [o, , m] = named(block.submit.action_id);
           if (o !== op || (op === "price" && m !== member)) continue;

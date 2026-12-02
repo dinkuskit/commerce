@@ -49,12 +49,16 @@ export function catalogItemState(current: CatalogItemRecord, root: CatalogItemRe
   return result;
 }
 
+function checkRoot(root: CatalogItemRecord, isVariant: boolean, id: string): void {
+  if (root.variantProductId || (isVariant && !root.variantProduct?.members.some(member => member.catalogItemId === id)))
+    catalogFail("CATALOG_ITEM_NOT_FOUND", "Variant is unavailable");
+}
+
 /** Only the product root owns saved values; a child cannot borrow another product's state. */
 export async function catalogRoot(catalog: CatalogReader, id: string) {
   const current = item(await catalog.get(id), id);
   const root = current.variantProductId ? item(await catalog.get(current.variantProductId), current.variantProductId) : current;
-  if (root.variantProductId || (current !== root && !root.variantProduct?.members.some(m => m.catalogItemId === id)))
-    catalogFail("CATALOG_ITEM_NOT_FOUND", "Variant is unavailable");
+  checkRoot(root, current !== root, id);
   return { current: catalogItemState(current, root), root };
 }
 
@@ -74,8 +78,7 @@ export async function saveProductData<T>(catalog: CatalogWriter, id: string,
   let current = item(selected?.value, id);
   const stored = current.variantProductId ? await catalog.getVersioned(current.variantProductId) : selected;
   const root = structuredClone(item(stored?.value, current.variantProductId ?? id));
-  if (root.variantProductId || (current.variantProductId && !root.variantProduct?.members.some(m => m.catalogItemId === id)))
-    catalogFail("CATALOG_ITEM_NOT_FOUND", "Variant is unavailable");
+  checkRoot(root, !!current.variantProductId, id);
   if (expectedRevision !== undefined && expectedRevision !== "catalog:" + stored!.revision)
     catalogFail("COMMAND_CONFLICT", PRODUCT_MOVED);
   current = catalogItemState(current, root);
