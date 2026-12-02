@@ -167,7 +167,7 @@ test('opening one order numbers the pre-paidKey set oldest first and does not as
   assert.equal(ships, 0);
 });
 
-test('an order with a paidKey and no number is numbered with its list page, not while some other numbered order is open', async () => {
+test('an order with a paidKey and no number is numbered directly when opened, even past page 0 with a malformed page-0 record', async () => {
   const orders = ordersMemory();
   const numbers = ordersMemory();
   await numbers.compareAndSet('next', null, { next: 1002 });
@@ -186,10 +186,33 @@ test('an order with a paidKey and no number is numbered with its list page, not 
     const at = new Date(Date.UTC(2026, 0, index)).toISOString();
     await fresh.compareAndSet(id, null, { paidOrder: paid(id, at), revision: 1, paidKey: at + ' ' + id });
   }
-  await ordersBlocks(open('order-00026'), { storage: { orders: fresh, order_numbers: counter } });
-  assert.equal(fresh.rows.get('order-00002').value.number, 1001);
-  assert.equal(fresh.rows.get('order-00026').value.number, 1025);
-  assert.equal(fresh.rows.get('order-00001').value.number, undefined);
+  // order-00026 sits on page 0 (newest first) and is malformed; order-00001 sits at position #26 (past page 0).
+  fresh.rows.get('order-00026').value.paidOrder.total.minor = '1.00';
+  // Pre-paidKey orders paid before and after order-00001 verify oldest-payment-first numbering across the combined set.
+  await fresh.compareAndSet('legacy-early', null, { paidOrder: paid('legacy-early', '2025-12-31T00:00:00.000Z'), revision: 1 });
+  await fresh.compareAndSet('legacy-late', null, { paidOrder: paid('legacy-late', '2026-02-01T00:00:00.000Z'), revision: 1 });
+  const queries = [];
+  const watched = {
+    get: fresh.get,
+    getVersioned: fresh.getVersioned,
+    compareAndSet: fresh.compareAndSet,
+    count: () => { throw new Error('must not count page 0'); },
+    query: async (options) => { queries.push(options); return fresh.query(options); },
+  };
+  const detail = JSON.stringify(await ordersBlocks(open('order-00001'), { storage: { orders: watched, order_numbers: counter } }));
+  assert.doesNotMatch(detail, /Orders unavailable/);
+  assert.match(detail, /#1002/);
+  assert.equal(fresh.rows.get('legacy-early').value.number, 1001);
+  assert.equal(fresh.rows.get('order-00001').value.number, 1002);
+  assert.equal(fresh.rows.get('legacy-late').value.number, 1003);
+  assert.equal(fresh.rows.get('order-00002').value.number, undefined);
+  assert.equal(fresh.rows.get('order-00025').value.number, undefined);
+  assert.equal(queries.length, 1);
+  assert.deepEqual(queries[0].where, { paidKey: null });
+  // Opening the malformed unnumbered paidKey order itself still fails closed before writing.
+  const writesBefore = fresh.writes;
+  assert.match(JSON.stringify(await ordersBlocks(open('order-00026'), { storage: { orders: watched, order_numbers: counter } })), /Orders unavailable/);
+  assert.equal(fresh.writes, writesBefore);
 });
 
 test('walking the list still shows every order once, newest kept first', async () => {

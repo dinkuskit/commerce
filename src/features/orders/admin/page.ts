@@ -98,7 +98,7 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
     if (input.type === 'page_load' || saved === 'saved') await services.ship?.().catch(() => {});
     // One order is read by id. The list page is not rebuilt, and Ship is not asked again here: a saved change already synced above.
     // Orders kept before numbering have no paidKey, so this visit still numbers that fixed set, oldest payment first.
-    // One kept with a paidKey and no number is numbered with the first page, as the list does.
+    // One kept with a paidKey and no number is numbered directly alongside that set, without reading a list page.
     if (selected !== undefined) {
       let data = await collection.get(selected);
       if (!data && services.paidOrders && !notices.length && !await collection.count()) {
@@ -106,7 +106,7 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
         data = await collection.get(selected);
       }
       if (numbers) {
-        const kept = data && data.number === undefined && data.paidKey !== undefined ? (await pageOrders(collection, 0)).orders : [];
+        const kept = data && data.number === undefined && data.paidKey != null ? [checkOrder({ id: selected, data })] : [];
         await walkOrders(collection, record => { kept.push(record); }, { paidKey: null });
         if (await numberOrders(collection, numbers, kept).catch(() => 0)) data = await collection.get(selected);
       }

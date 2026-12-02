@@ -38,7 +38,7 @@ Legacy detail also walked every pre-`paidKey` order (numbering). Warm, after the
 
 ## Change
 
-Opening an order, its forms, or packing reads that order by id. It does not rebuild the list page, and it does not ask Ship to sync. A successful saved change (`orders.save`, `orders.complete`) still syncs with Ship after the save, before the order is read again. The fixed `paidKey: null` set is still numbered, oldest payment first. An order that has a `paidKey` and no number is still numbered with the first page when that order itself is opened. Opening a different order that already has a number does not number those; the list page still does, when it shows them.
+Opening an order, its forms, or packing reads that order by id. It does not rebuild the list page, and it does not ask Ship to sync. A successful saved change (`orders.save`, `orders.complete`) still syncs with Ship after the save, before the order is read again. The fixed `paidKey: null` set is still numbered, oldest payment first. An order that has a `paidKey` and no number is numbered directly alongside that fixed set when that order itself is opened, without reading a list page. Opening a different order that already has a number does not number those; the list page still does, when it shows them.
 
 Malformed records on the page being shown still make that page unavailable. The order that was opened is still checked, and a malformed pre-`paidKey` order still fails the visit that numbers that set. A malformed order that is not on the page being shown, and is not the one opened, no longer makes that one order unavailable.
 
