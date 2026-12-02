@@ -56,8 +56,8 @@ const NAMED: Record<string, string> = {};
 for (const e of (
   "'>apos~*>ast midast~\\>bsol~:>colon~,>comma~@>commat~$>dollar~=>equals~!>excl~fj>fjlig~`>grave DiacriticalGrave~^>Hat~{>lbrace lcub~[>lbrack lsqb~_>lowbar UnderBar~(>lpar~#>num~%>percnt~.>period~+>plus~?>quest~}>rbrace rcub~]>rbrack rsqb~)>rpar~;>semi~/>sol~|>verbar vert VerticalLine~\t>Tab~\n>NewLine~" +
   "\u00a0>NonBreakingSpace~\u00b7>centerdot CenterDot~\u2002>ensp~\u2003>emsp~\u2004>emsp13~\u2005>emsp14~\u2007>numsp~\u2008>puncsp~\u2009>thinsp ThinSpace~\u200a>hairsp VeryThinSpace~\u200b>ZeroWidthSpace NegativeMediumSpace NegativeThickSpace NegativeThinSpace NegativeVeryThinSpace~\u200c>zwnj~\u200d>zwj~\u205f>MediumSpace~\u205f\u200a>ThickSpace~\u2060>NoBreak~\u2061>ApplyFunction af~\u2062>InvisibleTimes it~\u2063>InvisibleComma ic~\u2010>hyphen dash~" +
-  "\u0131>inodot~\u0192>fnof~\u0237>jmath~\u03c2>sigmaf varsigma sigmav~\u03d1>thetasym vartheta thetav~\u03d2>upsih Upsi~\u03d5>varphi phiv straightphi~\u03d6>piv varpi~\u03dc>Gammad~\u03dd>gammad digamma~\u03f0>varkappa kappav~\u03f1>varrho rhov~\u03f5>varepsilon epsiv straightepsilon~\u03b5>epsi~\u03c5>upsi~" +
-  "\u03a9>ohm~\u00c5>angst~\u2127>mho~\u2113>ell~\u210e>planckh~\u210f>planck hbar hslash~\u211c>real Re Rfr realpart~\u211b>Rscr realine~\u2111>image Im Ifr imagpart~\u2110>Iscr imagline~\u2118>weierp wp~\u2135>alefsym aleph~\u2136>beth~\u2137>gimel~\u2138>daleth~\u2102>complexes Copf~\u210d>quaternions Hopf~\u2115>naturals Nopf~\u2119>primes Popf~\u211a>rationals Qopf~\u211d>reals Ropf~\u2124>integers Zopf~\u212d>Cfr Cayleys~\u210c>Hfr Poincareplane~\u2128>Zfr zeetrf~\u212c>bernou Bernoullis Bscr~\u2130>Escr expectation~\u2131>Fscr Fouriertrf~\u210b>Hscr HilbertSpace hamilt~\u2112>Lscr Laplacetrf lagran~\u2133>Mscr Mellintrf phmmat~\u212f>escr~\u210a>gscr~\u2134>oscr order orderof~\u2116>numero~\u2122>trade TRADE~\u24c8>circledS oS~\u2145>DD CapitalDifferentialD~\u2146>dd DifferentialD~\u2147>ee ExponentialE exponentiale~\u2148>ii ImaginaryI~\ufb00>fflig~\ufb01>filig~\ufb02>fllig~\ufb03>ffilig~\ufb04>ffllig"
+  "\u0131>inodot~\u0192>fnof~\u01b5>imped~\u01f5>gacute~\u0237>jmath~\u02c6>circ~\u02c7>caron Hacek~\u03c2>sigmaf varsigma sigmav~\u03d1>thetasym vartheta thetav~\u03d2>upsih Upsi~\u03d5>varphi phiv straightphi~\u03d6>piv varpi~\u03dc>Gammad~\u03dd>gammad digamma~\u03f0>varkappa kappav~\u03f1>varrho rhov~\u03f5>varepsilon epsiv straightepsilon~\u03b5>epsi~\u03c5>upsi~" +
+  "\u03a9>ohm~\u00c5>angst~\u2127>mho~\u2113>ell~\u210e>planckh~\u210f>planck hbar hslash plankv~\u211c>real Re Rfr realpart~\u211b>Rscr realine~\u2111>image Im Ifr imagpart~\u2110>Iscr imagline~\u2118>weierp wp~\u2135>alefsym aleph~\u2136>beth~\u2137>gimel~\u2138>daleth~\u2102>complexes Copf~\u210d>quaternions Hopf~\u2115>naturals Nopf~\u2119>primes Popf~\u211a>rationals Qopf~\u211d>reals Ropf~\u2124>integers Zopf~\u212d>Cfr Cayleys~\u210c>Hfr Poincareplane~\u2128>Zfr zeetrf~\u212c>bernou Bernoullis Bscr~\u2130>Escr expectation~\u2131>Fscr Fouriertrf~\u210b>Hscr HilbertSpace hamilt~\u2112>Lscr Laplacetrf lagran~\u2133>Mscr Mellintrf phmmat~\u212f>escr~\u210a>gscr~\u2134>oscr order orderof~\u2116>numero~\u2122>trade TRADE~\u24c8>circledS oS~\u2145>DD CapitalDifferentialD~\u2146>dd DifferentialD~\u2147>ee ExponentialE exponentiale~\u2148>ii ImaginaryI~\ufb00>fflig~\ufb01>filig~\ufb02>fllig~\ufb03>ffilig~\ufb04>ffllig"
 ).split("~")) {
   const [v, ns] = e.split(">");
   for (const n of S(ns!)) NAMED[n] = v!;
@@ -95,9 +95,10 @@ for (let i = 0; i < 26; i++) {
 }
 const W = "\\t\\n\\f\\r ", WS = /[\t\n\f\r ]/;
 const FB = "blockquote|body|br|center|dd|div|dl|dt|embed|h[1-6]|head|hr|img|li|listing|menu|meta|ol|p|pre|table|ul";
-const BREAK_TAG = new RegExp(`^/?(?:${FB}|address|applet|area|article|aside|audio|base|basefont|bgsound|button|canvas|caption|col|colgroup|details|dialog|dir|fieldset|figcaption|figure|footer|form|frame|frameset|header|hgroup|html|iframe|input|isindex|keygen|legend|link|main|map|marquee|menuitem|multicol|nav|noembed|noframes|noscript|object|optgroup|option|param|picture|plaintext|script|search|section|select|source|style|summary|svg|tbody|td|template|textarea|tfoot|th|thead|title|tr|track|video|xmp)$`);
+const VT = "area|base|col|input|link|param|source|track";
+const BREAK_TAG = new RegExp(`^/?(?:${FB}|${VT}|address|applet|article|aside|audio|basefont|bgsound|button|canvas|caption|colgroup|details|dialog|dir|fieldset|figcaption|figure|footer|form|frame|frameset|header|hgroup|html|iframe|isindex|keygen|legend|main|map|marquee|menuitem|multicol|nav|noembed|noframes|noscript|object|optgroup|option|picture|plaintext|script|search|section|select|style|summary|svg|tbody|td|template|text|textarea|tfoot|th|thead|title|tr|video|xmp)$`);
 const FOREIGN_BREAK = new RegExp(`^(?:${FB}|b|big|code|em|i|nobr|ruby|s|small|span|strong|strike|sub|sup|tt|u|var)$`);
-const VOID_TAG = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
+const VOID_TAG = new RegExp(`^(?:${VT}|br|embed|hr|img|meta|wbr)$`);
 
 const stripUrl = (s: string) => {
   let a = 0, b = s.length;
@@ -205,11 +206,11 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       raw = raw.slice(0, e);
       if (!raw.includes("cart")) return;
       const okPrefix = (p: number) => p > 0 && "=([{\"'".includes(raw[p - 1]!) && !/^[a-z][a-z0-9+.-]*:[^([{"']/i.test(raw.slice(0, p));
-      const k = raw.indexOf("/"), m = raw.search(/https?:[/\\]/i);
+      const k = raw.indexOf("/"), m = raw.search(/https?:/i);
       if (m > 0 && m < k && okPrefix(m)) raw = raw.slice(m);
       else if (m && okPrefix(k)) raw = raw.slice(k);
     }
-    if (!attr && !/^\/(?![/\\])/.test(raw) && !/^(?:https?:[/\\]|\/\/)/i.test(raw)) return;
+    if (!attr && !/^\/(?![/\\])/.test(raw) && !/^(?:https?:|\/\/)/i.test(raw)) return;
     if (origin) {
       const r = resolveUrl(raw, fromHtml ? docBase1 : null, origin);
       if (r?.[2]) recordId(r);
@@ -231,24 +232,30 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
     const n = html.length, tplStack: TplFrame[] = [], htmlLinks: string[] = [], htmlTexts: string[] = [];
     let nsStack: NsEntry[] = [], nsCounts = new Map<string, number>(), templateDepth = 0, seenBase = false;
     const curNs = (): Ns => nsStack.at(-1)?.[1] ?? "h";
-    const pushNs = (tag: string, ns: Ns) => { nsStack.push([tag, ns]); nsCounts.set(tag, (nsCounts.get(tag) ?? 0) + 1); };
-    const popNs = () => { const p = nsStack.pop()!; nsCounts.set(p[0], nsCounts.get(p[0])! - 1); return p[0]; };
-    const inCode = () => ((nsCounts.get("style") ?? 0) + (nsCounts.get("script") ?? 0) + (nsCounts.get("metadata") ?? 0) + (nsCounts.get("defs") ?? 0)) > 0;
+    const cnt = (t: string) => nsCounts.get(t) ?? 0;
+    const pushNs = (tag: string, ns: Ns) => { nsStack.push([tag, ns]); nsCounts.set(tag, cnt(tag) + 1); };
+    const popNs = () => { const p = nsStack.pop()!; nsCounts.set(p[0], cnt(p[0]) - 1); return p[0]; };
+    const inCode = () => cnt("style") + cnt("script") + cnt("metadata") > 0;
+    const addLink = (v: string | undefined) => { if (v !== undefined) htmlLinks.push(decodeHtml(v)); };
     const flushHtml = () => { if (buf) { htmlTexts.push(buf); buf = ""; } };
     for (let i = 0; i < n;) {
       const lt = html.indexOf("<", i);
-      if (!templateDepth && !inCode()) buf += decodeHtml(html.slice(i, lt < 0 ? n : lt), false);
+      if (!templateDepth && !inCode() && !(cnt("desc") + cnt("title"))) buf += decodeHtml(html.slice(i, lt < 0 ? n : lt), false);
       if (lt < 0) break;
       if (html.startsWith("<!--", lt)) {
-        const r = /--!?>/g;
-        r.lastIndex = lt + (html[lt + 4] === "!" ? 4 : 2);
-        i = r.exec(html) ? r.lastIndex : n;
+        if (html[lt + 4] === ">") i = lt + 5;
+        else if (html.startsWith("->", lt + 4)) i = lt + 6;
+        else {
+          const r = /--!?>/g;
+          r.lastIndex = lt + 4;
+          i = r.exec(html) ? r.lastIndex : n;
+        }
         continue;
       }
       if (html[lt + 1] === "!") {
         if (curNs() !== "h" && html.startsWith("<![CDATA[", lt)) {
           const end = html.indexOf("]]>", lt + 9);
-          if (!templateDepth && curNs() === "s" && (nsCounts.get("text") ?? 0) > 0 && !inCode()) {
+          if (!templateDepth && curNs() === "s" && cnt("text") > 0 && !inCode()) {
             buf += html.slice(lt + 9, end < 0 ? n : end);
           }
           i = end < 0 ? n : end + 3;
@@ -260,7 +267,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       }
       i = lt + 1;
       if (!/[a-z/]/i.test(html[i] ?? "")) { if (!templateDepth) flushHtml(); continue; }
-      for (let eq = 0; i < n && html[i] !== ">" && html[i] !== "<"; i++) {
+      for (let eq = 0; i < n && html[i] !== ">"; i++) {
         const c = html[i]!;
         if (eq && (c === '"' || c === "'")) { i = html.indexOf(c, i + 1); if (i < 0) i = n; eq = 0; }
         else eq = c === "=" ? 1 : c > " " ? 0 : eq;
@@ -271,6 +278,11 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       let ns = curNs();
       if (ns === "mt" && (tag === "mglyph" || tag === "malignmark")) ns = "m";
       let isForeign = ns === "s" || ns === "m";
+      const exitForeign = () => {
+        while (nsStack.length && (curNs() === "s" || curNs() === "m")) popNs();
+        ns = curNs();
+        isForeign = false;
+      };
       if (!templateDepth && (!tag || BREAK_TAG.test(tag))) flushHtml();
       let selfClose = false;
       const attrs = new Map<string, string>();
@@ -305,9 +317,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
           if (name && !attrs.has(name)) attrs.set(name, val);
         }
         if (isForeign && (FOREIGN_BREAK.test(tag) || (tag === "font" && (attrs.has("color") || attrs.has("face") || attrs.has("size"))))) {
-          while (nsStack.length && (curNs() === "s" || curNs() === "m")) popNs();
-          ns = curNs();
-          isForeign = false;
+          exitForeign();
         }
         if (!templateDepth) {
           if (!isForeign && tag === "base" && attrs.has("href") && !seenBase) {
@@ -316,21 +326,16 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
             docBase1 = makeBase(clean, origin || D1);
             if (!origin) docBase2 = makeBase(clean, D2);
           } else if (isForeign) {
-            if (tag === "a" && !inCode()) {
-              const v = attrs.get("href") ?? attrs.get("xlink:href");
-              if (v !== undefined) htmlLinks.push(decodeHtml(v));
-            }
+            if (tag === "a" && !inCode()) addLink(attrs.get("href") ?? attrs.get("xlink:href"));
           } else {
-            if ((tag === "a" || tag === "area") && attrs.has("href")) htmlLinks.push(decodeHtml(attrs.get("href")!));
-            else if (tag === "form" && attrs.has("action")) htmlLinks.push(decodeHtml(attrs.get("action")!));
-            else if ((tag === "button" || tag === "input") && attrs.has("formaction")) htmlLinks.push(decodeHtml(attrs.get("formaction")!));
-            if (/^(?:img|iframe|input|embed|frame)$/.test(tag) && attrs.has("src")) htmlLinks.push(decodeHtml(attrs.get("src")!));
+            if (tag === "a" || tag === "area") addLink(attrs.get("href"));
+            else if (tag === "form") addLink(attrs.get("action"));
+            else if (tag === "button" || tag === "input") addLink(attrs.get("formaction"));
+            if (/^(?:img|iframe|input|embed|frame)$/.test(tag)) addLink(attrs.get("src"));
           }
         }
       } else if (isForeign && (tag === "/p" || tag === "/br")) {
-        while (nsStack.length && (curNs() === "s" || curNs() === "m")) popNs();
-        ns = curNs();
-        isForeign = false;
+        exitForeign();
       }
       if (html[i] === ">") i++;
       if (!isForeign && tag === "template") {
@@ -338,19 +343,17 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         nsStack = [];
         nsCounts = new Map<string, number>();
         templateDepth++;
-      } else if (tag === "/template" && templateDepth && !(nsCounts.get("template") ?? 0)) {
+      } else if (tag === "/template" && templateDepth && !cnt("template")) {
         templateDepth--;
         const frame = tplStack.pop();
         nsStack = frame?.[0] ?? [];
         nsCounts = frame?.[1] ?? new Map<string, number>();
       } else if (tag.startsWith("/")) {
         const closeTag = tag.slice(1);
-        if ((nsCounts.get(closeTag) ?? 0) > 0) {
-          while (nsStack.length && popNs() !== closeTag);
-        }
+        if (cnt(closeTag) > 0) while (nsStack.length && popNs() !== closeTag);
       } else if (tag) {
-        if (tag === "svg" && !selfClose) pushNs(tag, "s");
-        else if (tag === "math" && !selfClose) pushNs(tag, "m");
+        if (!isForeign && tag === "svg" && !selfClose) pushNs(tag, "s");
+        else if (!isForeign && tag === "math" && !selfClose) pushNs(tag, "m");
         else if (ns === "s" && /^(?:foreignobject|desc|title)$/.test(tag) && !selfClose) pushNs(tag, "hi");
         else if (ns === "m" && /^(?:mtext|mi|mo|mn|ms)$/.test(tag) && !selfClose) pushNs(tag, "mt");
         else if (ns === "m" && tag === "annotation-xml" && !selfClose) {
@@ -358,11 +361,15 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
           pushNs(tag, /^(?:text\/html|application\/xhtml\+xml)$/i.test(enc) ? "hi" : "m");
         } else if (isForeign && !selfClose) {
           pushNs(tag, ns);
-        } else if (!isForeign && nsStack.length > 0 && tag !== "style" && tag !== "script" && !VOID_TAG.test(tag)) {
+        } else if (!isForeign && nsStack.length > 0 && !/^(?:style|script|svg|math)$/.test(tag) && !VOID_TAG.test(tag)) {
           pushNs(tag, "h");
         }
       }
       if (!isForeign) {
+        if (tag === "plaintext") {
+          if (!templateDepth) { buf += html.slice(i); flushHtml(); }
+          break;
+        }
         if (tag === "script") {
           const r = /<!--+>|<!--|-->|<(\/?)script(?=[ \t\n\f\r/>])/gi;
           r.lastIndex = i;
