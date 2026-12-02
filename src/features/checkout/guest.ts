@@ -97,14 +97,15 @@ export async function cartGuestCheckout(
     // The cart email's key answers and writes only for the record read here; its writes are conditional on it.
     fenceCartKey(authorized, stored?.record, now);
     const { lines, version, key, attributes } = raw as { lines: unknown; version: unknown; key?: unknown; attributes?: unknown };
-    let attempt = currentAttempt(stored?.record.attempts);
     if (!keys) {
       // A read is also the status check: it runs Commerce's payment check on the newest attempt.
-      if (attempt && paymentsReady(runtime.host)) attempt = await checkNewest(runtime, authorized.cartId, stored!.record.attempts);
+      const newest = stored?.record.attempts.at(-1);
+      if (newest && paymentsReady(runtime.host)) await reconcileCheckout(executionOf(runtime), authorized.cartId, newest.attemptId);
     } else if (keys === "stop") {
       // The reminder email's stop link: no more cart reminders to the address that email went to.
       await stops!.put(authorized.emailHash ?? fail("CHECKOUT_NOT_FOUND"), { at: String(now) });
     } else if (key === undefined || key !== stored?.record.cart?.key) {
+      const attempt = currentAttempt(stored?.record.attempts);
       if (attempt && attempt.phase !== "released") fail("CHECKOUT_FROZEN");
       // The 100-line cap comes before any catalog read.
       if (!Array.isArray(lines) || lines.length > 100 || key !== undefined && (typeof key !== "string" || key.length > 128)) fail("INVALID_CART");
@@ -120,7 +121,10 @@ export async function cartGuestCheckout(
     }
     const saved = await store.read(authorized.cartId);
     fenceCartKey(authorized, saved?.record, now);
-    const checkout = attempt ? projectGuestCheckout(attempt, now) : projectPreparedGuestCheckout();
+    // Project checkout and cart version from the same record on both reads and writes.
+    // A wake may have paid an earlier attempt, or another tab may have started a retry.
+    const keptAttempt = currentAttempt(saved?.record.attempts);
+    const checkout = keptAttempt ? projectGuestCheckout(keptAttempt, !keys ? nowSeconds(runtime) : now) : projectPreparedGuestCheckout();
     // The cart key's holder also sees where Orders has the order now (commerce-guest-order-status-20261115).
     const kept = checkout.order && await runtime.paidOrders?.status?.(checkout.order.orderId).catch(() => null);
     if (kept) Object.assign(checkout.order!, kept);
