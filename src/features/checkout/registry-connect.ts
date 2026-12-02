@@ -3,7 +3,8 @@ import { pluginResponse } from "emdash/plugin";
 import { isRecord as object } from "../../shared/record.js";
 import { COMMERCE_BETA_REGISTRY_RUNTIME_ID, COMMERCE_REGISTRY_RUNTIME_ID } from "../../shared/plugin-identity.js";
 import { sha256 } from "../../shared/secret.js";
-import { DIRECT, registryText as text } from "./registry-guards.js";
+import { DIRECT } from "../../shared/json-request.js";
+import { registryText as text } from "./registry-guards.js";
 import { admitRegistryCheckoutConfig } from "./registry-provider-admission.js";
 import { resolveTrustedSiteOrigin } from "./site-scope.js";
 
@@ -31,6 +32,8 @@ export type ConnectState =
   | { state: "disconnected"; failure?: string };
 
 const FIRST = "Connect did not finish. Press Connect to start again.";
+const disconnected = (failure: string): ConnectState => ({ state: "disconnected", failure });
+const pending = (uri: string): ConnectState => ({ state: "pending", uri });
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 const random = (size: number) => b64(crypto.getRandomValues(new Uint8Array(size)));
 const origin = (ctx: PluginContext) => { const site = resolveTrustedSiteOrigin({ runtimeSiteUrl: ctx.site?.url }); return site.ok ? site.origin : null; };
@@ -75,14 +78,14 @@ export async function connectState(ctx: PluginContext, check = false): Promise<C
   const restart = async (failure = FIRST): Promise<ConnectState> => {
     const { flow: _, ...rest } = value;
     if ((await write(ctx, revision, rest)).applied) await ctx.kv.delete(CONTROL(flow.id));
-    return connected(rest) ?? { state: "disconnected", failure };
+    return connected(rest) ?? disconnected(failure);
   };
   if (!control || control.flowId !== flow.id || control.expiresAt <= Date.now()) return restart();
-  if (!check && Date.now() < control.nextPollAt) return { state: "pending", uri: control.uri };
+  if (!check && Date.now() < control.nextPollAt) return pending(control.uri);
   let answer;
   try {
     answer = await post(ctx, CONNECT + "/token", { client_id: CLIENT_ID, connection_id: control.receipt.connection_id, code_verifier: flow.verifier });
-  } catch { return { state: "pending", uri: control.uri }; }
+  } catch { return pending(control.uri); }
   const { ok, body } = answer;
   if (!ok) {
     if (body.error === "authorization_pending") {
@@ -104,7 +107,7 @@ export async function connectState(ctx: PluginContext, check = false): Promise<C
 export async function startConnect(ctx: PluginContext): Promise<ConnectState> {
   const site = origin(ctx), id = installed(ctx);
   if (!site || !site.startsWith("https://") || !id || !ctx.http || !ctx.settings) {
-    return { state: "disconnected", failure: "Connect needs this store on its https web address, with Commerce installed from the EmDash Registry." };
+    return disconnected("Connect needs this store on its https web address, with Commerce installed from the EmDash Registry.");
   }
   const { value, revision } = await saved(ctx);
   const verifier = random(32), callback = `${site}/_emdash/admin/plugins/${id}/settings`;
@@ -113,23 +116,23 @@ export async function startConnect(ctx: PluginContext): Promise<ConnectState> {
   let answer;
   try {
     answer = await post(ctx, CONNECT, { protocol_version: 2, ...asked, code_challenge_method: "S256" });
-  } catch { return { state: "disconnected", failure: "DinkusKit.com could not be reached. Try again in a moment." }; }
+  } catch { return disconnected("DinkusKit.com could not be reached. Try again in a moment."); }
   const { ok, body } = answer, { site_id: siteId, connection_id: connectionId, expires_at: expiresAt, interval } = body;
   const uri = `${DINKUS}/account/connect?connection_id=${encodeURIComponent(String(connectionId))}`, now = Date.now();
   if (!ok || body.protocol_version !== 2 || !text(siteId) || !ID.test(siteId) || !text(connectionId) || !text(body.challenge, 512) ||
       typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt > now + 600_000 ||
       typeof interval !== "number" || !Number.isInteger(interval) || interval < 1 || interval > 60 || body.verification_uri !== uri ||
-      value.siteId && value.siteId !== siteId) return { state: "disconnected", failure: FIRST };
+      value.siteId && value.siteId !== siteId) return disconnected(FIRST);
   const flowId = random(18);
   // The waiting record goes first, so the flow is never saved without it; the proof route vouches for it only once the flow is saved.
   await ctx.kv.set(CONTROL(flowId), { flowId, expiresAt, interval, nextPollAt: now + interval * 1000, uri,
     receipt: { version: 2, site_id: siteId, connection_id: connectionId, challenge: body.challenge, ...asked, expires_at: expiresAt } } satisfies Control);
   if (!(await write(ctx, revision, { ...value, flow: { id: flowId, verifier } })).applied) {
     await ctx.kv.delete(CONTROL(flowId));
-    return { state: "disconnected", failure: FIRST };
+    return disconnected(FIRST);
   }
   if (value.flow) await ctx.kv.delete(CONTROL(value.flow.id));
-  return { state: "pending", uri };
+  return pending(uri);
 }
 
 /** Cancel a waiting Connect; a key the store already had keeps working. */

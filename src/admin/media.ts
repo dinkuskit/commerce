@@ -1,7 +1,7 @@
 import type { Block, BlockResponse } from "@emdash-cms/blocks";
 import type { PluginContext } from "emdash/plugin";
 import type { MediaReference } from "../features/catalog/kernel/index.js";
-import { navigation } from "../shared/admin-blocks.js";
+import { actionsBlock, navigation } from "../shared/admin-blocks.js";
 import { button, header, note, object } from "./common.js";
 
 const LIBRARY_PAGE = 12;
@@ -26,15 +26,15 @@ export async function library(ctx: PluginContext, t: Target, cursor?: string): P
   const blocks: Block[] = [
     header(t.t === "placeholder" ? "Choose a placeholder image" : t.t === "gallery" ? "Add to gallery" : "Choose an image"),
     ...(t.t === "placeholder" ? [navigation()] : []), note("Media Library images."),
-    { type: "actions", elements: [button("Cancel", t.t === "placeholder" ? "settings" : "media.open", t.id)] },
+    actionsBlock(button("Cancel", t.t === "placeholder" ? "settings" : "media.open", t.id)),
   ];
   for (const item of page.items) {
     blocks.push({ type: "image", url: item.url, alt: item.alt || item.filename },
-      { type: "actions", elements: [button("Use " + item.filename, "media.use", { ...t, m: item.id })] });
+      actionsBlock(button("Use " + item.filename, "media.use", { ...t, m: item.id })));
   }
   if (!page.items.length) blocks.push({ type: "empty", title: "No images yet", description: "Upload images on the Media page." });
   if (page.hasMore && page.cursor) {
-    blocks.push({ type: "actions", elements: [button("Next", "media.pick", { ...t, c: page.cursor })] });
+    blocks.push(actionsBlock(button("Next", "media.pick", { ...t, c: page.cursor })));
   }
   return { blocks };
 }

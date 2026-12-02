@@ -42,6 +42,18 @@ export class GuestCheckoutError extends Error {
   }
 }
 
+export function failGuestCheckout(code: GuestCheckoutErrorCode, message?: string): never {
+  throw new GuestCheckoutError(code, message);
+}
+
+export function checkoutUnavailable(): never {
+  return failGuestCheckout("UNAVAILABLE");
+}
+
+export function capabilityDenied(): never {
+  return failGuestCheckout("CAPABILITY_DENIED");
+}
+
 export function guestCheckoutErrorMessage(code: GuestCheckoutErrorCode): string {
   return MESSAGE_BY_CODE[code];
 }

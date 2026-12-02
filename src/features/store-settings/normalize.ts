@@ -1,5 +1,6 @@
 import { isRecord, jsonBytes } from "../../shared/record.js";
 import {
+  invalidStoreSettings as invalid,
   MAX_COUNTRIES,
   MAX_SETTINGS_BYTES,
   MERCHANT_STORE_SETTINGS_RECORD_KIND,
@@ -27,10 +28,6 @@ export const DEFAULT_SETTINGS: MerchantStoreSettings = Object.freeze({
   requirePhoneNumber: false,
 });
 
-function invalid(message: string): never {
-  throw new StoreSettingsError("INVALID_INPUT", message);
-}
-
 function storageInvalid(message: string, cause?: unknown): never {
   throw new StoreSettingsError("STORAGE_UNAVAILABLE", message, 503, cause === undefined ? undefined : { cause });
 }
@@ -48,35 +45,28 @@ function countries(value: unknown, field: string): readonly CountryCode[] {
   return Object.freeze(result);
 }
 
-function ensureSize(settings: MerchantStoreSettings): void {
-  if (jsonBytes(settings) > MAX_SETTINGS_BYTES) {
-    invalid("merchant store settings payload is too large");
-  }
+function normalizedSettings(
+  storeCountry: CountryCode | null, sellingCountries: readonly CountryCode[], shippingCountries: readonly CountryCode[], requirePhoneNumber: boolean,
+): MerchantStoreSettings {
+  const settings = Object.freeze({ recordKind: MERCHANT_STORE_SETTINGS_RECORD_KIND, storeCountry, sellingCountries, shippingCountries, requirePhoneNumber });
+  if (jsonBytes(settings) > MAX_SETTINGS_BYTES) invalid("merchant store settings payload is too large");
+  return settings;
 }
 
 export function normalizeStoredSettings(value: unknown): MerchantStoreSettings {
-  if (!isRecord(value)) storageInvalid("stored merchant store settings are invalid");
-  const record = value as Record<string, unknown>;
-  if (record.recordKind !== MERCHANT_STORE_SETTINGS_RECORD_KIND) storageInvalid("stored merchant store settings are invalid");
   const expectedKeys = ["recordKind", "storeCountry", "sellingCountries", "shippingCountries", "requirePhoneNumber"];
-  if (Object.keys(record).length !== expectedKeys.length || expectedKeys.some((key) => !Object.hasOwn(record, key))) {
+  if (!isRecord(value) || value.recordKind !== MERCHANT_STORE_SETTINGS_RECORD_KIND ||
+      Object.keys(value).length !== expectedKeys.length || expectedKeys.some(key => !Object.hasOwn(value, key))) {
     storageInvalid("stored merchant store settings are invalid");
   }
+  const record = value;
   try {
     const storeCountry = record.storeCountry === null ? null : country(record.storeCountry, "storeCountry");
     const sellingCountries = countries(record.sellingCountries, "sellingCountries");
     const shippingCountries = countries(record.shippingCountries, "shippingCountries");
     if (storeCountry === null && (sellingCountries.length || shippingCountries.length)) storageInvalid("stored country lists require a store country");
     if (typeof record.requirePhoneNumber !== "boolean") storageInvalid("stored requirePhoneNumber is invalid");
-    const settings = Object.freeze({
-      recordKind: MERCHANT_STORE_SETTINGS_RECORD_KIND,
-      storeCountry,
-      sellingCountries,
-      shippingCountries,
-      requirePhoneNumber: record.requirePhoneNumber,
-    });
-    ensureSize(settings);
-    return settings;
+    return normalizedSettings(storeCountry, sellingCountries, shippingCountries, record.requirePhoneNumber);
   } catch (error) {
     if (error instanceof StoreSettingsError && error.code === "STORAGE_UNAVAILABLE") throw error;
     storageInvalid("stored merchant store settings are invalid", error);
@@ -100,25 +90,14 @@ export function normalizeSettingsInput(
     }
   }
   const firstCountryConfiguration = current.storeCountry === null && storeCountry !== null;
-  const sellingCountries = Object.hasOwn(input, "sellingCountries")
-    ? countries(input.sellingCountries, "sellingCountries")
-    : firstCountryConfiguration ? Object.freeze([storeCountry]) : current.sellingCountries;
-  const shippingCountries = Object.hasOwn(input, "shippingCountries")
-    ? countries(input.shippingCountries, "shippingCountries")
-    : firstCountryConfiguration ? Object.freeze([storeCountry]) : current.shippingCountries;
+  const countryList = (field: "sellingCountries" | "shippingCountries") => Object.hasOwn(input, field)
+    ? countries(input[field], field) : firstCountryConfiguration ? Object.freeze([storeCountry]) : current[field];
+  const sellingCountries = countryList("sellingCountries"), shippingCountries = countryList("shippingCountries");
   const requirePhoneNumber = Object.hasOwn(input, "requirePhoneNumber")
     ? input.requirePhoneNumber
     : current.requirePhoneNumber;
   if (typeof requirePhoneNumber !== "boolean") invalid("requirePhoneNumber must be boolean");
-  const settings = Object.freeze({
-    recordKind: MERCHANT_STORE_SETTINGS_RECORD_KIND,
-    storeCountry,
-    sellingCountries,
-    shippingCountries,
-    requirePhoneNumber,
-  });
-  ensureSize(settings);
-  return settings;
+  return normalizedSettings(storeCountry, sellingCountries, shippingCountries, requirePhoneNumber);
 }
 
 export function countryCodes(): readonly string[] {
