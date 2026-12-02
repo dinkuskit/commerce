@@ -50,14 +50,17 @@ const ENT: Record<string, string> = {
   amp: "&", lt: "<", gt: ">", nbsp: "\u00a0", nonbreakingspace: "\u00a0",
   quot: '"', apos: "'", equals: "=", sol: "/", quest: "?", num: "#", colon: ":",
   tab: "\t", newline: "\n", period: ".", percnt: "%",
-  ensp: "\u2002", emsp: "\u2003", thinsp: "\u2009", thinspace: "\u2009",
+  ensp: "\u2002", emsp: "\u2003", emsp13: "\u2004", emsp14: "\u2005",
+  numsp: "\u2007", puncsp: "\u2008", thinsp: "\u2009", thinspace: "\u2009",
+  hairsp: "\u200a", verythinspace: "\u200a", mediumspace: "\u205f", thickspace: "\u205f\u200a",
   semi: ";", comma: ",", plus: "+", lowbar: "_", hyphen: "-", dash: "-", lpar: "(", rpar: ")",
 };
 const W = "\\t\\n\\f\\r ";
-const ATTR = new RegExp(`(?<=[${W}/"'])([^${W}=/"'<>]+)[${W}]*=[${W}]*(?:"([^"]*)"|'([^']*)'|([^${W}<>]+))`, "g");
+const BREAK_TAG = /^\/?(?:a|address|area|article|aside|audio|base|blockquote|body|br|button|canvas|caption|col|colgroup|dd|details|dialog|dir|div|dl|dt|embed|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hgroup|hr|html|iframe|img|input|li|link|listing|main|map|marquee|menu|meta|nav|noframes|noscript|object|ol|optgroup|option|p|param|picture|plaintext|pre|script|search|section|select|source|style|summary|svg|table|tbody|td|template|textarea|tfoot|th|thead|title|tr|track|ul|video|xmp)$/;
+const LINK_ATTR = /^(?:href|xlink:href|action|formaction|src)$/;
 
 const decodeHtml = (s: string) => s.replace(
-  /&(?:(amp|lt|gt|nbsp|quot)(?:;|(?![0-9a-z=]))|([a-z]+);|#(\d+);?|#x([0-9a-f]+);?)/gi,
+  /&(?:(amp|lt|gt|nbsp|quot)(?:;|(?![0-9a-z=]))|([a-z][a-z0-9]*);|#(\d+);?|#x([0-9a-f]+);?)/gi,
   (m: string, a?: string, b?: string, d?: string, x?: string): string => {
     const k = (a || b)?.toLowerCase();
     if (k) return Object.hasOwn(ENT, k) ? ENT[k]! : m;
@@ -74,9 +77,10 @@ function door(code: string, words: string, status: number): never {
  * The last check before a cart reminder is sent (commerce-abandoned-cart-email-20261122,
  * cart-email-stop-at-send-20261123). Only an email carrying the store's cart stop link is looked at, so an order
  * confirmation is left alone. It throws rather than returning false, which EmDash would report as sent.
- * `CART_EMAIL_STOPPED` (the shopper stopped) and `CART_EMAIL_FINISHED` (paid, empty, expired, or gone) are terminal:
- * do not send and do not retry. `CART_EMAIL_UNREAD` means the stop list, cart, or site origin could not be read:
- * do not send, and retry the check later. `now` is Unix seconds, overridable in tests whose clock is not the wall clock.
+ * `CART_EMAIL_STOPPED` (the shopper stopped) and `CART_EMAIL_FINISHED` (paid, empty, expired, gone, mismatched carts,
+ * or more than 16 distinct store cart links) are terminal: do not send and do not retry. `CART_EMAIL_UNREAD` means
+ * the stop list, cart, or site origin could not be read: do not send, and retry the check later. `now` is Unix
+ * seconds, overridable in tests whose clock is not the wall clock.
  */
 export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, ctx: PluginContext, now?: number): Promise<EmailMessage> {
   const origin = canonicalizeHttpOrigin(ctx.site?.url), base = origin ?? "http://x", ids = new Set<string>();
@@ -90,17 +94,19 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       while (e && ")]}\"'.,;:!?".includes(raw[e - 1]!)) e--;
       raw = raw.slice(0, e);
       if (!raw.includes("cart")) return;
+      const okPrefix = (p: number) => p > 0 && "=([{\"'".includes(raw[p - 1]!) && !/^[a-z][a-z0-9+.-]*:[^([{"']/i.test(raw.slice(0, p));
       const k = raw.indexOf("/"), m = raw.search(/https?:\/\//i);
-      if (m > 0 && m < k && !/[a-z0-9+.-]/i.test(raw[m - 1]!)) raw = raw.slice(m);
-      else if (m && k > 0 && "=([{\"'".includes(raw[k - 1]!)) raw = raw.slice(k);
+      if (m > 0 && m < k && okPrefix(m)) raw = raw.slice(m);
+      else if (m && okPrefix(k)) raw = raw.slice(k);
     }
     const rel = /^\/(?![/\\])/.test(raw);
+    const hasOrigin = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(raw);
     if (!b && !rel && !/^(?:https?:)?\/\//i.test(raw)) return;
     try {
       const u = new URL(raw, b || base), id = /^\/cart\/c\/([^/]+)$/.exec(u.pathname)?.[1];
       if (!id || u.username + u.password || !/^https?:/.test(u.href)) return;
       const isStop = u.searchParams.getAll("stop").includes("1");
-      if (u.origin === base && (origin || (b ? docBaseRel : rel))) { ids.add(id); if (isStop) flags |= 2; }
+      if (u.origin === base && (origin || (!hasOrigin && (b ? docBaseRel : rel)))) { ids.add(id); if (isStop) flags |= 2; }
       else if (!origin) flags |= isStop ? 4 : 1;
     } catch {}
   };
@@ -108,11 +114,11 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
   if (typeof message.text === "string") flush(message.text.replace(/&amp;/gi, "&"));
   const html = message.html;
   if (typeof html === "string") {
-    const n = html.length;
-    let foreign = 0;
+    const n = html.length, foreignStack: number[] = [];
+    let foreign = 0, templateDepth = 0;
     for (let i = 0; i < n;) {
       const lt = html.indexOf("<", i);
-      buf += decodeHtml(html.slice(i, lt < 0 ? n : lt));
+      if (!templateDepth) buf += decodeHtml(html.slice(i, lt < 0 ? n : lt));
       if (lt < 0) break;
       if (html.startsWith("<!--", lt)) {
         const r = /--!?>/g;
@@ -121,20 +127,48 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         continue;
       }
       i = lt + 1;
-      if (!/[a-z/!]/i.test(html[i] ?? "")) { flush(); continue; }
+      if (!/[a-z/!]/i.test(html[i] ?? "")) { if (!templateDepth) flush(); continue; }
       for (let eq = 0; i < n && html[i] !== ">" && html[i] !== "<"; i++) {
         const c = html[i]!;
         if (eq && (c === '"' || c === "'")) { i = html.indexOf(c, i + 1); if (i < 0) i = n; eq = 0; }
         else eq = c === "=" ? 1 : c > " " ? 0 : eq;
       }
-      const head = html.slice(lt + 1, i), tag = /^(\/?[a-z0-9]+)(?=[ \t\n\f\r/>]|$)/i.exec(head)?.[1]?.toLowerCase() ?? "";
-      if (!/^\/?(?:wbr|span|b|i|em|strong|u|s|small|sub|sup|mark|font|code)$/.test(tag)) flush();
+      const head = html.slice(lt + 1, i), tagMatch = /^(\/?[a-z0-9]+)(?=[ \t\n\f\r/>]|$)/i.exec(head);
+      const tag = tagMatch?.[1]?.toLowerCase() ?? "";
+      if (!templateDepth && (!tag || BREAK_TAG.test(tag))) flush();
+      let selfClose = false;
       if (tag && tag[0] !== "/") {
-        for (const m of head.matchAll(ATTR)) {
-          if (/^(?:href|action|formaction|src)$/i.test(m[1]!)) {
-            const v = decodeHtml(m[2] ?? m[3] ?? m[4]!);
+        let p = tagMatch![0].length;
+        const hLen = head.length;
+        while (p < hLen) {
+          while (p < hLen && /[\t\n\f\r ]/.test(head[p]!)) p++;
+          if (p >= hLen) break;
+          if (head[p] === "/") {
+            p++;
+            if (p === hLen) selfClose = true;
+            continue;
+          }
+          const ns = p;
+          while (p < hLen && !/[\t\n\f\r =/]/.test(head[p]!)) p++;
+          const name = head.slice(ns, p).toLowerCase();
+          while (p < hLen && /[\t\n\f\r ]/.test(head[p]!)) p++;
+          if (head[p] !== "=") continue;
+          p++;
+          while (p < hLen && /[\t\n\f\r ]/.test(head[p]!)) p++;
+          let val = "";
+          if (head[p] === '"' || head[p] === "'") {
+            const q = head[p++]!, ve = head.indexOf(q, p);
+            val = head.slice(p, ve < 0 ? hLen : ve);
+            p = ve < 0 ? hLen : ve + 1;
+          } else {
+            const vs = p;
+            while (p < hLen && !/[\t\n\f\r ]/.test(head[p]!)) p++;
+            val = head.slice(vs, p);
+          }
+          if (!templateDepth && LINK_ATTR.test(name)) {
+            const v = decodeHtml(val);
             if (tag !== "base") check(v, true);
-            else if (!docBase && m[1]!.length === 4) {
+            else if (!docBase && name === "href") {
               const clean = v.replace(/[\t\r\n]/g, "").replace(/^[\x00- ]+/, "");
               try {
                 docBase = new URL(clean, base).href;
@@ -145,8 +179,9 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
         }
       }
       if (html[i] === ">") i++;
-      const selfClose = head.at(-1) === "/";
-      if ((tag === "svg" || tag === "math") && !selfClose) foreign++;
+      if (tag === "template" && !(foreign && selfClose)) { foreignStack.push(foreign); foreign = 0; templateDepth++; }
+      else if (tag === "/template" && templateDepth) { templateDepth--; foreign = foreignStack.pop() ?? 0; }
+      else if ((tag === "svg" || tag === "math") && !selfClose) foreign++;
       else if ((tag === "/svg" || tag === "/math") && foreign) foreign--;
       if ((tag === "style" || tag === "script") && !(foreign && selfClose)) {
         const r = new RegExp(`</${tag}(?=[${W}/>])`, "gi");
@@ -159,7 +194,7 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
   if (flags < 2) return message;
   let state = 0;
   const sec = () => now ?? Math.floor(Date.now() / 1000);
-  const live = (c: { value: CheckoutRecord } | null | undefined, t = sec()) => cartLines(c?.value, t).length;
+  const live = (c: { value: CheckoutRecord } | null | undefined, t: number) => cartLines(c?.value, t).length;
   try {
     if (flags & 5) throw 0;
     const key = await stopKey(message.to), s = ctx.storage, stop = async () => (await s[CART_EMAIL_STOPS]!.get(key)) && (state = 2);
@@ -175,8 +210,8 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       const read = () => (s.checkout_carts as StorageCollection<CheckoutRecord>).getVersioned(cartId!);
       const t1 = sec(), c1 = cartId ? await read() : null;
       if (!(await stop()) && live(c1, t1)) {
-        const c2 = await read();
-        if (live(c2)) { if (c1!.revision !== c2!.revision) throw 0; state = 1; }
+        const t2 = sec(), c2 = await read();
+        if (live(c2, t2)) { if (c1!.revision !== c2!.revision) throw 0; state = 1; }
         else await stop();
       }
     }

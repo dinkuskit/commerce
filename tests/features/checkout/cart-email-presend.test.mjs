@@ -229,6 +229,8 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     `webcal://${localHost}/cart/c/missing?key=x&stop=1`,
     `webcal:/cart/c/missing?key=x&stop=1`,
     `git+${TRUSTED_SITE}/cart/c/missing?key=x&stop=1`,
+    `view-source:${TRUSTED_SITE}/cart/c/missing?key=x&stop=1`,
+    `mailto:support@other-store.example?body=${TRUSTED_SITE}/cart/c/missing?key=x&stop=1`,
     `Stop://${localHost}/cart/c/missing?key=x&stop=1`,
     `Download:ftp://${localHost}/cart/c/missing?key=x&stop=1`,
     `Download:webcal://${localHost}/cart/c/missing?key=x&stop=1`,
@@ -253,8 +255,11 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     "<a href=https://other-store.example/x'/cart/c/missing?key=x&stop=1>Partner</a>",
     `<a href="${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1&nbsp;">Partner</a>`,
     `<a href="${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1&NonBreakingSpace;">Partner</a>`,
+    `<a href="${TRUSTED_SITE}/cart/c/missing?key=x&amp;stop=1&hairsp;">Partner</a>`,
     `<a href="https://other-store.example/cart/c/missing?key=x&amp;stop=1">https://other-store.example<wbr>/cart/c/missing?key=x&amp;stop=1</a>`,
     `<p>https://other-store.example<wbr>/cart/c/missing?key=x&amp;stop=1</p>`,
+    `<p>https://other-store.example<abbr title="c">/cart/c/missing?key=x&amp;stop=1</abbr></p>`,
+    `<template><a href="/cart/c/missing?key=x&amp;stop=1">Inert</a></template><p>Thanks</p>`,
     `<base href="https://other-store.example/"><a href="/cart/c/missing?key=x&amp;stop=1">Partner</a>`,
     `<base href="ftp://${localHost}/"><a href="cart/c/missing?key=x&amp;stop=1">FTP</a>`,
     `<div data-cart="/cart/c/missing?stop=1" data-template.v1="href='/cart/c/missing?stop=1'" data-url="${TRUSTED_SITE}/cart/c/missing?key=x&stop=1" data-receipt="/cart/c/missing/receipt?stop=1">Meta</div>`,
@@ -294,7 +299,7 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
   for (const msg of [
     { to: contact.email, subject: "Reminder", text: `Stop: (${f.news.data.link}&stop=1).` },
     { to: contact.email, subject: "Reminder", text: `Stop? (${f.news.data.link}&stop=1)?` },
-    { to: contact.email, subject: "Reminder", text: `Stop:${f.news.data.link}&stop=1` },
+    { to: contact.email, subject: "Reminder", text: `Stop: ${f.news.data.link}&stop=1` },
     { to: contact.email, subject: "Reminder", text: `Stop:(${f.news.data.link}&stop=1)?` },
     { to: contact.email, subject: "Reminder", text: `Stop:(${protoRel}&stop=1)` },
     { to: contact.email, subject: "Reminder", text: `Stop:(${relPath}&stop=1)` },
@@ -306,10 +311,18 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href=${f.news.data.link}&amp;note=a\u00a0b&amp;stop=1>Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<base href="${TRUSTED_SITE}/"><a href="${pathRelNoLead}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<base href="${TRUSTED_SITE}/cart/"><a href="${pathRelNoLead.slice(5)}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<template><base href="https://other-store.example/"></template><a href="${relPath}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<template><base href="https://other-store.example/"></template><base href="${TRUSTED_SITE}/"><a href="${pathRelNoLead}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><style/></svg><a href="${f.news.data.link}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg data-x=a/><style/></svg><a href="${f.news.data.link}&amp;stop=1">Stop</a>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<svg><a xlink:href="${f.news.data.link}&amp;stop=1">Stop</a></svg>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>${TRUSTED_SITE}<wbr>${relPath}&amp;stop=1</p>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>${TRUSTED_SITE}<abbr title="c">${relPath}&amp;stop=1</abbr></p>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>https://other-store.example/receipt&nbsp;${f.news.data.link}&amp;stop=1</p>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>https://other-store.example/receipt&NonBreakingSpace;${f.news.data.link}&amp;stop=1</p>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>https://other-store.example/receipt&hairsp;${f.news.data.link}&amp;stop=1</p>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>https://other-store.example/receipt&emsp13;${f.news.data.link}&amp;stop=1</p>` },
+    { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>https://other-store.example/receipt&ThickSpace;${f.news.data.link}&amp;stop=1</p>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<p>https://other-store.example/receipt&nbsp${relPath}&amp;stop=1</p>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<!-- note --!><a href="${f.news.data.link}&amp;stop=1">Stop</a>` },
     { to: contact.email, subject: "Reminder", text: "No link here", html: `<a href="${crlfInPath}&amp;stop=1">Stop</a>` },
@@ -339,6 +352,10 @@ test("foreign-origin, apostrophe-containing, subpath, protocol-relative, and use
     assert.match(String(unreadBase?.message), /^CART_EMAIL_UNREAD: /);
     const unreadSyntheticBase = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="http://x/"><a href="${pathRelNoLead}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
     assert.match(String(unreadSyntheticBase?.message), /^CART_EMAIL_UNREAD: /);
+    const unreadRelBaseAbsSynthetic = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="/cart/"><a href="http://x${relPath}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
+    assert.match(String(unreadRelBaseAbsSynthetic?.message), /^CART_EMAIL_UNREAD: /);
+    const refusedRelBase = await f.send({ to: contact.email, subject: "Reminder", text: "No link", html: `<base href="/cart/"><a href="${pathRelNoLead.slice(5)}&amp;stop=1">Stop</a>` }, ctx).then(() => null, (error) => error);
+    assert.match(String(refusedRelBase?.message), /^CART_EMAIL_STOPPED: /);
     const unreadProto = await f.send({ to: contact.email, subject: "Reminder", text: `Stop: ${protoRel}&stop=1` }, ctx).then(() => null, (error) => error);
     assert.match(String(unreadProto?.message), /^CART_EMAIL_UNREAD: /);
     const unreadParenProto = await f.send({ to: contact.email, subject: "Reminder", text: `Stop:(${protoRel}&stop=1)` }, ctx).then(() => null, (error) => error);
@@ -551,6 +568,36 @@ test("cart expiry uses wall clock after storage reads rather than before", async
   assert.match(String(unreadExtended?.message), /^CART_EMAIL_UNREAD: /);
   assert.equal(extStopReads, 2);
   assert.equal(extCartReads, 2);
+
+  // If c2 snapshots the old expiry before the deadline, the shopper extends expiry before the deadline, and c2 resumes after the old deadline, live(c2, t2) uses t2 (captured before c2) and does NOT return terminal CART_EMAIL_FINISHED.
+  const s2 = await f.carts.getVersioned(f.cartId);
+  const r2 = structuredClone(s2.value);
+  r2.cartExpires = String(NOW + 5);
+  assert.equal((await f.carts.compareAndSet(f.cartId, s2.revision, r2)).applied, true);
+  clockMs = (NOW + 1) * 1000;
+  let c2Reads = 0;
+  const c2ExtendCtx = {
+    ...f.ctx,
+    storage: {
+      ...f.ctx.storage,
+      checkout_carts: {
+        async getVersioned(id) {
+          c2Reads += 1;
+          const snap = await f.carts.getVersioned(id);
+          if (c2Reads === 2) {
+            const extended = structuredClone(snap.value);
+            extended.cartExpires = String(NOW + 100);
+            assert.equal((await f.carts.compareAndSet(f.cartId, snap.revision, extended)).applied, true);
+            clockMs = (NOW + 10) * 1000;
+          }
+          return snap;
+        },
+      },
+    },
+  };
+  const allowedC2 = await refuseStoppedCartEmail({ message: cartEmail(f.news.data.link), source: "dinkus-email" }, c2ExtendCtx);
+  assert.equal(allowedC2.to, contact.email);
+  assert.equal(c2Reads, 2);
 });
 
 test("double-collect getVersioned catches payment, stop+pay races, and live cart revision changes", async (t) => {
