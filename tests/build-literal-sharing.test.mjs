@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {transform} from 'esbuild';
 import {arrowFunctions} from '../scripts/arrow-functions.mjs';
+import {hoistPureLetBeforeVar} from '../scripts/build-sandbox.mjs';
 import {shareGlobals, shareLiterals, shareOperations} from '../scripts/share-literals.mjs';
 const result = code => runInNewContext(code);
 
@@ -253,4 +254,348 @@ test('full sandbox prebundle pipeline preserves runtime parity across esbuild, s
   const transformed = shareGlobals(shareLiterals(arrowFunctions(shareOperations(compact.code)), {registry: true}));
   const runModule = async code => (await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))).resultValue;
   assert.equal(await runModule(transformed), await runModule(source));
+});
+
+test('per-use filtering, template ToString coercion, keyword adjacency, and non-pooled regex preservation preserve parity', () => {
+  const repeated20 = Array.from({length: 22}, (_, index) => {
+    const token = `tok_extra_${index}`;
+    return `${JSON.stringify(token)},${JSON.stringify(token)}`;
+  }).join(',');
+  const source = `'use strict';(() => {
+    const pool = [${repeated20}];
+    const coercer = { toString() { return 'fromToString'; }, valueOf() { return 'fromValueOf'; } };
+    const t1 = \`alpha_template_prefix_\${coercer}_alpha_template_suffix\`;
+    const t2 = \`alpha_template_prefix_\${1}_alpha_template_suffix\`;
+    const t3 = \`alpha_template_prefix_\${2}_alpha_template_suffix\`;
+    const tag = (pieces, val) => pieces.raw[0] + ':' + String(val);
+    const tagged = tag\`alpha_template_prefix_\${coercer}_alpha_template_suffix\`;
+    const shortObj = { sku: 'sku', id: 'id' };
+    const skuHits = ['sku', 'sku', 'sku', 'sku', 'sku', 'sku'];
+    const fr1 = 'unique_keyword_prefix_alpha', fr2 = 'unique_keyword_prefix_beta';
+    function retFrag() { return"unique_keyword_prefix_"; }
+    function caseFrag(k) { switch (k) { case"unique_keyword_prefix_": return 1; default: return 0; } }
+    const directRegexes = [
+      /^[A-Z]{2}$/.test('US'), /^[A-Z]{2}$/.test('CA'), /^[A-Z]{2}$/.test('1'),
+      /^[A-Z]{2}$/.exec('GB')?.[0], /^[A-Z]{2}$/.test('FR'), /^[A-Z]{2}$/.test('DE'),
+    ];
+    const mkRegex = () => /^[A-Z]{2}$/;
+    const r1 = mkRegex(), r2 = mkRegex();
+    r1.lastIndex = 7;
+    r1.tag = 'mutated';
+    const regexCalls = [/^[A-Z]{2}$/.test('US'), /^[A-Z]{2}$/.exec('CA')?.[0]];
+    const globalRegexes = [/a/g, /a/g, /a/g, /a/g, /a/g].map(r => r.test('a'));
+    const nums = [100, 100, 100, 100, 100, 100, 100, 100, 2592000, 2592000, 2592000, 2592000];
+    return JSON.stringify([pool.length, t1, t2, t3, tagged, shortObj, skuHits, retFrag(), caseFrag('unique_keyword_prefix_'),
+      directRegexes, regexCalls, r1 === r2, r2.lastIndex, r2.tag ?? null, globalRegexes, nums]);
+  })()`;
+  const shared = shareLiterals(source, {registry: true});
+  assert.doesNotMatch(shared, /\[__commerceLiteral\d+\]:\s*'sku'/);
+  assert.match(shared, /tag`alpha_template_prefix_/);
+  assert.equal(result(shared), result(source));
+});
+
+test('object shapes, reversed typeof, arrow currying, class constructors, and 2-level chains preserve evaluation order and .name', () => {
+  const source = `(() => {
+    const log = [];
+    const step = (k, v) => (log.push(k), v);
+    class CustomErr extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+    const makeErr = (code, msg) => new CustomErr(code, msg);
+    const errs = [
+      makeErr('E_TOP', 'a'), makeErr('E_TOP', 'b'), makeErr('E_TOP', 'c'),
+      makeErr('E_TOP', 'd'), makeErr('E_TOP', 'e'), makeErr('E_TOP', 'f'),
+      new CustomErr('E_NEW', '1'), new CustomErr('E_NEW', '2'), new CustomErr('E_NEW', '3'),
+      new CustomErr('E_NEW', '4'), new CustomErr('E_NEW', '5'),
+    ];
+    function retObj(x, y) { return{alphaFieldName:step('a',x),constKind:'alpha',betaFieldName:step('b',y)}; }
+    function throwObj(x, y) { try { throw{alphaFieldName:step('c',x),constKind:'alpha',betaFieldName:step('d',y)}; } catch (e) { return e; } }
+    const objs = [retObj(1, 2), throwObj(3, 4), retObj(5, 6), retObj(7, 8)];
+    let alphaFieldName, betaFieldName;
+    ({ alphaFieldName, betaFieldName } = { alphaFieldName: 'd1', betaFieldName: 'd2' });
+    const fnNamed = [
+      { handlerFn: () => 1, tagName: 'a' }, { handlerFn: () => 2, tagName: 'b' },
+      { handlerFn: () => 3, tagName: 'c' }, { handlerFn: class {}, tagName: 'd' },
+    ];
+    function retType(v) { return"string"===typeof v; }
+    const types = [retType('a'), retType('b'), retType('c'), retType(1), 'string' === typeof missingUndecGlobal];
+    const alt = { run(v) { return 'alt:' + v; } };
+    const orig = { run(v) { return 'orig:' + v; } };
+    const holders = Array.from({ length: 5 }, () => ({ sub: orig }));
+    const reads = [
+      holders[0].sub.run(1), holders[1].sub.run(2), holders[2].sub.run(3),
+      holders[3].sub.run(4), holders[4].sub.run(5),
+    ];
+    const h0 = holders[0], h1 = holders[1], h2 = holders[2], h3 = holders[3], h4 = holders[4];
+    const chainPropReads = [h0.sub.run, h1.sub.run, h2.sub.run, h3.sub.run, h4.sub.run].map(f => typeof f);
+    const sideEffects = [
+      h0.sub.run((h0.sub = alt, 5)), h1.sub.run((h1.sub = alt, 6)), h2.sub.run((h2.sub = alt, 7)),
+      h3.sub.run((h3.sub = alt, 8)), h4.sub.run((h4.sub = alt, 9)),
+    ];
+    const optCalls = [
+      h0.sub.run?.(1), h1.sub.run?.(2), h2.sub.run?.(3), h3.sub.run?.(4), h4.sub.run?.(5),
+    ];
+    const sets = [new Set(), new Set([1]), new Set([2]), new Set(), new Set(), new Set([3])];
+    return JSON.stringify([
+      errs.map(e => [e instanceof CustomErr, e.code, e.message]),
+      Object.keys(objs[0]), objs, log, alphaFieldName, betaFieldName,
+      fnNamed.map(x => x.handlerFn.name), types, reads, chainPropReads, sideEffects, optCalls, sets.map(s => [...s]),
+    ]);
+  })()`;
+  const transformed = shareGlobals(shareLiterals(arrowFunctions(shareOperations(source)), {registry: true}));
+  assert.equal(result(transformed), result(source));
+});
+
+test('shareOperations outlines top-level shapes, curries, typeofs, and chains while guarding TDZ, new, NUL keys, Infinity, and optional spreads', () => {
+  const source = `
+    class TopErr extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+    const topMake = (code, msg) => new TopErr(code, msg);
+    const mkShape = (a, b) => ({ longShapeFirstKey: a, constTag: 'fixed', longShapeSecondKey: b });
+    const shapeResults = [mkShape(1, 2), mkShape(3, 4), mkShape(5, 6),
+      { longShapeFirstKey: 7, constTag: 'fixed', longShapeSecondKey: 8 },
+      { longShapeFirstKey: 9, constTag: 'fixed', longShapeSecondKey: 10 },
+      { longShapeFirstKey: 11, constTag: 'fixed', longShapeSecondKey: 12 }];
+    const nulA = [
+      { 'alpha\\0beta': 1, gamma: 2 }, { 'alpha\\0beta': 3, gamma: 4 },
+      { 'alpha\\0beta': 5, gamma: 6 }, { 'alpha\\0beta': 7, gamma: 8 },
+    ];
+    const nulB = { alpha: 1, 'beta\\0gamma': 2 };
+    const infObjs = (() => {
+      const Infinity = 9;
+      return [
+        { longNumberField: 1e999, branchFlag: 1 }, { longNumberField: 1e999, branchFlag: 2 },
+        { longNumberField: 1e999, branchFlag: 3 }, { longNumberField: 1e999, branchFlag: 4 },
+      ];
+    })();
+    const calls = [
+      topMake('E_CODE', '1'), topMake('E_CODE', '2'), topMake('E_CODE', '3'),
+      topMake('E_CODE', '4'), topMake('E_CODE', '5'), topMake('E_CODE', '6'),
+      new TopErr('E_CTOR', 'a'), new TopErr('E_CTOR', 'b'), new TopErr('E_CTOR', 'c'),
+      new TopErr('E_CTOR', 'd'), new TopErr('E_CTOR', 'e'),
+    ];
+    let tdzHits = 0;
+    try { lateLex('E_TDZ', ++tdzHits); } catch {}
+    const lateLex = (code, val) => code + ':' + val;
+    const laterLex = [
+      lateLex('E_TDZ', 1), lateLex('E_TDZ', 2), lateLex('E_TDZ', 3),
+      lateLex('E_TDZ', 4), lateLex('E_TDZ', 5),
+    ];
+    const types = [
+      'string' === typeof 'a', 'string' === typeof 'b', 'string' === typeof 'c',
+      'string' === typeof 'd', 'string' === typeof 1, 'string' === typeof missingUndecGlobal,
+    ];
+    const nestedCtor = { longSub: { C: class { constructor(v) { this.v = v; } } } };
+    const built = [
+      new nestedCtor.longSub.C(1), new nestedCtor.longSub.C(2), new nestedCtor.longSub.C(3),
+      new nestedCtor.longSub.C(4), new nestedCtor.longSub.C(5),
+    ];
+    const parenObj = { longSub: { who() { return this === parenObj.longSub; } } };
+    const parenCalls = [
+      (parenObj.longSub.who)?.(), (parenObj.longSub.who)?.(), (parenObj.longSub.who)?.(),
+      (parenObj.longSub.who)?.(), (parenObj.longSub.who)?.(),
+    ];
+    let optHolder = { get p() { optHolder = null; return 1; } };
+    let optErr = null;
+    try { ({ ...optHolder?.p ? { p: optHolder.p } : {} }); } catch (err) { optErr = err.name; }
+    const okHolder = { p: 1 };
+    const okSpreads = [
+      { ...okHolder?.p ? { p: okHolder.p } : {} }, { ...okHolder?.p ? { p: okHolder.p } : {} },
+      { ...okHolder?.p ? { p: okHolder.p } : {} }, { ...okHolder?.p ? { p: okHolder.p } : {} },
+      { ...okHolder?.p ? { p: okHolder.p } : {} },
+    ];
+    class argument0 { constructor(c, v) { this.c = c; this.v = v; } }
+    const argCols = [
+      new argument0('E_ARG', 1), new argument0('E_ARG', 2), new argument0('E_ARG', 3),
+      new argument0('E_ARG', 4), new argument0('E_ARG', 5),
+    ];
+    const sets = [new Set(), new Set(), new Set(), new Set(), new Set(), new Set()];
+    JSON.stringify([shapeResults, nulA, Object.keys(nulB), infObjs, calls, tdzHits, laterLex, types,
+      built.map(x => x.v), parenCalls, optErr, okSpreads, argCols, sets.length]);
+  `;
+  const outlined = shareOperations(source);
+  assert.match(outlined, /__commerceOperation\d+=/);
+  assert.match(outlined, /__commerceOperation\d+=\w+=>typeof \w+===/);
+  assert.equal(result(outlined), result(source));
+});
+
+test('guards cover prototype chains, new access/curry shapes, destructuring mutations, globals, protected strings, escapes, ASI, and 1e999', async () => {
+  const opSource = `
+    function ProtoCtor() { this.ok = 1; }
+    const protoChecks = [
+      ProtoCtor.prototype.constructor === ProtoCtor,
+      ProtoCtor.prototype.constructor === ProtoCtor,
+      ProtoCtor.prototype.constructor === ProtoCtor,
+      ProtoCtor.prototype.constructor === ProtoCtor,
+      ProtoCtor.prototype.constructor === ProtoCtor,
+      ProtoCtor.prototype.constructor === ProtoCtor,
+    ];
+    const __commerceOperati\\u006fn0 = 42;
+    class arg\\u0075ment0 { constructor(c, v) { this.c = c; this.v = v; } }
+    const escapedCols = [
+      new arg\\u0075ment0('E_ESC', 1), new arg\\u0075ment0('E_ESC', 2), new arg\\u0075ment0('E_ESC', 3),
+      new arg\\u0075ment0('E_ESC', 4), new arg\\u0075ment0('E_ESC', 5),
+    ];
+    const h = { registry: { ctors: { K: class { constructor(v) { this.v = v; } } } } };
+    const ctorReads = [
+      h.registry.ctors.K, h.registry.ctors.K, h.registry.ctors.K,
+      h.registry.ctors.K, h.registry.ctors.K, new h.registry.ctors['K'](42).v,
+    ];
+    class OuterFactory {
+      constructor(kind, n) {
+        return class { constructor() { this.val = kind + ':' + n; } };
+      }
+    }
+    const nestedNews = [
+      new new OuterFactory('kind', 1)().val, new new OuterFactory('kind', 2)().val,
+      new new OuterFactory('kind', 3)().val, new new OuterFactory('kind', 4)().val,
+      new new OuterFactory('kind', 5)().val,
+    ];
+    class PropFactory {
+      constructor(kind) {
+        this.K = class { constructor() { this.kind = kind; } };
+      }
+    }
+    const propNews = [
+      new new PropFactory('pk').K().kind, new new PropFactory('pk').K().kind,
+      new new PropFactory('pk').K().kind, new new PropFactory('pk').K().kind,
+      new new PropFactory('pk').K().kind,
+    ];
+    let swapFn = (code, v) => code + ':1:' + v;
+    const beforeSwap = [
+      swapFn('E_SWAP', 1), swapFn('E_SWAP', 2), swapFn('E_SWAP', 3),
+      swapFn('E_SWAP', 4), swapFn('E_SWAP', 5),
+    ];
+    ({ swapFn } = { swapFn: (code, v) => code + ':2:' + v });
+    const afterSwap = swapFn('E_SWAP', 6);
+    async function probeVarOrder() {
+      try {
+        return varLateFn('E_VAR', await Promise.resolve(7));
+      } catch (err) {
+        return err.name;
+      }
+    }
+    const varOrderPromise = probeVarOrder();
+    var varLateFn = (k, v) => k + ':' + v;
+    const varSyncCalls = [
+      varLateFn('E_VAR', 1), varLateFn('E_VAR', 2), varLateFn('E_VAR', 3),
+      varLateFn('E_VAR', 4), varLateFn('E_VAR', 5), varLateFn('E_VAR', 6),
+    ];
+    const asiLeft = 1
+    'string' === typeof asiLeft;
+    const asiTypes = [
+      'string' === typeof 'a', 'string' === typeof 'b', 'string' === typeof 'c',
+      'string' === typeof 'd', 'string' === typeof 'e', 'string' === typeof missingAsiGlobal,
+    ];
+    export const opOut = (async () => JSON.stringify([
+      __commerceOperati\\u006fn0, protoChecks, new ProtoCtor().ok, escapedCols.length,
+      ctorReads[5], nestedNews, propNews, beforeSwap, afterSwap, await varOrderPromise,
+      varSyncCalls, asiTypes,
+    ]))();
+  `;
+  const outlined = shareOperations(opSource);
+  assert.match(outlined, /\.prototype\.constructor/);
+  assert.match(outlined, /__commerceOperation_\d+=/);
+  const runModule = async code => (await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))).opOut;
+  assert.equal(await runModule(outlined), await runModule(opSource));
+  const lowered = arrowFunctions(outlined);
+  assert.match(lowered, /function ProtoCtor\(/);
+  assert.equal(await runModule(lowered), await runModule(opSource));
+
+  const globalsSource = `(() => {
+    const setArgCounts = [];
+    const OrigSet = globalThis.Set;
+    const OrigCeil = Math.ceil;
+    globalThis.Set = new Proxy(OrigSet, {
+      construct(target, args, newTarget) {
+        setArgCounts.push(args.length);
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    class SubArray extends Array {}
+    try {
+      const s0 = [new Set(), new Set(), new Set(), new Set(), new Set(), new Set()];
+      const nestedSet = [...new new Set().constructor([7])];
+      const s1 = [new Set('a'), new Set('b'), new Set('c'), new Set('d'), new Set('e'), new Set('f')];
+      const holder = { Math };
+      const beforeCeil = [Math.ceil(1.2), Math.ceil(2.2), Math.ceil(3.2), Math.ceil(4.2), Math.ceil(5.2)];
+      holder.Math.ceil = () => 77;
+      const afterAliasCeil = [Math.ceil(1.2), Math.ceil(2.2)];
+      Object.assign(Math, { ceil: () => 88 });
+      const afterAssignCeil = [Math.ceil(1.2), Math.ceil(2.2)];
+      const arrs = [
+        Array.from([1]), Array.from([2]), Array.from([3]), Array.from([4]),
+        Array.from([5]), Array.from.call(SubArray, [9]) instanceof SubArray,
+      ];
+      return JSON.stringify([s0.length, nestedSet, s1.length, setArgCounts, beforeCeil, afterAliasCeil, afterAssignCeil, arrs]);
+    } finally {
+      globalThis.Set = OrigSet;
+      Math.ceil = OrigCeil;
+    }
+  })()`;
+  const opGlob = shareOperations(globalsSource);
+  assert.match(opGlob, /__commerceOperation\d+=\(\)=>new Set\(\)/);
+  assert.match(opGlob, /__commerceOperation\d+=value=>new Set\(value\)/);
+  assert.doesNotMatch(opGlob, /__commerceOperation\d+=Math\.ceil/);
+  assert.doesNotMatch(opGlob, /__commerceOperation\d+=Array\.from/);
+  assert.equal(result(opGlob), result(globalsSource));
+
+  const repeatedStrings = Array.from({length: 10}, (_, i) => `${JSON.stringify('stock.pack_extra_' + i)},${JSON.stringify('stock.pack_extra_' + i)}`).join(',');
+  const literalSource = `'use strict';
+    const Infinity = 7;
+    const poolSeed = [${repeatedStrings}];
+    const protectedTerms = [
+      'stock.pack_all', 'stock.pack_all', 'stock.pack_all', 'stock.pack_all',
+      'stock.pack_all_alpha', 'stock.pack_all_beta', 'stock.pack_all_gamma',
+      '/quotes', '/quotes', 'prefix_/quotes_suffix', 'prefix_/quotes_other',
+      '/redemptions', '/redemptions', 'prefix_/redemptions_suffix', 'prefix_/redemptions_other',
+      'coupons:checkout', 'coupons:checkout', 'prefix_coupons:checkout_a', 'prefix_coupons:checkout_b',
+    ];
+    const asiVal = 1
+    'asi_fragment_prefix_alpha_one'.length + 'asi_fragment_prefix_alpha_two'.length;
+    const asiMore = ['asi_fragment_prefix_beta_one', 'asi_fragment_prefix_beta_two',
+      'asi_literal_repeat_token_xyz'.length, 'asi_literal_repeat_token_xyz'.length,
+      'asi_literal_repeat_token_xyz'.length, 'asi_literal_repeat_token_xyz'.length];
+    const asiLit = 1
+    'asi_literal_repeat_token_xyz'.length;
+    const delNulls = [delete null, delete (null), delete null, delete null, delete null];
+    const infinities = [
+      1e999, 1e999, 1e999, 1e999, 1e999,
+      1e999, 1e999, 1e999, 1e999, 1e999,
+    ];
+    export const litOut = JSON.stringify([poolSeed.length, protectedTerms, asiVal, asiMore, asiLit, delNulls, infinities.map(x => [x === 7, x > 1e308])]);
+  `;
+  const litShared = shareLiterals(literalSource, {registry: true});
+  for (const marker of ['stock.pack_all', '/quotes', '/redemptions', 'coupons:checkout']) {
+    assert.ok(litShared.includes(marker), marker);
+  }
+  const runLitModule = async code => (await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))).litOut;
+  assert.equal(await runLitModule(litShared), await runLitModule(literalSource));
+});
+
+test('hoistPureLetBeforeVar only reorders pure arrow helper lets and preserves determinism', async () => {
+  const unsafe = `let h={get x(){return f()}};var f=()=>1;let __commerceOperation0=h.x;__commerceOperation0`;
+  assert.equal(hoistPureLetBeforeVar(unsafe), unsafe);
+  const impureVar = `let __commerceOperation0=()=>1;var bad=late();let __commerceOperation1=()=>1;function late(){return 1}`;
+  assert.equal(hoistPureLetBeforeVar(impureVar), impureVar);
+
+  const source = `'use strict';
+    const wrap = (a, b) => ({ firstKey: a, kindTag: 'fixed', secondKey: b });
+    function run(k) {
+      function inner(v) { return wrap(k, v); }
+      return inner('repeated_determinism_token_' + k);
+    }
+    const vals = [run('repeated_determinism_alpha'), run('repeated_determinism_alpha'), run('repeated_determinism_beta'),
+      run('repeated_determinism_beta'), wrap(1, 2), wrap(3, 4), wrap(5, 6),
+      typeof run === 'function', typeof run === 'function', typeof run === 'function',
+      typeof run === 'function', typeof run === 'function'];
+    export const resultValue = JSON.stringify(vals);`;
+  const runOnce = async () => {
+    const c1 = await transform(source, {loader: 'js', format: 'esm', target: 'esnext', minify: true, legalComments: 'none'});
+    const m1 = hoistPureLetBeforeVar(arrowFunctions(shareOperations(c1.code)));
+    const c2 = await transform(m1, {loader: 'js', format: 'esm', target: 'esnext', minify: true, legalComments: 'none'});
+    return shareGlobals(shareLiterals(c2.code, {registry: true}));
+  };
+  const first = await runOnce();
+  const second = await runOnce();
+  assert.equal(first, second);
+  const runModule = async code => (await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))).resultValue;
+  assert.equal(await runModule(first), await runModule(source));
 });
