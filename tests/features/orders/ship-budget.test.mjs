@@ -121,17 +121,17 @@ test('variants that share a parent keep their own options and updated weights, a
   catalog.records.set('tee-pdf', child('tee-pdf', 'pdf', 'digital'));
   catalog.records.set('orphan', { recordKind: 'catalog-item', itemId: 'orphan', fulfillment: 'physical', weightOz: 9, variantProductId: 'missing-parent',
     variantSelections: [{ optionId: 'size', valueId: 'm' }] });
-  const chose = (catalogItemId, valueId, valueLabel) => ({ schema: 'dinkuskit.commerce.checkout-variant-selection/v1', productId: 'tee', catalogItemId, fulfillment: 'physical',
+  const chose = (catalogItemId, valueId, valueLabel, fulfillment = 'physical') => ({ schema: 'dinkuskit.commerce.checkout-variant-selection/v1', productId: 'tee', catalogItemId, fulfillment,
     selections: [{ optionId: 'size', optionLabel: 'Size', valueId, valueLabel }] });
   const order = paid('ord-tees', [line('tee-l', 'Wrong Turn Tee'), line('tee-s', 'Wrong Turn Tee'), line('tee-l', 'Wrong Turn Tee'), line('tee-pdf', 'Wrong Turn Tee'), line('gone', 'Gone Hat'), line('orphan', 'Orphan Tee')], {
-    variantSelections: [chose('tee-l', 'l', 'L'), chose('tee-s', 's', 'S'), chose('tee-pdf', 'pdf', 'PDF')],
+    variantSelections: [chose('tee-l', 'l', 'L'), chose('tee-s', 's', 'S'), chose('tee-pdf', 'pdf', 'PDF', 'digital')],
   });
   const { orders } = await keptOrders(calls, order);
   const { state, connection } = ship();
   calls.on = true;
   await syncShip(orders, connection, shipCatalogLookup(catalog));
   assert.equal(calls.kinds.includes('catalog.get'), false);
-  assert.deepEqual(calls.batches, [['tee-l', 'tee-s', 'tee-pdf', 'gone', 'orphan'], ['tee', 'missing-parent']]);
+  assert.deepEqual(calls.batches, [['tee-l', 'tee-s', 'gone', 'orphan'], ['tee', 'missing-parent']]);
   assert.deepEqual(state.sent[0].lines.map(sent => [sent.catalogItemId, sent.options, sent.weightOz]), [
     ['tee-l', 'Size: L', 8.25], ['tee-s', 'Size: S', 4.5], ['tee-l', 'Size: L', 8.25], ['gone', undefined, undefined], ['orphan', undefined, undefined],
   ]);

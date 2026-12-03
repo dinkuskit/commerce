@@ -37,6 +37,7 @@ export type ShipItemLookup = ((catalogItemId: string) => Promise<ShipItemFacts |
 };
 
 async function loadShipItems(item: ShipItemLookup, ids: readonly string[]): Promise<ReadonlyMap<string, ShipItemFacts | null>> {
+  if (!ids.length) return new Map();
   if (item.getMany) {
     const rows = await item.getMany(ids);
     return new Map(ids.map(id => [id, rows.get(id) ?? null]));
@@ -99,14 +100,17 @@ export async function syncShip(collection: OrdersCollection, ship: ShipConnectio
     if (!facts.shipTo || record.shipPin || record.shipVersion === facts.version) return;
     if (!room--) return false;
     const lines = [];
-    // One lookup for this order's distinct items, not one storage read per paid line.
-    const loaded = await loadShipItems(item, [...new Set(record.paidOrder.lines.map(line => line.catalogItemId))]);
-    for (const { catalogItemId, name, quantity, unitPrice } of record.paidOrder.lines) {
-      // Digital items never go in the box; an item since removed from the catalog goes without a weight.
-      // Each line carries what the shopper paid for one of it, for insurance and packing slips, and the
-      // options they chose ("Size: M"), the same text as the order page, so two sizes never look alike.
-      const found = loaded.get(catalogItemId) ?? null, options = cut(lineOptions(record.paidOrder, catalogItemId));
-      if (found?.physical !== false) lines.push({ catalogItemId, name: oneLine(name), quantity, unitPrice, ...(options ? { options } : {}), ...(found?.weightOz ? { weightOz: found.weightOz } : {}) });
+    // The paid variant decides what goes in the box. An already-digital line needs no catalog read.
+    const candidates = record.paidOrder.lines.map(line => ({
+      line, fulfillment: record.paidOrder.variantSelections?.find(choice => choice.catalogItemId === line.catalogItemId)?.fulfillment,
+    })).filter(({ fulfillment }) => fulfillment !== "digital");
+    // Keep one lookup for distinct candidates. Catalog still supplies current weight and legacy fulfillment.
+    const loaded = await loadShipItems(item, [...new Set(candidates.map(({ line }) => line.catalogItemId))]);
+    for (const { line: { catalogItemId, name, quantity, unitPrice }, fulfillment } of candidates) {
+      const found = loaded.get(catalogItemId);
+      if (fulfillment !== "physical" && found?.physical === false) continue;
+      const options = cut(lineOptions(record.paidOrder, catalogItemId));
+      lines.push({ catalogItemId, name: oneLine(name), quantity, unitPrice, ...(options ? { options } : {}), ...(found?.weightOz ? { weightOz: found.weightOz } : {}) });
     }
     // What people typed (the address, item names, carrier and tracking number) goes as one line, and an
     // address field, carrier or tracking number with nothing left is left out. The order keeps what was typed.

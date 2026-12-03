@@ -59,9 +59,12 @@ Each sync, in order (`src/features/orders/ship.ts`):
    it does not serve) and Orders waits for the order's next change; anything
    else is retried by the next sync. Orders records the version Ship took
    beside its copy (`shipVersion`) without raising the order's version.
-   Fulfillment and the current weight of that order's distinct items, including
-   each variant's parent, are read together (`storage.getMany`, split under
-   D1's bound-parameter limit). A removed item still ships without a weight.
+   The paid variant's saved fulfillment determines which line goes in the box.
+   Saved digital lines need no catalog lookup. The remaining distinct items
+   and any variant parents are read in batches (`storage.getMany`, split under
+   D1's bound-parameter limit) for current weight and for the fulfillment of
+   older lines without a saved choice. A removed item still ships without a weight
+   unless the paid variant was digital.
 
 ```json
 {
