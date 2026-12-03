@@ -1492,6 +1492,31 @@ test('Connect through the compiled runtime saves the approved key encrypted, and
   assert.ok(seen.every(call => call.authorization !== 'Bearer ' + late && !call.text.includes(late)), 'the late key is never sent anywhere');
 });
 
+test('fresh phone requirements tell an existing cart shopper how to correct checkout', async t => {
+  const state = await runtimeFixture();
+  t.after(() => state.close());
+  const prepared = await state.invoke(PREPARE);
+  assert.equal(prepared.contactRequirements.requirePhoneNumber, false);
+  const token = prepared.capability.capability;
+  await saveMerchantStoreSettings(state.settings, {
+    expectedRevision: null, storeCountry: 'US', requirePhoneNumber: true,
+  });
+
+  const refused = await state.invoke(START, basket, token);
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error.code, 'INVALID_CART');
+  assert.equal(refused.error.message, 'Checkout phone number is required');
+  assert.equal((await state.cartRecords()).flatMap(record => record.attempts).length, 0);
+  assert.equal(state.requests.length, 0);
+
+  const corrected = await state.invoke(START, {
+    ...basket, contact: { ...basket.contact, phone: '+1 (202) 555-0142' },
+  }, token);
+  assert.equal(corrected.ok, true);
+  assert.equal(corrected.checkout.state, 'pending');
+  assert.equal(state.requests.length, 1);
+});
+
 test('country-rejected start recovers through read-only prepared status on the same capability', async t => {
   const state = await runtimeFixture();
   t.after(() => state.close());

@@ -86,7 +86,9 @@ address is required (`DELIVERY_REQUIRED`) and its country must be one of
 a physical basket is refused. The US region check follows country eligibility.
 These checks happen before any attempt is written, stock is reserved or
 Payments is called, and the guest routes answer `INVALID_CART` with that
-message. A digital-only basket keeps no address even when one was sent. There
+message. When a new attempt lacks a required phone, `INVALID_CART` says the
+phone number is required, even if the cart was prepared before the setting
+changed. A digital-only basket keeps no address even when one was sent. There
 is no store setting for this; local pickup, if added later, is a shopper choice
 under a new decision.
 
