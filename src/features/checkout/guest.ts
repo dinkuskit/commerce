@@ -167,8 +167,8 @@ function mapCheckoutError(error: unknown): never {
   if (error instanceof GuestCheckoutError) throw error;
   if (error instanceof CheckoutContactError) {
     if (error.code === "REQUIREMENTS_UNAVAILABLE") fail("UNAVAILABLE");
-    // Address problems say what to fix; other contact problems stay generic.
-    if (/^(DELIVERY|BILLING)_/.test(error.code)) fail("INVALID_CART", error.message);
+    // Name the missing phone even when the cart was prepared before the store required it.
+    if (error.code === "PHONE_REQUIRED" || /^(DELIVERY|BILLING)_/.test(error.code)) fail("INVALID_CART", error.message);
     fail("INVALID_CART");
   }
   const message = error instanceof Error ? error.message : "";
