@@ -303,6 +303,8 @@ function prefixedFields<T>(values: Record<string, unknown>, prefix: string, read
 
 async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Promise<BlockResponse> {
   let committed: { id: string; message: string } | undefined;
+  let skuSaved = false;
+  const saveProblem = (reason: string) => skuSaved ? "SKU saved. " + reason : reason;
   let input: Record<string, unknown> = {};
   let values: Record<string, unknown> = {};
   /** The feed toggles as submitted, when the form had them: the channels switched on. */
@@ -349,8 +351,11 @@ async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Pr
       // before anything is saved, so the refilled form's revision still holds. A changed SKU moves the fence on, so the
       // price save that follows is bound to the record this request just wrote.
       const fenceOf = (revision: unknown, sku?: string) => typeof revision === "string" ? { revision, sku } : undefined;
-      const resku = (id: string, current: string, fence?: { revision: string }) =>
-        values.sku !== undefined && text(values.sku).trim().toUpperCase() !== current && changeCatalogItemSku(store.catalog, id, values.sku, unique(ctx), fence);
+      const resku = async (id: string, current: string, fence?: { revision: string }) => {
+        if (values.sku !== undefined && text(values.sku).trim().toUpperCase() !== current) {
+          skuSaved = await changeCatalogItemSku(store.catalog, id, values.sku, unique(ctx), fence);
+        }
+      };
       if (action.startsWith("save:")) {
         const [id, revision] = tail(action.slice(5)), fence = fenceOf(revision);
         const item = await store.catalog.get(id);
@@ -366,8 +371,9 @@ async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Pr
         const saved = await saveCatalogProductPrices(store, admitV1CatalogPriceSaveInput(payload, wasManaged));
         if (saved.saved) committed = { id, message: saved.regular ? "Product saved" : NO_PRICE };
         const typed = values.sku === undefined ? {} : { sku: text(values.sku) };
-        return { ...await product(ctx, id, { ...saved, ...typed, ...(!saved.saved && channels ? { feedChannels: channels } : {}) }),
-          toast: toastMessage(!saved.saved ? "error" : saved.regular ? "success" : "info", saved.message ?? (saved.regular ? "Product saved" : NO_PRICE)) };
+        const feedback = !saved.saved && skuSaved ? saveProblem(saved.message ?? NO_PRICE) : saved.message;
+        return { ...await product(ctx, id, { ...saved, ...typed, message: feedback, ...(!saved.saved && channels ? { feedChannels: channels } : {}) }),
+          toast: toastMessage(!saved.saved ? "error" : saved.regular ? "success" : "info", feedback ?? (saved.regular ? "Product saved" : NO_PRICE)) };
       }
       if (action.startsWith("ids:")) {
         const id = action.slice(4);
@@ -456,10 +462,10 @@ async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Pr
       note("Saved. Reload the product."),
       actionsBlock(button("Reload product", "open", committed.id)),
     ] };
+    const failure = saveProblem(message(error));
     if (error instanceof CatalogError && error.code === "SAVE_OUTCOME_UNKNOWN") return {
-      toast: toastMessage("info", error.message), blocks: [note(error.message)],
+      toast: toastMessage("info", failure), blocks: [note(failure)],
     };
-    const failure = message(error);
     // A refused media choice returns the clerk to the pictures with the reason; stored values are unchanged.
     if (input.type === "block_action" && /^media\.(use|clear|remove|up)$/.test(String(input.action_id))) {
       const v = input.value as { t?: unknown; id?: unknown } | null;
