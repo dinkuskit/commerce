@@ -12,6 +12,7 @@ const STATUS_BY_CODE: Record<GuestCheckoutErrorCode, number> = {
   PAYMENTS_UNAVAILABLE: 503,
   PRODUCT_UNAVAILABLE: 409,
   RETRY_REQUIRED: 409,
+  REVIEWED_CART_MISMATCH: 409,
   UNAVAILABLE: 503,
 };
 
@@ -26,6 +27,7 @@ const MESSAGE_BY_CODE: Record<GuestCheckoutErrorCode, string> = {
   PAYMENTS_UNAVAILABLE: "Payments are unavailable",
   PRODUCT_UNAVAILABLE: "Product unavailable",
   RETRY_REQUIRED: "Retry requires the released attempt identity",
+  REVIEWED_CART_MISMATCH: "Your cart changed. Review your cart and try checkout again.",
   UNAVAILABLE: "Checkout is unavailable",
 };
 

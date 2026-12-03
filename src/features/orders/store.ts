@@ -247,7 +247,8 @@ export async function listOrders(collection: Pick<OrdersCollection, "query">): P
   return orders.sort((a, b) => later(b.paidOrder.orderId, a.paidOrder.orderId));
 }
 
-type OrdersWhere = Record<string, string | null | { gt: string }>;
+type OrdersWhere = Record<string, string | null | { gt?: string; lt?: string }>;
+export type OrdersCursor = { kind: "p" | "l"; key: string };
 
 /**
  * Visits kept orders through the paidKey index, newest payment first (or oldest with "asc"), 100 a read, until visit
@@ -263,11 +264,46 @@ export async function walkOrders(collection: Pick<OrdersCollection, "query">, vi
 }
 
 /** One page of kept orders from offset in walkOrders order, and how many match; never reads past the page. */
-export async function pageOrders(collection: Pick<OrdersCollection, "query" | "count">, offset: number, where?: OrdersWhere, size = 25, order?: "asc"): Promise<{ orders: OrderRecord[]; total: number }> {
+export async function pageOrders(collection: Pick<OrdersCollection, "query" | "count">, offset: number, where?: OrdersWhere, size = 25, order?: "asc" | "desc"): Promise<{ orders: OrderRecord[]; total: number }> {
   const orders: OrderRecord[] = [];
   let skip = offset;
   await walkOrders(collection, record => skip-- > 0 || orders.push(record) < size, where, order);
   return { orders, total: await collection.count(where) };
+}
+
+/**
+ * One page of kept orders after an optional keyset anchor in walkOrders order, plus total and hasMore.
+ * Modern paidKey orders seek directly by range query; legacy orders without paidKey bridge cleanly across the boundary.
+ */
+export async function cursorPageOrders(
+  collection: Pick<OrdersCollection, "query" | "count">,
+  where: OrdersWhere | undefined,
+  size: number,
+  order: "asc" | "desc",
+  after?: OrdersCursor,
+): Promise<{ orders: OrderRecord[]; total: number; hasMore: boolean }> {
+  const need = size + 1;
+  const desc = order === "desc";
+  const rows: OrderRecord[] = [];
+  const take = (items: { id: string; data: OrderRecord }[]) => {
+    for (const item of items) rows.push(rows.length < size ? checkOrder(item) : item.data);
+  };
+  if (!after) {
+    take((await collection.query({ ...(where && { where }), orderBy: { paidKey: order }, limit: need })).items);
+  } else if (after.kind === "p") {
+    take((await collection.query({ where: { ...where, paidKey: desc ? { lt: after.key } : { gt: after.key } }, orderBy: { paidKey: order }, limit: need })).items);
+    if (!desc && rows.length < need) {
+      take((await collection.query({ where: { ...where, paidKey: null }, orderBy: { paidKey: "asc" }, limit: need - rows.length })).items);
+    }
+  } else {
+    await walkOrders(collection, record => {
+      if ((desc ? record.paidOrder.orderId < after.key : record.paidOrder.orderId > after.key) && rows.push(record) >= need) return false;
+    }, { ...where, paidKey: null }, order);
+    if (desc && rows.length < need) {
+      take((await collection.query({ where: { ...where, paidKey: { gt: "" } }, orderBy: { paidKey: "desc" }, limit: need - rows.length })).items);
+    }
+  }
+  return { orders: rows.slice(0, size), total: await collection.count(where), hasMore: rows.length > size };
 }
 
 /** Sorts the later of two strings first. */

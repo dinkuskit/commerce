@@ -2,7 +2,7 @@ import { wholeEpochSeconds } from "../../shared/clock.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { catalogItemIdOf, isRecord, jsonBytes, sortedKeys } from "../../shared/record.js";
 import { failGuestCheckout as fail, GuestCheckoutError, guestCheckoutErrorMessage } from "./errors.js";
-import { cartInput, currentAttempt, startCheckout, reconcileCheckout } from "./orchestrate.js";
+import { cartInput, currentAttempt, startCheckout, reconcileCheckout, REVIEW_TOKEN_PATTERN } from "./orchestrate.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
 import { resolveCatalogVariantMember, variantSelections } from "../catalog/kernel/index.js";
 import { authorizeGuestCapability, CART_SECONDS, fenceCartKey, mintGuestCapability, readGuestCapabilityHeader } from "./capability.js";
@@ -41,10 +41,12 @@ export function admitGuestCheckoutPrepareInput(raw: unknown): void {
 /** Checkout starts from the cart record; the browser sends no lines (commerce-server-cart-20261113). */
 /** `news`: the shopper ticked "Email me with news and offers" (commerce-abandoned-cart-email-20261122). */
 /** `addons`: only the store's own code sends add-on answers, through the add-ons door (commerce-addons-door-20261124). */
+/** `reviewToken`: the shopper's review fingerprint; omitted keeps pre-upgrade storefronts working, malformed is refused. */
 export function admitGuestCheckoutStartInput(raw: unknown, door?: boolean): void {
-  const { news, ...input } = asObject(raw);
-  if (news !== undefined && news !== true ||
-      !["", "contact", ...(door ? ["addons", "addons,contact"] : [])].includes(sortedKeys(input))) fail("INVALID_CART");
+  const { news, reviewToken, ...input } = asObject(raw);
+  if (news !== undefined && news !== true) fail("INVALID_CART");
+  if (reviewToken !== undefined && (typeof reviewToken !== "string" || !REVIEW_TOKEN_PATTERN.test(reviewToken))) fail("INVALID_CART");
+  if (!["", "contact", ...(door ? ["addons", "addons,contact"] : [])].includes(sortedKeys(input))) fail("INVALID_CART");
 }
 
 /** A shopper who stopped cart reminder emails is kept by their email's hash. */
@@ -170,6 +172,7 @@ function mapCheckoutError(error: unknown): never {
     fail("INVALID_CART");
   }
   const message = error instanceof Error ? error.message : "";
+  if (/Reviewed cart mismatch/i.test(message)) fail("REVIEWED_CART_MISMATCH");
   if (/Invalid cart|Invalid quantity|Zero-total/i.test(message)) fail("INVALID_CART");
   if (/frozen/i.test(message)) fail("CHECKOUT_FROZEN");
   if (/Retry requires/i.test(message)) fail("RETRY_REQUIRED");
@@ -287,7 +290,7 @@ export async function startGuestCheckout(
 ): Promise<GuestCheckoutResult> {
   try {
     admitGuestCheckoutStartInput(input, door);
-    const { news, ...rest } = input as Record<string, unknown>;
+    const { news, reviewToken, ...rest } = input as Record<string, unknown>;
     const authorized = await authorizeGuestCapability(
       runtime,
       readGuestCapabilityHeader(headers),
@@ -310,6 +313,7 @@ export async function startGuestCheckout(
       true,
       { remindAt: String(currentNow + 36_000), news: news as true | undefined },
       record => fenceCartKey(authorized, record, currentNow),
+      reviewToken as string | undefined,
     );
     return projected(authorized.capabilityId, attempt, currentNow);
   } catch (error) {
