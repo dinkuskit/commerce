@@ -21,6 +21,16 @@ function publicPricing(pricing: CheckoutPricingSnapshot) {
   });
 }
 
+type OptionsSource = Pick<CheckoutAttempt, "variantSelections">;
+function projectedOptions(source: OptionsSource): OptionsSource {
+  return source.variantSelections ? { variantSelections: structuredClone(source.variantSelections) } : {};
+}
+
+type PricingSource = { pricing?: CheckoutPricingSnapshot };
+function projectedPricing(source: PricingSource) {
+  return source.pricing ? { pricing: publicPricing(source.pricing) } : {};
+}
+
 function linesOf(attempt: CheckoutAttempt | undefined): GuestCheckoutLine[] {
   return (attempt?.payment.lines ?? []).map((line) => ({
     catalogItemId: line.catalogItemId,
@@ -81,12 +91,12 @@ export function projectGuestCheckout(
   const lines = linesOf(attempt);
   const paid = attempt.phase === "paid" && attempt.order
     ? {
-        ...(attempt.order.variantSelections ? { variantSelections: structuredClone(attempt.order.variantSelections) } : {}),
+        ...projectedOptions(attempt.order),
         orderId: attempt.order.orderId,
         receiptId: attempt.order.receiptId,
         lines,
         total: attempt.order.total,
-        ...(attempt.order.pricing ? { pricing: publicPricing(attempt.order.pricing) } : {}),
+        ...projectedPricing(attempt.order),
         // Only the cart key's holder reads this (commerce-thank-you-contact-20261113).
         contact: attempt.order.contactSnapshot?.contact,
         test: attempt.order.mode !== "live",
@@ -105,10 +115,10 @@ export function projectGuestCheckout(
     schema: GUEST_CHECKOUT_PROJECTION_SCHEMA,
     state: stateOf(attempt),
     attemptId: attempt.attemptId,
-    ...(attempt.variantSelections ? { variantSelections: structuredClone(attempt.variantSelections) } : {}),
+    ...projectedOptions(attempt),
     lines,
     total: attempt.payment.total,
-    ...(attempt.payment.pricing ? { pricing: publicPricing(attempt.payment.pricing) } : {}),
+    ...projectedPricing(attempt.payment),
     redirectUrl,
     order: paid,
     retryAfter: attempt.phase === "released" ? attempt.attemptId : null,

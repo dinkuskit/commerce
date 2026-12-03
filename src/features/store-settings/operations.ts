@@ -3,6 +3,7 @@ import type { PluginContext } from "emdash";
 
 import { DEFAULT_SETTINGS, normalizeSettingsInput, normalizeStoredSettings } from "./normalize.js";
 import {
+  invalidStoreSettings,
   MERCHANT_STORE_SETTINGS_KEY,
   StoreSettingsError,
   type MerchantStoreSettings,
@@ -45,10 +46,10 @@ export async function saveMerchantStoreSettings(
   raw: SaveMerchantStoreSettingsInput,
 ): Promise<VersionedMerchantStoreSettings> {
   if (!isRecord(raw)) {
-    throw new StoreSettingsError("INVALID_INPUT", "settings input must be an object");
+    invalidStoreSettings("settings input must be an object");
   }
   if (typeof raw.expectedRevision !== "string" && raw.expectedRevision !== null) {
-    throw new StoreSettingsError("INVALID_INPUT", "expectedRevision must be an opaque string or null");
+    invalidStoreSettings("expectedRevision must be an opaque string or null");
   }
   const current = await loadMerchantStoreSettings(settings);
   assertCurrentMerchantStoreSettings(current.revision === raw.expectedRevision);

@@ -1,6 +1,6 @@
 import { isRecord } from "../../shared/record.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
-import { CatalogError } from "./errors.js";
+import { catalogFail } from "./errors.js";
 import { normalizeStoredStockManagement } from "../inventory-provider/kernel/index.js";
 import type { CatalogStorageRecord } from "./types.js";
 
@@ -40,12 +40,7 @@ export function admitV1CatalogCreateInput(
   if (allowManageStockMutations) return raw;
   const input = asRecord(raw);
   if (input === null) return raw;
-  if (input.manageStock === true) {
-    throw new CatalogError(
-      "MANAGE_STOCK_UNAVAILABLE",
-      MANAGE_STOCK_UNAVAILABLE_MESSAGE,
-    );
-  }
+  if (input.manageStock === true) catalogFail("MANAGE_STOCK_UNAVAILABLE", MANAGE_STOCK_UNAVAILABLE_MESSAGE);
   return raw;
 }
 
@@ -63,11 +58,6 @@ export function admitV1CatalogPriceSaveInput(
     return rest;
   }
   // No Registry item is managed, so there a change can only be turning it on.
-  if (REGISTRY_BUILD || input.manageStock === true) {
-    throw new CatalogError(
-      "MANAGE_STOCK_UNAVAILABLE",
-      MANAGE_STOCK_UNAVAILABLE_MESSAGE,
-    );
-  }
-  throw new CatalogError("MANAGE_STOCK_UNAVAILABLE", MANAGE_STOCK_LOCKED_MESSAGE);
+  catalogFail("MANAGE_STOCK_UNAVAILABLE",
+    REGISTRY_BUILD || input.manageStock === true ? MANAGE_STOCK_UNAVAILABLE_MESSAGE : MANAGE_STOCK_LOCKED_MESSAGE);
 }

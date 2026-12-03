@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { cancelConnect, cancelKey, connectedTo, connectState, refreshCheckoutSettings, startConnect, storeKey, storeProof } from "../../../dist/features/checkout/registry-connect.js";
+import { composeCheckoutPricing } from "../../../dist/features/checkout/pricing.js";
 import { connectBlocks, finishedConnect } from "../../../dist/admin/connect.js";
 import plugin from "../../../dist/plugin.js";
 import { settingsAdmin } from "../../../dist/admin/settings.js";
@@ -42,6 +43,9 @@ function host({ dinkus = {}, pluginId = "r_gshdrqaldna3r7sn", siteUrl = SITE, co
   };
   return { ctx, kv, calls, saved: () => JSON.parse(stored.get("connection")?.value ?? "{}"), stored };
 }
+const flat = (revision, minor) => checkout({ shipping: { configurationId: "ship-flat", revision, mode: "flat", amount: { currency: "USD", minor } } });
+const gate = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+const until = async (check) => { while (!check()) await new Promise(r => setTimeout(r, 1)); };
 const proof = async (h, input) => {
   const response = await storeProof(input, h.ctx);
   return { status: response.status, body: JSON.parse(response.body.value) };
@@ -172,11 +176,13 @@ test("a key that arrives late for a cancelled Connect is never saved", async () 
 });
 
 test("settings saved while a fetch is on its way are not overwritten by the older answer", async () => {
-  let h;
+  let h, reads = 0;
   const newer = checkout({ shipping: { configurationId: "free", revision: 9, mode: "free" } });
   h = host({ connection: { siteId: SITE_ID, storeKey: KEY }, dinkus: {
     "/api/store-passes": { access_token: "pass.for.settings" },
     "/api/commerce-settings": async () => {
+      reads += 1;
+      if (reads > 1) return new Response(newer);
       // A second fetch (another tab, or the background check) saves newer settings first.
       const current = h.stored.get("installedCheckout");
       await h.ctx.settings.compareAndSet("installedCheckout", current?.revision ?? null, newer);
@@ -185,6 +191,138 @@ test("settings saved while a fetch is on its way are not overwritten by the olde
   } });
   assert.equal(await refreshCheckoutSettings(h.ctx), null);
   assert.equal(h.stored.get("installedCheckout").value, newer);
+  assert.equal(reads, 2, "one bounded re-read confirms the newer saved settings");
+});
+
+// Overlapping Get checkout settings (issue 334): both refreshes fetch while the
+// hosted shipping changes, so the later save conflicts with the earlier one.
+function overlapped(current) {
+  const gates = [];
+  let reads = 0;
+  const h = host({ connection: { siteId: SITE_ID, storeKey: KEY }, dinkus: {
+    "/api/store-passes": { access_token: "pass.for.settings" },
+    "/api/commerce-settings": () => {
+      reads += 1;
+      if (reads > 2) return new Response(current());
+      const held = gate(); gates.push(held); return held.promise;
+    },
+  } });
+  h.stored.set("installedCheckout", { value: flat(1, "100"), revision: "1" });
+  return { h, gates, reads: () => reads };
+}
+const refresh = (h) => refreshCheckoutSettings(h.ctx, { siteId: SITE_ID, key: KEY });
+
+test("overlapping refreshes released older then newer save the newer shipping charge", async () => {
+  let hosted = flat(2, "400");
+  const { h, gates, reads } = overlapped(() => hosted);
+  const first = refresh(h);
+  await until(() => gates.length === 1);
+  hosted = flat(3, "850");
+  const second = refresh(h);
+  await until(() => gates.length === 2);
+  gates[0].resolve(new Response(flat(2, "400")));
+  assert.equal(await first, null);
+  assert.equal(JSON.parse(h.stored.get("installedCheckout").value).shipping.revision, 2);
+  gates[1].resolve(new Response(flat(3, "850")));
+  assert.equal(await second, null, "the conflicting save is retried, not dropped as up to date");
+  assert.equal(h.stored.get("installedCheckout").value, flat(3, "850"));
+  assert.equal(reads(), 3, "two overlapped reads and one bounded re-read");
+  assert.equal(h.calls.filter(c => c.url.endsWith("/api/store-passes")).length, 2, "the re-read reuses the second refresh's settings pass");
+  const shipping = JSON.parse(h.stored.get("installedCheckout").value).shipping;
+  const pricing = await composeCheckoutPricing(
+    [{ catalogItemId: "one", quantity: 1, unitPrice: { currency: "USD", minor: "2400" } }],
+    { pricing: { resolveShippingConfiguration: async () => shipping } });
+  assert.equal(pricing.shipping.revision, 3);
+  assert.equal(pricing.shipping.charge.minor, "850");
+  assert.equal(pricing.finalTotal.minor, "3250", "a later guest checkout sends $24.00 plus the $8.50 charge");
+});
+
+test("overlapping refreshes released newer then older never downgrade the saved shipping", async () => {
+  let hosted = flat(2, "400");
+  const { h, gates, reads } = overlapped(() => hosted);
+  const first = refresh(h);
+  await until(() => gates.length === 1);
+  hosted = flat(3, "850");
+  const second = refresh(h);
+  await until(() => gates.length === 2);
+  gates[1].resolve(new Response(flat(3, "850")));
+  assert.equal(await second, null);
+  gates[0].resolve(new Response(flat(2, "400")));
+  assert.equal(await first, null, "the re-read finds the newer settings already saved");
+  assert.equal(h.stored.get("installedCheckout").value, flat(3, "850"), "the stale answer never overwrites revision 3");
+  assert.equal(reads(), 3);
+});
+
+test("overlapping refreshes with identical answers succeed without an extra re-read", async () => {
+  const { h, gates, reads } = overlapped(() => flat(2, "400"));
+  const first = refresh(h);
+  await until(() => gates.length === 1);
+  const second = refresh(h);
+  await until(() => gates.length === 2);
+  gates[0].resolve(new Response(flat(2, "400")));
+  assert.equal(await first, null);
+  gates[1].resolve(new Response(flat(2, "400")));
+  assert.equal(await second, null);
+  assert.equal(h.stored.get("installedCheckout").value, flat(2, "400"));
+  assert.equal(reads(), 2, "the already-saved identical settings need no re-read");
+});
+
+test("an A->B->A refresh re-checks storage instead of leaving B saved, and a slow stale A never downgrades B", async () => {
+  const a = flat(1, "400"), b = flat(2, "850");
+  // A -> B -> A: storage starts at A, Refresh #2 saves B while Refresh #1 is in flight, hosted reverts to A.
+  let hosted = a;
+  const aba = overlapped(() => hosted);
+  aba.h.stored.set("installedCheckout", { value: a, revision: "1" });
+  const firstAba = refresh(aba.h);
+  await until(() => aba.gates.length === 1);
+  hosted = b;
+  const secondAba = refresh(aba.h);
+  await until(() => aba.gates.length === 2);
+  aba.gates[1].resolve(new Response(b));
+  assert.equal(await secondAba, null);
+  assert.equal(aba.h.stored.get("installedCheckout").value, b);
+  hosted = a;
+  aba.gates[0].resolve(new Response(a));
+  assert.equal(await firstAba, null);
+  assert.equal(aba.h.stored.get("installedCheckout").value, a, "A is saved over B instead of returning early against stale pre-fetch A");
+  assert.equal(aba.reads(), 3, "bounded re-read confirms hosted is A before replacing B");
+  assert.equal(aba.h.calls.filter(c => c.url.endsWith("/api/store-passes")).length, 2, "re-read reuses Refresh #1's pass");
+
+  // Slow A -> B: hosted stays at B while Refresh #1 returns stale A from before B was saved.
+  hosted = b;
+  const slowAb = overlapped(() => hosted);
+  slowAb.h.stored.set("installedCheckout", { value: a, revision: "1" });
+  const firstSlow = refresh(slowAb.h);
+  await until(() => slowAb.gates.length === 1);
+  const secondSlow = refresh(slowAb.h);
+  await until(() => slowAb.gates.length === 2);
+  slowAb.gates[1].resolve(new Response(b));
+  assert.equal(await secondSlow, null);
+  slowAb.gates[0].resolve(new Response(a));
+  assert.equal(await firstSlow, null);
+  assert.equal(slowAb.h.stored.get("installedCheckout").value, b, "re-reading hosted sees B and never downgrades storage back to stale A");
+  assert.equal(slowAb.reads(), 3);
+});
+
+test("a refresh that still conflicts after one re-read reports failure, not up to date", async () => {
+  let h, reads = 0, bumps = 0;
+  h = host({ connection: { siteId: SITE_ID, storeKey: KEY }, dinkus: {
+    "/api/store-passes": { access_token: "pass.for.settings" },
+    "/api/commerce-settings": async () => {
+      reads += 1; bumps += 1;
+      // Another writer saves different settings during every fetch.
+      const current = h.stored.get("installedCheckout");
+      await h.ctx.settings.compareAndSet("installedCheckout", current?.revision ?? null, flat(90 + bumps, "999"));
+      return new Response(flat(reads + 1, "400"));
+    },
+  } });
+  h.stored.set("installedCheckout", { value: flat(1, "100"), revision: "1" });
+  const page = await finishedConnect(h.ctx, { state: "connected", siteId: SITE_ID, key: KEY, finished: true }, true);
+  assert.equal(reads, 2, "the first read and one bounded re-read only");
+  assert.equal(page.toast, undefined, "no success toast for settings that were never confirmed");
+  assert.match(JSON.stringify(page.blocks), /Checkout settings not updated/);
+  assert.notEqual(h.stored.get("installedCheckout").value, flat(2, "400"));
+  assert.notEqual(h.stored.get("installedCheckout").value, flat(3, "400"));
 });
 
 test("the proof route vouches only for the Connect still waiting in the encrypted setting", async () => {
