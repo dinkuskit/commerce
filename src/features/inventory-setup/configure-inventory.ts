@@ -5,11 +5,19 @@ import type {
   CatalogStorageRecord,
 } from "../catalog/kernel/index.js";
 import {
+  ManagedSkuRegistrationError,
   createManagedSkuRegistrationClaimKey,
   createManagedSkuRegistrationClaimPort,
+  normalizeManagedSkuRegistration,
+  normalizeManagedSkuRegistrationRejection,
   normalizeStoredStockManagement,
+  retryManagedSkuRegistration,
   startManagedSkuRegistration,
+  type ManagedSkuRegistration,
   type ManagedStockManagement,
+  type ManagedStockPersistObservation,
+  type PersistManagedStockManagement,
+  type SetupPendingManagedStockManagement,
 } from "../inventory-provider/index.js";
 import { InventorySetupError } from "./errors.js";
 import { loadStoreInventoryConfiguration } from "./store-configuration.js";
@@ -95,11 +103,113 @@ function currentResult(
   return null;
 }
 
+interface CatalogPersistResult {
+  item: CatalogItemRecord;
+  observation?: ManagedStockPersistObservation;
+}
+
+function readRegistration(value: unknown): ManagedSkuRegistration | null {
+  try {
+    return normalizeManagedSkuRegistration(value);
+  } catch (error) {
+    if (error instanceof ManagedSkuRegistrationError) return null;
+    throw error;
+  }
+}
+
+function readClassifiableStock(value: unknown): ManagedStockManagement | null {
+  if (!isRecord(value) || value.mode !== "managed") return null;
+  if (value.status === "setup-required") return { mode: "managed", status: "setup-required" };
+  if (value.status === "setup-pending") {
+    const registration = readRegistration(value.registration);
+    return registration ? { mode: "managed", status: "setup-pending", registration } : null;
+  }
+  if (value.status === "setup-needs-attention") {
+    const registration = readRegistration(value.registration);
+    let rejection: { code: string; message: string } | null = null;
+    try {
+      rejection = normalizeManagedSkuRegistrationRejection(value.rejection);
+    } catch (error) {
+      if (!(error instanceof ManagedSkuRegistrationError)) throw error;
+    }
+    return registration && rejection
+      ? { mode: "managed", status: "setup-needs-attention", registration, rejection }
+      : null;
+  }
+  if (value.status === "active") {
+    if (typeof value.inventorySkuId !== "string" || value.inventorySkuId.trim().length === 0) return null;
+    return { mode: "managed", status: "active", inventorySkuId: value.inventorySkuId.trim() };
+  }
+  if (value.status === "needs-review") {
+    if (!isRecord(value.candidate)) return null;
+    const candidate = value.candidate;
+    if (
+      typeof candidate.inventorySkuId !== "string" || candidate.inventorySkuId.trim().length === 0 ||
+      typeof candidate.sku !== "string" || candidate.sku.trim().length === 0 ||
+      typeof candidate.displayName !== "string" || candidate.displayName.trim().length === 0
+    ) return null;
+    return {
+      mode: "managed",
+      status: "needs-review",
+      candidate: {
+        inventorySkuId: candidate.inventorySkuId.trim(),
+        sku: candidate.sku.trim(),
+        displayName: candidate.displayName.trim(),
+      },
+    };
+  }
+  return null;
+}
+
+function sameRegistration(left: ManagedSkuRegistration, right: ManagedSkuRegistration): boolean {
+  return left.operationId === right.operationId
+    && left.request.poolId === right.request.poolId
+    && left.request.sku === right.request.sku
+    && left.request.displayNameIfNew === right.request.displayNameIfNew;
+}
+
+function classifyStockWrite(
+  currentRaw: unknown,
+  incoming: ManagedStockManagement,
+): ManagedStockPersistObservation | null {
+  const current = readClassifiableStock(currentRaw);
+  if (!current) return null;
+  if (incoming.status === "setup-pending") {
+    if (current.status === "setup-required") return null;
+    if (current.status === "setup-needs-attention") {
+      return current.registration.operationId === incoming.registration.operationId
+        ? { disposition: "current", state: current }
+        : null;
+    }
+    if (current.status === "setup-pending") {
+      return {
+        disposition: sameRegistration(current.registration, incoming.registration)
+          ? "pending-held"
+          : "current",
+        state: current,
+      };
+    }
+    return { disposition: "current", state: current };
+  }
+  if (current.status === "setup-pending" || current.status === "setup-required") return null;
+  return { disposition: "current", state: current };
+}
+
+function keptCatalogItem(
+  item: CatalogItemRecord,
+  observation: ManagedStockPersistObservation,
+): CatalogPersistResult {
+  return {
+    item: { ...item, stockManagement: observation.state },
+    observation,
+  };
+}
+
 async function persistManagedCatalogState(
   storage: InventorySetupStorage["catalog"],
   catalogItemId: string,
   stockManagement: ManagedStockManagement,
-): Promise<CatalogItemRecord> {
+): Promise<CatalogPersistResult> {
   let latest;
   try {
     latest = await storage.getVersioned(catalogItemId);
@@ -115,8 +225,10 @@ async function persistManagedCatalogState(
       return await saveProductData(storage, catalogItemId, (data, item) => {
         if (normalizeStoredStockManagement(item.stockManagement).mode !== "managed")
           setupError("MANAGE_STOCK_REQUIRED", "Manage Stock was disabled before Inventory setup finished");
+        const kept = classifyStockWrite(item.stockManagement, stockManagement);
+        if (kept) return keptCatalogItem(item, kept);
         data.items[catalogItemId] = { ...data.items[catalogItemId], stockManagement };
-        return { ...item, stockManagement };
+        return { item: { ...item, stockManagement } };
       });
     } catch (error) {
       if (error instanceof InventorySetupError) throw error;
@@ -126,6 +238,8 @@ async function persistManagedCatalogState(
   if (normalizeStoredStockManagement(latest.value.stockManagement).mode !== "managed") {
     setupError("MANAGE_STOCK_REQUIRED", "Manage Stock was disabled before Inventory setup finished");
   }
+  const kept = classifyStockWrite(latest.value.stockManagement, stockManagement);
+  if (kept) return keptCatalogItem(latest.value, kept);
   const next: CatalogItemRecord = {
     ...latest.value,
     stockManagement,
@@ -138,9 +252,33 @@ async function persistManagedCatalogState(
       { cause: error });
   }
   if (!applied.applied) {
+    let again;
+    try {
+      again = await storage.getVersioned(catalogItemId);
+    } catch (error) {
+      setupError("STORAGE_UNAVAILABLE", "catalog inventory state update failed",
+        { cause: error });
+    }
+    if (again === null || again.value.recordKind !== "catalog-item") {
+      setupError("CATALOG_ITEM_NOT_FOUND", "catalog item was not found");
+    }
+    if (normalizeStoredStockManagement(again.value.stockManagement).mode !== "managed") {
+      setupError("MANAGE_STOCK_REQUIRED", "Manage Stock was disabled before Inventory setup finished");
+    }
+    const raced = classifyStockWrite(again.value.stockManagement, stockManagement);
+    if (raced) return keptCatalogItem(again.value, raced);
     setupError("STORAGE_UNAVAILABLE", "catalog inventory state update lost to a concurrent write");
   }
-  return next;
+  return { item: next };
+}
+
+function canResumeClaim(
+  stored: ManagedStockManagement,
+  claimed: SetupPendingManagedStockManagement,
+): boolean {
+  if (stored.status === "setup-required") return true;
+  return stored.status === "setup-needs-attention"
+    && stored.registration.operationId !== claimed.registration.operationId;
 }
 
 function outcomeForState(state: ManagedStockManagement) {
@@ -201,6 +339,15 @@ export async function configureCatalogItemInventory(
     now: execution.now,
   });
   let persistedItem = item;
+  const persistStock: PersistManagedStockManagement = async (stockManagement) => {
+    const saved = await persistManagedCatalogState(
+      storage.catalog,
+      item.itemId,
+      stockManagement,
+    );
+    persistedItem = saved.item;
+    return saved.observation;
+  };
   const rejectedOperationId =
     item.stockManagement.status === "setup-needs-attention"
       ? item.stockManagement.registration.operationId
@@ -218,17 +365,37 @@ export async function configureCatalogItemInventory(
       }),
       claim: claimPort.claim,
       createOperationId: execution.createOperationId,
-      persist: async (stockManagement) => {
-        persistedItem = await persistManagedCatalogState(
-          storage.catalog,
-          item.itemId,
-          stockManagement,
-        );
-      },
+      persist: persistStock,
     },
   );
 
   if (started.outcome === "already-claimed") {
+    const latest = await loadCatalogItem(storage.catalog, item.itemId);
+    const stored = latest.stockManagement;
+    if (
+      stored.mode === "managed" &&
+      started.sameRequest &&
+      canResumeClaim(stored, started.state)
+    ) {
+      const resumed = await retryManagedSkuRegistration(started.state, {
+        provider,
+        persist: persistStock,
+      });
+      return {
+        outcome: outcomeForState(resumed),
+        poolId: configuration.binding.poolId,
+        item: persistedItem,
+      };
+    }
+    if (stored.mode === "managed" && !canResumeClaim(stored, started.state)) {
+      return {
+        outcome: outcomeForState(stored),
+        poolId: configuration.binding.poolId,
+        item: latest,
+        concurrent: true,
+        sameRequest: started.sameRequest,
+      };
+    }
     return {
       outcome: "registration-pending",
       poolId: configuration.binding.poolId,

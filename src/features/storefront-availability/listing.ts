@@ -50,6 +50,42 @@ export async function loadOutOfStockListing(
   return normalizeStoredListing(stored);
 }
 
+interface VersionedListingStorage {
+  getVersioned(
+    id: string,
+  ): Promise<{ value: StorefrontOutOfStockListingRecord | null; revision: string } | null>;
+  compareAndSet(
+    id: string,
+    expectedRevision: string | null,
+    data: StorefrontOutOfStockListingRecord,
+  ): Promise<{ applied: boolean }>;
+}
+
+function versionedListingStorage(
+  storage: StorefrontOutOfStockListingStorage,
+): VersionedListingStorage | null {
+  const candidate: unknown = storage;
+  if (!isRecord(candidate)) return null;
+  if (typeof candidate.getVersioned !== "function" || typeof candidate.compareAndSet !== "function") {
+    return null;
+  }
+  return candidate as unknown as VersionedListingStorage;
+}
+
+function listingUpdate(
+  hideOutOfStock: boolean,
+  offCatalog: boolean,
+  now: Date,
+): StorefrontOutOfStockListingRecord {
+  return {
+    recordKind: "storefront-out-of-stock-listing",
+    recordId: STOREFRONT_OUT_OF_STOCK_LISTING_RECORD_ID,
+    hideOutOfStock,
+    ...(offCatalog ? { offCatalog } : {}),
+    updatedAt: now.toISOString(),
+  };
+}
+
 export async function setOutOfStockListing(
   storage: StorefrontOutOfStockListingStorage,
   rawInput: unknown,
@@ -58,31 +94,64 @@ export async function setOutOfStockListing(
   if (!isRecord(rawInput)) {
     invalidAvailabilityInput("request body must be an object");
   }
-  const listing = await loadOutOfStockListing(storage);
-  // offCatalog left out keeps the owner's catalog choice.
-  const { hideOutOfStock, offCatalog = !!listing.offCatalog, ...rest } = rawInput as Record<string, unknown>;
+  const versioned = versionedListingStorage(storage);
+  if (!versioned) {
+    const listing = await loadOutOfStockListing(storage);
+    // offCatalog left out keeps the owner's catalog choice.
+    const { hideOutOfStock, offCatalog = !!listing.offCatalog, ...rest } = rawInput as Record<string, unknown>;
+    if (
+      Object.keys(rest).length ||
+      typeof hideOutOfStock !== "boolean" ||
+      typeof offCatalog !== "boolean"
+    ) {
+      invalidAvailabilityInput("request body has an invalid field");
+    }
+    // A 0.9.0 beta's cart email choice is dropped on the next save, even one that changes nothing else.
+    if (listing.hideOutOfStock === hideOutOfStock && !!listing.offCatalog === offCatalog && !("cartEmail" in listing)) {
+      return { changed: false, listing };
+    }
+    const updated = listingUpdate(hideOutOfStock, offCatalog, (options.now ?? (() => new Date()))());
+    try {
+      await storage.put(updated.recordId, updated);
+    } catch {
+      availabilityUnavailable("out-of-stock listing update failed");
+    }
+    return { changed: true, listing: updated };
+  }
+
+  const { hideOutOfStock, offCatalog: requestedOffCatalog, ...rest } = rawInput as Record<string, unknown>;
   if (
     Object.keys(rest).length ||
     typeof hideOutOfStock !== "boolean" ||
-    typeof offCatalog !== "boolean"
+    (requestedOffCatalog !== undefined && typeof requestedOffCatalog !== "boolean")
   ) {
     invalidAvailabilityInput("request body has an invalid field");
   }
-  // A 0.9.0 beta's cart email choice is dropped on the next save, even one that changes nothing else.
-  if (listing.hideOutOfStock === hideOutOfStock && !!listing.offCatalog === offCatalog && !("cartEmail" in listing)) {
-    return { changed: false, listing };
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    let row: { value: StorefrontOutOfStockListingRecord | null; revision: string } | null;
+    try {
+      row = await versioned.getVersioned(STOREFRONT_OUT_OF_STOCK_LISTING_RECORD_ID);
+    } catch {
+      availabilityUnavailable("out-of-stock listing lookup failed");
+    }
+    const listing = normalizeStoredListing(row?.value ?? null);
+    // offCatalog left out keeps the owner's catalog choice from this revision.
+    const offCatalog = typeof requestedOffCatalog === "boolean" ? requestedOffCatalog : !!listing.offCatalog;
+    if (listing.hideOutOfStock === hideOutOfStock && !!listing.offCatalog === offCatalog && !("cartEmail" in listing)) {
+      return { changed: false, listing };
+    }
+    const updated = listingUpdate(hideOutOfStock, offCatalog, (options.now ?? (() => new Date()))());
+    let applied;
+    try {
+      applied = await versioned.compareAndSet(
+        updated.recordId,
+        row?.revision ?? null,
+        updated,
+      );
+    } catch {
+      availabilityUnavailable("out-of-stock listing update failed");
+    }
+    if (applied.applied) return { changed: true, listing: updated };
   }
-  const updated: StorefrontOutOfStockListingRecord = {
-    recordKind: "storefront-out-of-stock-listing",
-    recordId: STOREFRONT_OUT_OF_STOCK_LISTING_RECORD_ID,
-    hideOutOfStock,
-    ...(offCatalog ? { offCatalog } : {}),
-    updatedAt: (options.now ?? (() => new Date()))().toISOString(),
-  };
-  try {
-    await storage.put(updated.recordId, updated);
-  } catch {
-    availabilityUnavailable("out-of-stock listing update failed");
-  }
-  return { changed: true, listing: updated };
+  availabilityUnavailable("out-of-stock listing update lost to a concurrent write");
 }
