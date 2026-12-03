@@ -52,11 +52,11 @@ function isEligibleUsRegion(region: string | undefined): boolean {
   return US_DELIVERY_REGIONS.has(region?.trim().toUpperCase() ?? "");
 }
 
-// Ship needs a 5-digit ZIP or ZIP+4 to rate and label a US parcel; format is
-// checked for new physical capture only, never for shared normalization.
+// New US delivery addresses must have a ZIP usable for labels, but shared
+// normalization also reads historical orders and billing addresses.
 const US_POSTAL_CODE = /^(?:\d{5}(?:-\d{4})?|\d{9})$/u;
 
-function isValidUsPostalCode(postalCode: string | undefined): boolean {
+export function isValidUsPostalCode(postalCode: string | undefined): boolean {
   return US_POSTAL_CODE.test(postalCode?.trim() ?? "");
 }
 

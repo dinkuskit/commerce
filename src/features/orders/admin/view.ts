@@ -3,7 +3,7 @@ import type { Block, BlockResponse } from '@emdash-cms/blocks/server';
 import type { PaidOrder } from '../../../handoffs/paid-order.js';
 import { billingMatchesDelivery, billingOf, deliveryOf, orderContact, type OrderRecord } from '../store.js';
 import { lineOptions } from '../../../shared/line-text.js';
-import type { CheckoutDeliveryAddress } from '../../checkout-contact/index.js';
+import { isValidUsPostalCode, type CheckoutDeliveryAddress } from '../../checkout-contact/index.js';
 import { REGISTRY_BUILD } from '../../../shared/registry-build.js';
 import type { Money } from '../../catalog/kernel/index.js';
 import { normalizeMoney } from '../../catalog/kernel/index.js';
@@ -57,8 +57,10 @@ function orderForm(record: OrderRecord, title: string, failure: string | undefin
 const ADDRESS_LABELS = { name: 'Name', line1: 'Address line 1', line2: 'Address line 2', city: 'City', region: 'State or region', postalCode: 'ZIP or postal code', country: 'Country code' };
 /** The owner's address correction form, filled with the current address. */
 export function addressForm(record: OrderRecord, failure?: string, typed?: Record<string, unknown>): BlockResponse {
-  const a = (typed ?? deliveryOf(record)) as Record<string, string>;
-  return orderForm(record, 'Correct the address for', failure, 'Address not saved',
+  const a = (typed ?? deliveryOf(record)) as Record<string, unknown>;
+  const badUsZip = failure && typeof a.country === 'string' && a.country.trim().toUpperCase() === 'US' &&
+    !isValidUsPostalCode(typeof a.postalCode === 'string' ? a.postalCode : undefined);
+  return orderForm(record, 'Correct the address for', badUsZip ? 'Use a 5-digit ZIP or ZIP+4 for US delivery.' : failure, 'Address not saved',
     Object.entries(ADDRESS_LABELS).map(([key, name]) => [key, name, String(a[key] ?? '')]), 'Save address', 'save');
 }
 /** Completing by hand: carrier and tracking number are optional. */
