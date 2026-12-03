@@ -96,23 +96,21 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
     } else throw new Error('Invalid interaction');
     // Labels bought in Ship complete their orders, and Ship gets each change, when the page opens and after a saved change.
     if (input.type === 'page_load' || saved === 'saved') await services.ship?.().catch(() => {});
-    let { orders, total } = await pageOrders(collection, offset);
-    // Orders paid before Orders kept its own copies come over the first time the page finds none.
-    if (!total && services.paidOrders && !notices.length) {
-      await bringIn(collection, services, numbers);
-      ({ orders, total } = await pageOrders(collection, offset));
-    } else if (notices.length) ({ orders, total } = await pageOrders(collection, offset));
-    // Orders kept before numbering get their numbers here, oldest payment first across all of them, whichever page
-    // is open. Every one was kept before paidKey existed, so the paidKey: null read finds them all (a fixed set
-    // that never grows); orders on the page are included for hosts that keep orders without numbers. A busy
-    // counter leaves them for the next visit.
-    if (numbers) {
-      const kept = [...orders];
-      await walkOrders(collection, record => { kept.push(record); }, { paidKey: null });
-      if (await numberOrders(collection, numbers, kept).catch(() => 0)) ({ orders, total } = await pageOrders(collection, offset));
-    }
+    // One order is read by id. The list page is not rebuilt, and Ship is not asked again here: a saved change already synced above.
+    // Orders kept before numbering have no paidKey, so this visit still numbers that fixed set, oldest payment first.
+    // One kept with a paidKey and no number is numbered directly alongside that set, without reading a list page.
     if (selected !== undefined) {
-      const data = await collection.get(selected), record = data ? checkOrder({ id: selected, data }) : undefined;
+      let data = await collection.get(selected);
+      if (!data && services.paidOrders && !notices.length && !await collection.count()) {
+        await bringIn(collection, services, numbers);
+        data = await collection.get(selected);
+      }
+      if (numbers) {
+        const kept = data && data.number === undefined && data.paidKey != null ? [checkOrder({ id: selected, data })] : [];
+        await walkOrders(collection, record => { kept.push(record); }, { paidKey: null });
+        if (await numberOrders(collection, numbers, kept).catch(() => 0)) data = await collection.get(selected);
+      }
+      const record = data ? checkOrder({ id: selected, data }) : undefined;
       // A Completed order offers neither form; its address is locked until it is moved back to Processing.
       if (form && record && !record.completed && (form === completeForm || (services.shippingCountries && deliveryOf(record)))) return form(record, saved && (form === addressForm
         ? 'Fill in every required field and use a country this store ships to.'
@@ -136,6 +134,21 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
           ? 'Inventory did not confirm Pack. The order is not marked packed; check Inventory and retry.'
           : 'Inventory Pack is not connected for this store. The order is not marked packed.' });
       return view;
+    }
+    let { orders, total } = await pageOrders(collection, offset);
+    // Orders paid before Orders kept its own copies come over the first time the page finds none.
+    if (!total && services.paidOrders && !notices.length) {
+      await bringIn(collection, services, numbers);
+      ({ orders, total } = await pageOrders(collection, offset));
+    } else if (notices.length) ({ orders, total } = await pageOrders(collection, offset));
+    // Orders kept before numbering get their numbers here, oldest payment first across all of them, whichever page
+    // is open. Every one was kept before paidKey existed, so the paidKey: null read finds them all (a fixed set
+    // that never grows); orders on the page are included for hosts that keep orders without numbers. A busy
+    // counter leaves them for the next visit.
+    if (numbers) {
+      const kept = [...orders];
+      await walkOrders(collection, record => { kept.push(record); }, { paidKey: null });
+      if (await numberOrders(collection, numbers, kept).catch(() => 0)) ({ orders, total } = await pageOrders(collection, offset));
     }
     const response = ordersView({ status: 'available', orders });
     response.blocks.splice(1, 0, ...notices);
