@@ -236,13 +236,32 @@ export function createCommerceClient({ siteUrl, siteUrlSource, pluginId, pluginI
 			return data;
 		},
 
-		async listOrders({ status, offset }) {
+		async listOrders({ status, cursor, offset, order }) {
 			const what = "Listing orders";
-			const data = await ordersCall({ action: "list", ...(status === undefined ? {} : { status }), ...(offset ? { offset } : {}) }, what);
-			if (!Array.isArray(data.orders) || !Number.isSafeInteger(data.total) || (data.next !== undefined && !Number.isSafeInteger(data.next))) {
+			const body = {
+				action: "list",
+				...(status === undefined ? {} : { status }),
+				...(order === undefined ? {} : { order }),
+				...(cursor === undefined ? (offset ? { offset } : {}) : { cursor }),
+			};
+			let data;
+			try {
+				data = await ordersCall(body, what);
+			} catch (error) {
+				if (cursor !== undefined && error instanceof CliError && /Invalid orders request/.test(error.message)) {
+					throw usageError("--cursor is invalid or does not match --order.", "invalid_cursor");
+				}
+				throw error;
+			}
+			if (
+				!Array.isArray(data.orders) ||
+				!Number.isSafeInteger(data.total) ||
+				(data.next !== undefined && !Number.isSafeInteger(data.next)) ||
+				(data.nextCursor !== undefined && (typeof data.nextCursor !== "string" || data.nextCursor.length === 0))
+			) {
 				throw contractError(what, "orders is not a page of orders.");
 			}
-			for (const order of data.orders) checkOrder(order, what);
+			for (const item of data.orders) checkOrder(item, what);
 			return data;
 		},
 
