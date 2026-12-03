@@ -2,7 +2,7 @@ import type { StorageCollection } from "emdash";
 import { utcTimestamp } from "../../shared/clock.js";
 import { scanAll } from "../../shared/scan.js";
 import { canonical, isRecord } from "../../shared/record.js";
-import { isCheckoutContactSnapshot, normalizeCheckoutDelivery, type CheckoutDeliveryAddress } from "../checkout-contact/index.js";
+import { isCheckoutContactSnapshot, isValidUsPostalCode, normalizeCheckoutDelivery, type CheckoutDeliveryAddress } from "../checkout-contact/index.js";
 import { normalizeMoney } from "../catalog/kernel/index.js";
 import { PAID_ORDER_SCHEMA, type PaidOrder, type PaidOrderReceiver } from "../../handoffs/paid-order.js";
 
@@ -152,7 +152,7 @@ async function change(
 
 /**
  * Records the owner's corrected delivery address and raises the order's version.
- * Refuses an order with no address, an outdated version, and a country the store does not ship to.
+ * Refuses an order with no address, an outdated version, an unsupported country, or a malformed US ZIP.
  */
 export function correctDelivery(
   collection: Pick<OrdersCollection, "getVersioned" | "compareAndSet">,
@@ -164,7 +164,8 @@ export function correctDelivery(
     if (record.completed) return "outdated";
     let delivery: CheckoutDeliveryAddress;
     try { delivery = normalizeCheckoutDelivery(raw); } catch { return "invalid"; }
-    return shippingCountries.includes(delivery.country) ? { ...record, delivery } : "invalid";
+    if (!shippingCountries.includes(delivery.country) || (delivery.country === "US" && !isValidUsPostalCode(delivery.postalCode))) return "invalid";
+    return { ...record, delivery };
   });
 }
 

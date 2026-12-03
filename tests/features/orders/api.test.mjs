@@ -300,6 +300,29 @@ test('address corrects where a Processing order goes, only to a country the stor
   assert.deepEqual(await call({ action: 'address', orderId: 'missing', version: 1, address: delivery }), { result: 'not_found' });
 });
 
+test('address correction refuses malformed US ZIPs without hiding older orders or changing their version', async () => {
+  const historical = order('older', { contactSnapshot: { schema: 'dinkuskit.commerce.checkout-contact/v1', requirePhoneNumber: false, revision: null,
+    contact: { email: 'shopper@example.com', delivery: { ...delivery, postalCode: '9001' } } } });
+  const { call, kept, shop } = await store(historical);
+  await saveMerchantStoreSettings(shop, { expectedRevision: null, storeCountry: 'US', shippingCountries: ['US', 'CA'] });
+  const before = await kept.get('older');
+  assert.equal((await call({ action: 'show', orderId: 'older' })).order.shipTo.postalCode, '9001');
+  for (const postalCode of ['9002', '90001-12', '12345 AB']) {
+    const refused = await call({ action: 'address', orderId: 'older', version: 1, address: { ...delivery, postalCode } });
+    assert.equal(refused.result, 'invalid', postalCode);
+    assert.equal(refused.order.version, 1);
+    assert.deepEqual(await kept.get('older'), before);
+  }
+  for (const [index, postalCode] of ['90001', '90001-1234', '900011234'].entries()) {
+    const version = index + 1;
+    const saved = await call({ action: 'address', orderId: 'older', version, address: { ...delivery, postalCode } });
+    assert.equal(saved.result, 'saved');
+    assert.equal(saved.order.shipTo.postalCode, postalCode);
+    assert.equal(saved.order.version, version + 1);
+    assert.deepEqual((await kept.get('older')).paidOrder, historical);
+  }
+});
+
 test('malformed requests are refused before anything changes', async () => {
   const { call, kept } = await store(order('o1'));
   const before = JSON.stringify([...kept.rows]);
