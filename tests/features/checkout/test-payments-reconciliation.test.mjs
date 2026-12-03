@@ -734,7 +734,14 @@ test("paid wake without a matching durable order retains without acknowledgement
 });
 
 test("failed association claim makes no payment session or inventory hold", async () => {
-  const f = fixture({ async read() { return null; }, async compareAndSet() { return false; } }, false);
+  let saved = null, revision = 0;
+  const f = fixture({
+    async read() { return saved ? { version: String(revision), record: structuredClone(saved) } : null; },
+    async compareAndSet(id, version, record) {
+      if ((saved ? String(revision) : null) !== version) return false;
+      saved = structuredClone(record); revision++; return true;
+    },
+  }, false);
   f.execution.paymentAssociations = {
     async claim() { throw new Error("association CAS unavailable"); },
     async get() { return null; },
@@ -742,6 +749,8 @@ test("failed association claim makes no payment session or inventory hold", asyn
   await assert.rejects(() => startCheckout(f.execution, "association-failure-cart", withSyntheticCheckoutContact(cart)), /association CAS unavailable/);
   assert.equal(f.sessions.size, 0);
   assert.equal(f.holds.size, 0);
+  assert.equal(saved.attempts.length, 1);
+  assert.equal(saved.attempts[0].phase, "reserving");
 });
 
 test("association storage rejects malformed and stored-key-mismatched records", async () => {
@@ -760,6 +769,26 @@ test("association storage rejects malformed and stored-key-mismatched records", 
   assert.equal(await port.get("attempt-1"), null);
   assert.equal(await port.claim({ recordKind: "checkout-payment-association", attemptId: "attempt-1", cartId: "cart-1", bindingRef: "binding-1" }), false);
   assert.equal(await port.claim({ recordKind: "checkout-payment-association", attemptId: "attempt-2", cartId: "", bindingRef: "binding-1" }), false);
+});
+
+test("a lost association insert still counts when the stored claim matches", async () => {
+  const stored = new Map();
+  const record = { recordKind: "checkout-payment-association", attemptId: "attempt-1", cartId: "cart-1", bindingRef: "binding-1" };
+  const port = createCheckoutPaymentAssociationPort({
+    async get(key) { return stored.get(key) ?? null; },
+    async compareAndSet(key, expected, value) {
+      stored.set(key, value);
+      return { applied: false };
+    },
+  });
+  assert.equal(await port.claim(record), true);
+  assert.deepEqual(await port.get("attempt-1"), record);
+  stored.set("attempt-2", { ...record, attemptId: "attempt-2", cartId: "other-cart" });
+  const mismatch = createCheckoutPaymentAssociationPort({
+    async get(key) { return stored.get(key) ?? null; },
+    async compareAndSet() { return { applied: false }; },
+  });
+  assert.equal(await mismatch.claim({ ...record, attemptId: "attempt-2" }), false);
 });
 
 test("bounded overflow stays unknown in canonical reconciliation without order, release, or acknowledgement", async () => {

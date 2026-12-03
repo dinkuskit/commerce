@@ -271,6 +271,8 @@ export interface CheckoutStore {
   read(cartId: string): Promise<{ version: string; record: CheckoutRecord } | null>;
   /** Atomic insert (null version) or compare-and-set across processes. */
   compareAndSet(cartId: string, version: string | null, record: CheckoutRecord): Promise<boolean>;
+  /** Conditional delete by the revision from read. Present when the storage owner can remove a row. */
+  compareAndDelete?(cartId: string, version: string): Promise<boolean>;
 }
 export interface CheckoutExecution {
   store: CheckoutStore;

@@ -16,6 +16,10 @@ export function openStore(path) {
         : db.prepare('UPDATE checkout SET revision=?,value=? WHERE id=? AND revision=?').run(randomUUID(),JSON.stringify(value),id,revision);
       return { applied: result.changes === 1 };
     },
+    async compareAndDelete(id, revision) {
+      const result = db.prepare('DELETE FROM checkout WHERE id=? AND revision=?').run(id, revision);
+      return { applied: result.changes === 1 };
+    },
   }) };
 }
 const collection = records => ({
