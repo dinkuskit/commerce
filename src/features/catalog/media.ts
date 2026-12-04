@@ -1,6 +1,6 @@
 import type { StorageCollection } from "emdash";
 
-import { CatalogError, catalogStorage } from "./errors.js";
+import { catalogFail, catalogStorage, invalidCatalogInput as invalid } from "./errors.js";
 import type { CatalogItemReadStorage } from "./types.js";
 
 export const CATALOG_MEDIA_COLLECTION = "catalogMedia";
@@ -47,12 +47,8 @@ export interface SaveCatalogItemMediaResult {
   media: CatalogMediaRecord;
 }
 
-function invalid(message: string): never {
-  throw new CatalogError("INVALID_INPUT", message);
-}
-
 function storageFailure(message: string, cause?: unknown): never {
-  throw new CatalogError("STORAGE_UNAVAILABLE", message, { cause });
+  return catalogFail("STORAGE_UNAVAILABLE", message, { cause });
 }
 
 /** Accept one Media Library media id as the host and its chooser report it. */
@@ -133,7 +129,7 @@ export async function saveCatalogItemMedia(
   const gallery = input.gallery === undefined ? undefined : normalizeGallery(input.gallery);
   const item = await catalogStorage(() => storage.catalog.get(catalogItemId), "catalog item lookup failed");
   if (item === null || item.recordKind !== "catalog-item" || item.itemId !== catalogItemId) {
-    throw new CatalogError("CATALOG_ITEM_NOT_FOUND", "catalog item was not found");
+    catalogFail("CATALOG_ITEM_NOT_FOUND", "catalog item was not found");
   }
   const current = await loadCatalogItemMedia(storage.media, catalogItemId);
   const next = mediaRecord(

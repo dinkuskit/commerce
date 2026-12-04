@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import shell from "shell-quote";
 import { runCli } from "../cli/kernel.mjs";
 import { spec } from "../cli/spec.mjs";
 
@@ -16,8 +15,19 @@ function* manifestExamples(node, path = []) {
   }
 }
 
+function tokenizeShellLine(line) {
+  const token = /\s*(?:"([^"\\]*)"|'([^']*)'|(\|\||&&|[|;&<>()])|([^\s'"\\|;&<>()]+))/gy;
+  const words = [];
+  let match;
+  while ((match = token.exec(line)) !== null) {
+    if (match[3]) words.push({ op: match[3] });
+    else words.push(match[1] ?? match[2] ?? match[4]);
+  }
+  return words;
+}
+
 function* cliInvocations(line) {
-  const words = shell.parse(line);
+  const words = tokenizeShellLine(line);
   for (let start = 0; start < words.length; start++) {
     if (![spec.name, `bin/${spec.name}.mjs`, `./bin/${spec.name}.mjs`].includes(words[start])) continue;
     const argv = [];

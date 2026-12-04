@@ -53,6 +53,7 @@ export type {
   InventorySkuIdentity,
   ConcurrentManagedSkuRegistrationFeedback,
   ManagedSkuRegistration,
+  ManagedStockPersistObservation,
   ManagedSkuRegistrationClaimInput,
   ManagedSkuRegistrationClaimPort,
   ManagedSkuRegistrationClaimRecord,

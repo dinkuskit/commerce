@@ -1,3 +1,5 @@
+import { utcTimestamp } from "../../shared/clock.js";
+import { authenticatedJsonHeaders, DIRECT } from "../../shared/json-request.js";
 import { isRecord } from "../../shared/record.js";
 import { completeOrder, orderFacts, walkOrders, type OrdersCollection } from "./store.js";
 import { cut, lineOptions, oneLine } from "../../shared/line-text.js";
@@ -25,7 +27,25 @@ export interface ShipConnection {
 }
 
 /** Whether a catalog item goes in the box, and its shipping weight in ounces when set; null when it is gone. */
-export type ShipItemLookup = (catalogItemId: string) => Promise<{ physical: boolean; weightOz?: number } | null>;
+export interface ShipItemFacts { physical: boolean; weightOz?: number }
+/**
+ * One catalog item, or every distinct item on one order when `getMany` is set.
+ * A lookup without `getMany` is still read one id at a time.
+ */
+export type ShipItemLookup = ((catalogItemId: string) => Promise<ShipItemFacts | null>) & {
+  getMany?: (catalogItemIds: readonly string[]) => Promise<ReadonlyMap<string, ShipItemFacts | null>>;
+};
+
+async function loadShipItems(item: ShipItemLookup, ids: readonly string[]): Promise<ReadonlyMap<string, ShipItemFacts | null>> {
+  if (!ids.length) return new Map();
+  if (item.getMany) {
+    const rows = await item.getMany(ids);
+    return new Map(ids.map(id => [id, rows.get(id) ?? null]));
+  }
+  const rows = new Map<string, ShipItemFacts | null>();
+  for (const id of ids) rows.set(id, await item(id));
+  return rows;
+}
 
 function unavailable(): never {
   throw new Error("Ship unavailable");
@@ -52,8 +72,8 @@ export async function syncShip(collection: OrdersCollection, ship: ShipConnectio
     // with no further await before dispatch. Already dispatched requests still drain.
     if (!await active()) unavailable();
     return ship.fetch(new URL(ship.origin).origin + path, {
-      method: body ? "POST" : "GET", cache: "no-store", redirect: "error",
-      headers: { accept: "application/json", authorization: "Bearer " + token, "content-type": "application/json" },
+      method: body ? "POST" : "GET", ...DIRECT,
+      headers: authenticatedJsonHeaders("Bearer " + token),
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
   };
@@ -67,7 +87,7 @@ export async function syncShip(collection: OrdersCollection, ship: ShipConnectio
     if (record?.shipPin) continue;
     if (!await active()) unavailable();
     // A label for an order Orders does not have, an older version or a Completed order changes nothing.
-    if (record) await completeOrder(collection, label.orderId as string, label.version as number, label, new Date().toISOString());
+    if (record) await completeOrder(collection, label.orderId as string, label.version as number, label, utcTimestamp());
     if (!(await call("/v1/labels/ack", { eventId: label.eventId })).ok) unavailable();
   }
   // Each order carries the store's name for Ship's emails: one line, at most 200 UTF-16 units
@@ -80,12 +100,17 @@ export async function syncShip(collection: OrdersCollection, ship: ShipConnectio
     if (!facts.shipTo || record.shipPin || record.shipVersion === facts.version) return;
     if (!room--) return false;
     const lines = [];
-    for (const { catalogItemId, name, quantity, unitPrice } of record.paidOrder.lines) {
-      // Digital items never go in the box; an item since removed from the catalog goes without a weight.
-      // Each line carries what the shopper paid for one of it, for insurance and packing slips, and the
-      // options they chose ("Size: M"), the same text as the order page, so two sizes never look alike.
-      const found = await item(catalogItemId), options = cut(lineOptions(record.paidOrder, catalogItemId));
-      if (found?.physical !== false) lines.push({ catalogItemId, name: oneLine(name), quantity, unitPrice, ...(options ? { options } : {}), ...(found?.weightOz ? { weightOz: found.weightOz } : {}) });
+    // The paid variant decides what goes in the box. An already-digital line needs no catalog read.
+    const candidates = record.paidOrder.lines.map(line => ({
+      line, fulfillment: record.paidOrder.variantSelections?.find(choice => choice.catalogItemId === line.catalogItemId)?.fulfillment,
+    })).filter(({ fulfillment }) => fulfillment !== "digital");
+    // Keep one lookup for distinct candidates. Catalog still supplies current weight and legacy fulfillment.
+    const loaded = await loadShipItems(item, [...new Set(candidates.map(({ line }) => line.catalogItemId))]);
+    for (const { line: { catalogItemId, name, quantity, unitPrice }, fulfillment } of candidates) {
+      const found = loaded.get(catalogItemId);
+      if (fulfillment !== "physical" && found?.physical === false) continue;
+      const options = cut(lineOptions(record.paidOrder, catalogItemId));
+      lines.push({ catalogItemId, name: oneLine(name), quantity, unitPrice, ...(options ? { options } : {}), ...(found?.weightOz ? { weightOz: found.weightOz } : {}) });
     }
     // What people typed (the address, item names, carrier and tracking number) goes as one line, and an
     // address field, carrier or tracking number with nothing left is left out. The order keeps what was typed.

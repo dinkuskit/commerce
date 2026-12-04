@@ -1,11 +1,13 @@
 // An in-memory stand-in for Commerce's orders collection with the EmDash storage behaviour Orders relies on:
-// compare-and-set revisions, where (a value, null for a missing value, or { gt }), count, and orderBy one field
+// compare-and-set revisions, where (a value, null for a missing value, or { gt, lt }), count, and orderBy one field
 // the way EmDash sorts it (a missing value after every value ascending and before every value descending, then
 // the row id), read 100 at most per call with a cursor. A real EmDash runtime test covers the same reads on SQLite.
 export function ordersMemory() {
   const rows = new Map(); let version = 0, writes = 0;
   const matches = (value, where = {}) => Object.entries(where).every(([key, want]) =>
-    want && typeof want === 'object' ? value[key] != null && value[key] > want.gt : (value[key] ?? null) === want);
+    want && typeof want === 'object'
+      ? value[key] != null && (want.gt === undefined || value[key] > want.gt) && (want.lt === undefined || value[key] < want.lt)
+      : (value[key] ?? null) === want);
   const sorted = (where, orderBy = {}) => {
     const items = [...rows].filter(([, row]) => matches(row.value, where)).map(([id, row]) => ({ id, data: structuredClone(row.value) }));
     const [field, direction] = Object.entries(orderBy)[0] ?? [];

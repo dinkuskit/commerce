@@ -1,4 +1,5 @@
-import { adminAuthorized, pagination } from '../../../shared/admin-blocks.js';
+import { actionsBlock, adminAuthorized, bannerBlock, pagination } from '../../../shared/admin-blocks.js';
+import { utcTimestamp } from '../../../shared/clock.js';
 import type { Block, BlockResponse } from '@emdash-cms/blocks/server';
 import type { PluginContext, SandboxedRouteContext } from 'emdash/plugin';
 import type { PaidOrder } from '../../../handoffs/paid-order.js';
@@ -43,15 +44,15 @@ async function bringIn(collection: OrdersCollection, services: OrdersServices, n
     if (outcome === 'conflict') conflicts++;
   }
   return [
-    { type: 'banner', variant: 'default', title: stored ? 'Brought in ' + stored + ' missing order' + (stored === 1 ? '' : 's') : 'No missing orders' },
-    ...(conflicts ? [{ type: 'banner' as const, variant: 'error' as const, title: conflicts + ' order' + (conflicts === 1 ? ' differs' : 's differ') + ' from Checkout', description: 'Orders kept its first copy.' }] : []),
+    bannerBlock('default', stored ? 'Brought in ' + stored + ' missing order' + (stored === 1 ? '' : 's') : 'No missing orders'),
+    ...(conflicts ? [bannerBlock('error', conflicts + ' order' + (conflicts === 1 ? ' differs' : 's differ') + ' from Checkout', 'Orders kept its first copy.')] : []),
   ];
 }
 
 
 export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginContext, services: OrdersServices = {}): Promise<BlockResponse> {
   // Staff (Editors) work orders as well as the owner (commerce-orders-staff-access-001).
-  if (!adminAuthorized(route, 40)) return { blocks: [{ type: 'banner', variant: 'error', title: 'Orders require an Editor or Administrator' }] };
+  if (!adminAuthorized(route, 40)) return { blocks: [bannerBlock('error', 'Orders require an Editor or Administrator')] };
   let selected: string | undefined;
   let pack = false, form: typeof addressForm | undefined;
   let offset = 0;
@@ -80,7 +81,7 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
       if (kind === 'save') {
         const draft = Object.fromEntries(Object.entries(typed).filter(([key, value]) => value !== '' || (key !== 'line2' && key !== 'region')));
         saved = await correctDelivery(collection, selected, revision, draft, await services.shippingCountries!());
-      } else saved = kind === 'complete' ? await completeOrder(collection, selected, revision, typed, new Date().toISOString()) : await reopenOrder(collection, selected, revision);
+      } else saved = kind === 'complete' ? await completeOrder(collection, selected, revision, typed, utcTimestamp()) : await reopenOrder(collection, selected, revision);
       if (saved === 'invalid') form = kind === 'save' ? addressForm : completeForm;
     }
     else if (input.type === 'block_action' && input.action_id === 'orders.list') {
@@ -95,23 +96,21 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
     } else throw new Error('Invalid interaction');
     // Labels bought in Ship complete their orders, and Ship gets each change, when the page opens and after a saved change.
     if (input.type === 'page_load' || saved === 'saved') await services.ship?.().catch(() => {});
-    let { orders, total } = await pageOrders(collection, offset);
-    // Orders paid before Orders kept its own copies come over the first time the page finds none.
-    if (!total && services.paidOrders && !notices.length) {
-      await bringIn(collection, services, numbers);
-      ({ orders, total } = await pageOrders(collection, offset));
-    } else if (notices.length) ({ orders, total } = await pageOrders(collection, offset));
-    // Orders kept before numbering get their numbers here, oldest payment first across all of them, whichever page
-    // is open. Every one was kept before paidKey existed, so the paidKey: null read finds them all (a fixed set
-    // that never grows); orders on the page are included for hosts that keep orders without numbers. A busy
-    // counter leaves them for the next visit.
-    if (numbers) {
-      const kept = [...orders];
-      await walkOrders(collection, record => { kept.push(record); }, { paidKey: null });
-      if (await numberOrders(collection, numbers, kept).catch(() => 0)) ({ orders, total } = await pageOrders(collection, offset));
-    }
+    // One order is read by id. The list page is not rebuilt, and Ship is not asked again here: a saved change already synced above.
+    // Orders kept before numbering have no paidKey, so this visit still numbers that fixed set, oldest payment first.
+    // One kept with a paidKey and no number is numbered directly alongside that set, without reading a list page.
     if (selected !== undefined) {
-      const data = await collection.get(selected), record = data ? checkOrder({ id: selected, data }) : undefined;
+      let data = await collection.get(selected);
+      if (!data && services.paidOrders && !notices.length && !await collection.count()) {
+        await bringIn(collection, services, numbers);
+        data = await collection.get(selected);
+      }
+      if (numbers) {
+        const kept = data && data.number === undefined && data.paidKey != null ? [checkOrder({ id: selected, data })] : [];
+        await walkOrders(collection, record => { kept.push(record); }, { paidKey: null });
+        if (await numberOrders(collection, numbers, kept).catch(() => 0)) data = await collection.get(selected);
+      }
+      const record = data ? checkOrder({ id: selected, data }) : undefined;
       // A Completed order offers neither form; its address is locked until it is moved back to Processing.
       if (form && record && !record.completed && (form === completeForm || (services.shippingCountries && deliveryOf(record)))) return form(record, saved && (form === addressForm
         ? 'Fill in every required field and use a country this store ships to.'
@@ -119,8 +118,8 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
       const view = ordersView({ status: 'available', orders: record ? [record] : [] }, selected, await services.labelPage?.(selected).catch(() => undefined));
       const [done, doneText, refused, refusedText] = OUTCOMES[kind] ?? [];
       if (saved) view.blocks.splice(2, 0, saved === 'saved'
-        ? { type: 'banner', variant: 'default', title: done, description: doneText }
-        : { type: 'banner', variant: 'error', title: refused, description: 'This order changed since you opened it. ' + refusedText });
+        ? bannerBlock('default', done, doneText)
+        : bannerBlock('error', refused, 'This order changed since you opened it. ' + refusedText));
       // The Registry build shows no Pack button (see view.ts), so Pack is unavailable there.
       if (!pack) return view;
       if (REGISTRY_BUILD) throw new Error('Pack unavailable');
@@ -136,9 +135,24 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
           : 'Inventory Pack is not connected for this store. The order is not marked packed.' });
       return view;
     }
+    let { orders, total } = await pageOrders(collection, offset);
+    // Orders paid before Orders kept its own copies come over the first time the page finds none.
+    if (!total && services.paidOrders && !notices.length) {
+      await bringIn(collection, services, numbers);
+      ({ orders, total } = await pageOrders(collection, offset));
+    } else if (notices.length) ({ orders, total } = await pageOrders(collection, offset));
+    // Orders kept before numbering get their numbers here, oldest payment first across all of them, whichever page
+    // is open. Every one was kept before paidKey existed, so the paidKey: null read finds them all (a fixed set
+    // that never grows); orders on the page are included for hosts that keep orders without numbers. A busy
+    // counter leaves them for the next visit.
+    if (numbers) {
+      const kept = [...orders];
+      await walkOrders(collection, record => { kept.push(record); }, { paidKey: null });
+      if (await numberOrders(collection, numbers, kept).catch(() => 0)) ({ orders, total } = await pageOrders(collection, offset));
+    }
     const response = ordersView({ status: 'available', orders });
     response.blocks.splice(1, 0, ...notices);
-    if (services.paidOrders) response.blocks.push({ type: 'actions', elements: [{ type: 'button', label: 'Bring in missing orders', action_id: 'orders.import' }] });
+    if (services.paidOrders) response.blocks.push(actionsBlock({ type: 'button', label: 'Bring in missing orders', action_id: 'orders.import' }));
     pagination(response.blocks, offset, total, 'orders.list');
     return response;
   } catch { return ordersView({ status: 'unavailable' }, selected); }

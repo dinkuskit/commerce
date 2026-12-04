@@ -46,6 +46,12 @@ or full name, case-insensitively with surrounding whitespace trimmed. Alaska,
 Hawaii and DC are included; missing, unknown, territory and military regions are
 rejected with `DELIVERY_INVALID`. The accepted address text retains the existing
 normalization. Configured non-US destinations do not gain a region requirement.
+New physical checkout capture also requires a well-formed US ZIP in `postalCode`:
+five digits, or ZIP+4 as five digits, a hyphen and four digits (nine contiguous
+digits are accepted too), after the existing whitespace trim. Any other shape is
+rejected with `DELIVERY_INVALID` before an attempt is written or Payments is
+called, since Ship cannot rate a parcel without one. Billing, non-US delivery
+and digital-only checkouts keep their previous postal-code behavior.
 
 ## Requirements and snapshot
 
@@ -80,7 +86,9 @@ address is required (`DELIVERY_REQUIRED`) and its country must be one of
 a physical basket is refused. The US region check follows country eligibility.
 These checks happen before any attempt is written, stock is reserved or
 Payments is called, and the guest routes answer `INVALID_CART` with that
-message. A digital-only basket keeps no address even when one was sent. There
+message. When a new attempt lacks a required phone, `INVALID_CART` says the
+phone number is required, even if the cart was prepared before the setting
+changed. A digital-only basket keeps no address even when one was sent. There
 is no store setting for this; local pickup, if added later, is a shopper choice
 under a new decision.
 

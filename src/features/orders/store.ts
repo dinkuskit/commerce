@@ -1,7 +1,8 @@
 import type { StorageCollection } from "emdash";
+import { utcTimestamp } from "../../shared/clock.js";
 import { scanAll } from "../../shared/scan.js";
 import { canonical, isRecord } from "../../shared/record.js";
-import { isCheckoutContactSnapshot, normalizeCheckoutDelivery, type CheckoutDeliveryAddress } from "../checkout-contact/index.js";
+import { isCheckoutContactSnapshot, isValidUsPostalCode, normalizeCheckoutDelivery, type CheckoutDeliveryAddress } from "../checkout-contact/index.js";
 import { normalizeMoney } from "../catalog/kernel/index.js";
 import { PAID_ORDER_SCHEMA, type PaidOrder, type PaidOrderReceiver } from "../../handoffs/paid-order.js";
 
@@ -77,7 +78,7 @@ function same(kept: OrderRecord | null, order: PaidOrder) {
   return kept && canonical(kept.paidOrder) === canonical(order) ? "duplicate" : "conflict";
 }
 function emailKeyOf(order: PaidOrder): string {
-  const raw = (order.contactSnapshot as { contact?: { email?: unknown } } | undefined)?.contact?.email;
+  const raw = orderContact(order)?.email;
   return typeof raw === "string" ? raw.trim().toLowerCase() : "";
 }
 
@@ -90,7 +91,7 @@ export function createPaidOrderReceiver(collection: Pick<OrdersCollection, "get"
       if (kept) return same(kept, order);
       // A number taken for an order that lost the race is skipped, never reused.
       const number = numbers ? { number: await takeOrderNumber(numbers) } : {};
-      if ((await collection.compareAndSet(order.orderId, null, { paidOrder: structuredClone(order), emailKey: emailKeyOf(order), ...number, revision: 1, paidKey: `${new Date().toISOString()} ${order.orderId}` })).applied) return "stored";
+      if ((await collection.compareAndSet(order.orderId, null, { paidOrder: structuredClone(order), emailKey: emailKeyOf(order), ...number, revision: 1, paidKey: `${utcTimestamp()} ${order.orderId}` })).applied) return "stored";
       return same(await collection.get(order.orderId), order);
     },
     async status(orderId) {
@@ -151,7 +152,7 @@ async function change(
 
 /**
  * Records the owner's corrected delivery address and raises the order's version.
- * Refuses an order with no address, an outdated version, and a country the store does not ship to.
+ * Refuses an order with no address, an outdated version, an unsupported country, or a malformed US ZIP.
  */
 export function correctDelivery(
   collection: Pick<OrdersCollection, "getVersioned" | "compareAndSet">,
@@ -163,7 +164,8 @@ export function correctDelivery(
     if (record.completed) return "outdated";
     let delivery: CheckoutDeliveryAddress;
     try { delivery = normalizeCheckoutDelivery(raw); } catch { return "invalid"; }
-    return shippingCountries.includes(delivery.country) ? { ...record, delivery } : "invalid";
+    if (!shippingCountries.includes(delivery.country) || (delivery.country === "US" && !isValidUsPostalCode(delivery.postalCode))) return "invalid";
+    return { ...record, delivery };
   });
 }
 
@@ -196,14 +198,18 @@ export function reopenOrder(
   return change(collection, orderId, revision, ({ completed, shippedKey, ...record }) => completed ? record : "outdated");
 }
 
+export function orderContact(order: PaidOrder) {
+  return order.contactSnapshot?.contact;
+}
+
 /** Where the order goes now: the owner's correction, else the address typed at checkout. */
 export function deliveryOf(record: OrderRecord): CheckoutDeliveryAddress | undefined {
-  return record.delivery ?? record.paidOrder.contactSnapshot?.contact?.delivery;
+  return record.delivery ?? orderContact(record.paidOrder)?.delivery;
 }
 
 /** The frozen billing copy; orders paid before billing was recorded have none. */
 export function billingOf(record: OrderRecord): CheckoutDeliveryAddress | undefined {
-  return record.paidOrder.contactSnapshot?.contact?.billing;
+  return orderContact(record.paidOrder)?.billing;
 }
 
 /** Billing equals the current delivery address, field for field. */
@@ -218,7 +224,7 @@ export function orderFacts(record: OrderRecord) {
   return {
     orderId: order.orderId, number: record.number ?? null, version: record.revision ?? 1,
     status: record.completed ? "completed" : "processing", test: order.mode !== "live",
-    shipTo: deliveryOf(record) ?? null, email: order.contactSnapshot?.contact?.email ?? null,
+    shipTo: deliveryOf(record) ?? null, email: orderContact(order)?.email ?? null,
     completed: record.completed ?? null,
   };
 }
@@ -242,7 +248,8 @@ export async function listOrders(collection: Pick<OrdersCollection, "query">): P
   return orders.sort((a, b) => later(b.paidOrder.orderId, a.paidOrder.orderId));
 }
 
-type OrdersWhere = Record<string, string | null | { gt: string }>;
+type OrdersWhere = Record<string, string | null | { gt?: string; lt?: string }>;
+export type OrdersCursor = { kind: "p" | "l"; key: string };
 
 /**
  * Visits kept orders through the paidKey index, newest payment first (or oldest with "asc"), 100 a read, until visit
@@ -258,11 +265,46 @@ export async function walkOrders(collection: Pick<OrdersCollection, "query">, vi
 }
 
 /** One page of kept orders from offset in walkOrders order, and how many match; never reads past the page. */
-export async function pageOrders(collection: Pick<OrdersCollection, "query" | "count">, offset: number, where?: OrdersWhere, size = 25, order?: "asc"): Promise<{ orders: OrderRecord[]; total: number }> {
+export async function pageOrders(collection: Pick<OrdersCollection, "query" | "count">, offset: number, where?: OrdersWhere, size = 25, order?: "asc" | "desc"): Promise<{ orders: OrderRecord[]; total: number }> {
   const orders: OrderRecord[] = [];
   let skip = offset;
   await walkOrders(collection, record => skip-- > 0 || orders.push(record) < size, where, order);
   return { orders, total: await collection.count(where) };
+}
+
+/**
+ * One page of kept orders after an optional keyset anchor in walkOrders order, plus total and hasMore.
+ * Modern paidKey orders seek directly by range query; legacy orders without paidKey bridge cleanly across the boundary.
+ */
+export async function cursorPageOrders(
+  collection: Pick<OrdersCollection, "query" | "count">,
+  where: OrdersWhere | undefined,
+  size: number,
+  order: "asc" | "desc",
+  after?: OrdersCursor,
+): Promise<{ orders: OrderRecord[]; total: number; hasMore: boolean }> {
+  const need = size + 1;
+  const desc = order === "desc";
+  const rows: OrderRecord[] = [];
+  const take = (items: { id: string; data: OrderRecord }[]) => {
+    for (const item of items) rows.push(rows.length < size ? checkOrder(item) : item.data);
+  };
+  if (!after) {
+    take((await collection.query({ ...(where && { where }), orderBy: { paidKey: order }, limit: need })).items);
+  } else if (after.kind === "p") {
+    take((await collection.query({ where: { ...where, paidKey: desc ? { lt: after.key } : { gt: after.key } }, orderBy: { paidKey: order }, limit: need })).items);
+    if (!desc && rows.length < need) {
+      take((await collection.query({ where: { ...where, paidKey: null }, orderBy: { paidKey: "asc" }, limit: need - rows.length })).items);
+    }
+  } else {
+    await walkOrders(collection, record => {
+      if ((desc ? record.paidOrder.orderId < after.key : record.paidOrder.orderId > after.key) && rows.push(record) >= need) return false;
+    }, { ...where, paidKey: null }, order);
+    if (desc && rows.length < need) {
+      take((await collection.query({ where: { ...where, paidKey: { gt: "" } }, orderBy: { paidKey: "desc" }, limit: need - rows.length })).items);
+    }
+  }
+  return { orders: rows.slice(0, size), total: await collection.count(where), hasMore: rows.length > size };
 }
 
 /** Sorts the later of two strings first. */
@@ -297,7 +339,7 @@ export interface ShopperOrderSummary {
 /** Projects one order record for the shopper; omits internal IDs, test flags and provider bindings. */
 export function projectShopperOrder(record: OrderRecord): ShopperOrderSummary {
   const order = record.paidOrder;
-  const p = order.pricing, phone = order.contactSnapshot?.contact?.phone;
+  const p = order.pricing, phone = orderContact(order)?.phone;
   const { orderId, number, status, shipTo, completed } = orderFacts(record);
   return structuredClone({
     orderId,

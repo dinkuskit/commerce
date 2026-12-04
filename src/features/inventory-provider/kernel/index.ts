@@ -15,6 +15,7 @@ export type {
   InventoryProviderBindingInput,
   InventorySkuIdentity,
   ManagedStockManagement,
+  ManagedStockPersistObservation,
   ManagedStockStatus,
   NeedsReviewManagedStockManagement,
   PersistManagedStockManagement,

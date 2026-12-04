@@ -494,36 +494,59 @@ const orderLabel = (order) => `${Number.isSafeInteger(order.number) ? `#${order.
 const shipTo = (address) =>
 	address ? [address.name, address.line1, address.line2, address.city, address.region, address.postalCode, address.country].filter(Boolean).join(", ") : "-";
 
-// A page position the orders route returned as `next`, printed as a cursor.
-function orderOffset(value) {
-	if (value === undefined) return 0;
-	if (!/^(0|[1-9]\d{0,8})$/.test(value)) throw usageError("--cursor must be a page position printed by a previous orders list.", "invalid_cursor");
-	return Number(value);
+// An opaque keyset cursor returned as `nextCursor`, or a legacy numeric offset `next` from an older store.
+function orderCursor(value) {
+	if (value === undefined) return { cursor: undefined, offset: undefined };
+	if (/^(0|[1-9]\d{0,8})$/.test(value)) return { cursor: undefined, offset: Number(value) };
+	if (/^ord1_[A-Za-z0-9_-]{8,2040}$/.test(value)) return { cursor: value, offset: undefined };
+	throw usageError("--cursor must be a page cursor printed by a previous orders list.", "invalid_cursor");
 }
 
 async function ordersList(ctx) {
 	const { client, context } = connect(ctx);
 	const status = ctx.flags.status;
 	if (status !== undefined && !Object.hasOwn(STATUS_WORD, status)) throw usageError("--status must be processing or completed.", "invalid_status");
-	let offset = orderOffset(ctx.flags.cursor);
+	const order = ctx.flags.order;
+	if (order !== undefined && order !== "newest" && order !== "oldest") throw usageError("--order must be newest or oldest.", "invalid_order");
+	let { cursor, offset } = orderCursor(ctx.flags.cursor);
 	return withContext(context, async () => {
 		const orders = [];
 		let total = 0;
-		let next;
 		let pages = 0;
+		const seen = new Set(cursor === undefined ? [] : [cursor]);
+		let nextToken;
 		do {
-			const page = await client.listOrders({ status, offset });
+			const page = await client.listOrders({ status, cursor, offset, order });
 			orders.push(...page.orders);
 			total = page.total;
-			next = page.next;
 			pages += 1;
-			if (next !== undefined && next <= offset) {
-				throw new CliError("malformed_response", "Listing orders: the service did not move to a later page.", { exit: EXIT.contract });
+			if (page.nextCursor !== undefined) {
+				if (seen.has(page.nextCursor)) {
+					throw new CliError("malformed_response", "Listing orders: the service repeated a page cursor.", { exit: EXIT.contract });
+				}
+				seen.add(page.nextCursor);
+				cursor = page.nextCursor;
+				offset = undefined;
+				nextToken = cursor;
+			} else if (page.next !== undefined) {
+				const prev = offset ?? 0;
+				if (page.next <= prev) {
+					throw new CliError("malformed_response", "Listing orders: the service did not move to a later page.", { exit: EXIT.contract });
+				}
+				cursor = undefined;
+				offset = page.next;
+				nextToken = String(page.next);
+			} else {
+				cursor = undefined;
+				offset = undefined;
+				nextToken = undefined;
 			}
-			offset = next;
-		} while (ctx.flags.all && next !== undefined && pages < MAX_PAGES);
-		const cursor = next === undefined ? undefined : String(next);
-		const data = { orders, total, ...(cursor === undefined ? {} : { cursor }) };
+			if (!ctx.flags.all) break;
+			if (pages >= MAX_PAGES && nextToken !== undefined) {
+				throw new CliError("page_limit", `Stopped after ${MAX_PAGES} pages. Continue with --cursor ${visible(nextToken)}.`, { exit: EXIT.failure });
+			}
+		} while (nextToken !== undefined);
+		const data = { orders, total, ...(nextToken === undefined ? {} : { cursor: nextToken }) };
 		const plain = orders.map((order) => [
 			["record", "order"],
 			["orderId", order.orderId],
@@ -535,14 +558,15 @@ async function ordersList(ctx) {
 			["total.currency", order.total?.currency],
 			["paidAt", order.paidAt],
 		]);
-		if (cursor !== undefined) plain.push([["record", "cursor"], ["cursor", cursor]]);
+		if (nextToken !== undefined) plain.push([["record", "cursor"], ["cursor", nextToken]]);
 		const human = orders.length
 			? table(
 					["ORDER", "VERSION", "STATUS", "TOTAL", "SHIP TO", "ID"],
 					orders.map((order) => [orderLabel(order), String(order.version), STATUS_WORD[order.status], formatMoney(order.total), shipTo(order.shipTo), order.orderId]),
 				)
 			: "No orders.";
-		const notes = ctx.mode === "human" && cursor !== undefined ? [`More orders: ${ctx.spec.name} orders list --cursor ${cursor} (or --all).`] : [];
+		const hintFlags = `${status === undefined ? "" : ` --status ${status}`}${order === undefined ? "" : ` --order ${order}`}`;
+		const notes = ctx.mode === "human" && nextToken !== undefined ? [`More orders: ${ctx.spec.name} orders list${hintFlags} --cursor ${visible(nextToken)} (or --all).`] : [];
 		return { context, data, plain, human, notes };
 	});
 }
@@ -846,17 +870,19 @@ export const spec = {
 				summary: `Read orders, mark them shipped and correct their addresses. Needs ${TOKEN_ENV} for an Editor or Administrator.`,
 				commands: {
 					list: {
-						summary: "List paid orders by order number, 50 a page or --all.",
-						usage: "orders list [--status <processing|completed>] [--cursor <cursor>] [--all]",
+						summary: "List paid orders, oldest first by order number (or --order newest), 50 a page or --all.",
+						usage: "orders list [--status <processing|completed>] [--order <newest|oldest>] [--cursor <cursor>] [--all]",
 						read_only: true,
-						description: "Sends {action: list} to POST orders. Orders not taken in live mode show TEST. Processing means not shipped yet.",
+						description: "Sends {action: list} to POST orders. Oldest first unless --order newest asks for the Orders page's newest-first order. Orders not taken in live mode show TEST. Processing means not shipped yet.",
 						flags: {
 							status: { type: "string", value: "<processing|completed>", description: "Only Processing (not shipped) or Completed (shipped) orders." },
+							order: { type: "string", value: "<newest|oldest>", description: "Newest first, like the Orders page, or oldest first (the default)." },
 							cursor,
 							all: { type: "boolean", description: "Follow every page and return one combined list." },
 						},
 						examples: [
 							"dinkus-commerce --url https://shop.example orders list --status processing",
+							"dinkus-commerce --url https://shop.example orders list --order newest --json",
 							"dinkus-commerce --url https://shop.example orders list --all --json",
 						],
 						run: ordersList,

@@ -1,22 +1,23 @@
 import { isRecord } from "../../../shared/record.js";
+import { actionsBlock, formBlock, header, note } from "../../../shared/admin-blocks.js";
 import type { Block, BlockResponse } from "@emdash-cms/blocks/server";
 import type { PluginContext, SandboxedRouteContext } from "emdash/plugin";
 
 import { assertCurrentMerchantStoreSettings, loadMerchantStoreSettings, saveMerchantStoreSettings } from "../operations.js";
 import { merchantStoreSettingsAuthorized } from "../authorization.js";
-import { StoreSettingsError, type MerchantStoreSettings } from "../types.js";
+import { invalidStoreSettings, StoreSettingsError, type MerchantStoreSettings } from "../types.js";
 import { DEFAULT_SETTINGS } from "../normalize.js";
 
 const ACTION = "merchant-store-settings.save";
 const BLOCK_PREFIX = "merchant-store-settings:";
 
 function object(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) throw new StoreSettingsError("INVALID_INPUT", "invalid admin interaction");
+  if (!isRecord(value)) invalidStoreSettings("invalid admin interaction");
   return value as Record<string, unknown>;
 }
 
 function text(value: unknown, field: string): string {
-  if (typeof value !== "string" || value.length > 4096) throw new StoreSettingsError("INVALID_INPUT", `${field} is invalid`);
+  if (typeof value !== "string" || value.length > 4096) invalidStoreSettings(`${field} is invalid`);
   return value;
 }
 
@@ -27,7 +28,7 @@ function list(value: unknown, field: string): string[] {
 
 function revisionFrom(input: Record<string, unknown>): string | null {
   const blockId = typeof input.block_id === "string" ? input.block_id : "";
-  if (!blockId.startsWith(BLOCK_PREFIX)) throw new StoreSettingsError("INVALID_INPUT", "missing settings revision");
+  if (!blockId.startsWith(BLOCK_PREFIX)) invalidStoreSettings("missing settings revision");
   const encoded = blockId.slice(BLOCK_PREFIX.length);
   return encoded === "null" ? null : encoded;
 }
@@ -49,21 +50,16 @@ export function merchantStoreSettingsInteraction(input: unknown): boolean {
 function response(settings: MerchantStoreSettings, revision: string | null, notice?: { title: string; variant: "default" | "error" }, draft?: Record<string, unknown>): BlockResponse {
   const values = draft ?? valuesFor(settings);
   const blocks: Block[] = [
-    { type: "header", text: "Merchant store settings" },
-    { type: "context", text: "Checkout refuses a physical delivery outside your shipping destinations." },
-    { type: "context", text: settings.storeCountry === null ? "Choose your store country first; blank destinations then default to it." : "A blank list means no enabled destinations." },
+    header("Merchant store settings"),
+    note("Checkout refuses a physical delivery outside your shipping destinations."),
+    note(settings.storeCountry === null ? "Choose your store country first; blank destinations then default to it." : "A blank list means no enabled destinations."),
   ];
   if (notice) blocks.push({ type: "banner", title: notice.title, variant: notice.variant });
-  blocks.push({
-    type: "form",
-    block_id: `${BLOCK_PREFIX}${revision ?? "null"}`,
-    fields: [
+  blocks.push(formBlock(`${BLOCK_PREFIX}${revision ?? "null"}`, [
       { type: "text_input", action_id: "storeCountry", label: "Store country (ISO alpha-2 code)", placeholder: "e.g. CA", initial_value: String(values.storeCountry ?? "") },
       { type: "text_input", action_id: "shippingCountries", label: "Allowed physical shipping destinations (comma-separated codes)", initial_value: String(values.shippingCountries ?? "") },
       { type: "toggle", action_id: "requirePhoneNumber", label: "Require a phone number", description: "Require customers to include a phone number at checkout.", initial_value: values.requirePhoneNumber === true },
-    ],
-    submit: { label: "Save merchant settings", action_id: ACTION },
-  });
+  ], { label: "Save merchant settings", action_id: ACTION }));
   return { blocks };
 }
 
@@ -76,7 +72,7 @@ export async function merchantStoreSettingsBlocks(route: SandboxedRouteContext, 
     const loaded = await loadMerchantStoreSettings(ctx.settings);
     return response(loaded.settings, loaded.revision);
   }
-  if (input.type !== "form_submit" || input.action_id !== ACTION) throw new StoreSettingsError("INVALID_INPUT", "unknown merchant settings interaction");
+  if (input.type !== "form_submit" || input.action_id !== ACTION) invalidStoreSettings("unknown merchant settings interaction");
   const draft = object(input.values);
   const revision = revisionFrom(input);
   let current;
@@ -91,7 +87,7 @@ export async function merchantStoreSettingsBlocks(route: SandboxedRouteContext, 
     assertCurrentMerchantStoreSettings(current.revision === revision);
     const countryValue = text(draft.storeCountry, "storeCountry").trim();
     if (!countryValue && current.settings.storeCountry !== null) {
-      throw new StoreSettingsError("INVALID_INPUT", "Store country is required");
+      invalidStoreSettings("Store country is required");
     }
     const shipping = list(draft.shippingCountries, "shippingCountries");
     const first = current.settings.storeCountry === null;
@@ -106,9 +102,7 @@ export async function merchantStoreSettingsBlocks(route: SandboxedRouteContext, 
   } catch (error) {
     if (!(error instanceof StoreSettingsError)) throw error;
     const failed = response(current.settings, revision, { title: error.message, variant: "error" }, draft);
-    if (error.code === "CONFLICT") failed.blocks.push({ type: "actions", elements: [
-      { type: "button", label: "Reload saved settings", action_id: "merchant-store-settings" },
-    ] });
+    if (error.code === "CONFLICT") failed.blocks.push(actionsBlock({ type: "button", label: "Reload saved settings", action_id: "merchant-store-settings" }));
     return failed;
   }
 }

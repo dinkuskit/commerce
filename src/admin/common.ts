@@ -27,13 +27,7 @@ export function alert(message: string): Block {
 export function failed(failure: string): BlockResponse {
   return refused(failure, [navigation(), alert(failure)]);
 }
-// Repeated Block Kit shapes, kept in one place because this admin ships in the backend.
-export function header(text: string): Block {
-  return { type: "header", text };
-}
-export function note(text: string): Block {
-  return { type: "context", text };
-}
+export { header, note } from "../shared/admin-blocks.js";
 type Choice = { readonly label: string; readonly value: string };
 export const input = (action_id: string, label: string, initial_value?: string) =>
   ({ type: "text_input" as const, action_id, label, ...(initial_value === undefined ? {} : { initial_value }) });
@@ -46,7 +40,11 @@ export const toggle = (action_id: string, label: string, initial_value: boolean)
 export function button(label: string, action_id: string, value?: unknown) {
   return { type: "button" as const, label, action_id, ...(value === undefined ? {} : { value }) };
 }
+type Toast = NonNullable<BlockResponse["toast"]>;
+export function toastMessage(type: Toast["type"], message: string): Toast {
+  return { type, message };
+}
 /** The error page an area returns with its own recovered blocks. */
 export function refused(failure: string, blocks: Block[]): BlockResponse {
-  return { blocks, toast: { type: "error", message: failure } };
+  return { blocks, toast: toastMessage("error", failure) };
 }

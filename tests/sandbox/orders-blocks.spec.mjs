@@ -468,6 +468,72 @@ test('installed Orders opens a store with more than 10,000 orders on desktop and
 
 // dinkuskit/tax ledger tax-picks-rate-commerce-does-math: a checkout priced through the add-ons door with a coupon's and
 // Tax's answers, received by the installed Orders, shows its discount and sales tax above the total.
+test('installed Orders keeps a valid address when the corrected US ZIP is incomplete', async ({ page, request }) => {
+  expect((await request.get('/_emdash/api/setup/dev-bypass')).status()).toBe(200);
+  expect((await request.post('/__proof/install')).status()).toBe(200);
+  const pluginId = process.env.COMMERCE_COUPON_PLUGIN_ID;
+  const database = new Database(process.env.COMMERCE_PROOF_DB.slice(5));
+  const db = new Kysely({ dialect: new SqliteDialect({ database }) });
+  const orders = new PluginStorageRepository(db, pluginId, 'orders', []);
+  const numbers = new PluginStorageRepository(db, pluginId, 'order_numbers', []);
+  const original = { name: 'Fixture Shopper', line1: '1 Example Way', city: 'Testville', region: 'CA', postalCode: '90001', country: 'US' };
+  const order = { schema: 'dinkuskit.commerce.paid-order/v1', orderId: 'proof-corrected-zip', receiptId: 'receipt-proof-zip', attemptId: 'attempt-proof-zip',
+    mode: 'test', paymentId: 'synthetic-payment-proof-zip', paidAt: '2093-01-01T00:00:00.000Z',
+    lines: [{ catalogItemId: 'creekside-mug', name: 'Creekside Camp Mug', quantity: 1, unitPrice: { currency: 'USD', minor: '1800' } }],
+    total: { currency: 'USD', minor: '1800' }, contactSnapshot: { schema: 'dinkuskit.commerce.checkout-contact/v1', requirePhoneNumber: false,
+      revision: null, contact: { email: 'shopper@example.test', delivery: original, billing: original } } };
+  try {
+    await new OptionsRepository(db).compareAndSet('plugin:' + pluginId + ':settings:merchantStoreSettings', null, { recordKind: 'merchant-store-settings',
+      storeCountry: 'US', sellingCountries: ['US'], shippingCountries: ['US'], requirePhoneNumber: false });
+    expect(await createPaidOrderReceiver(orders, numbers).receive(order)).toBe('stored');
+    const before = await orders.get(order.orderId);
+    // Keep this fixture on the first page even after the large-store proof.
+    before.paidKey = `2099-01-01T00:00:00.000Z ${order.orderId}`;
+    await orders.put(order.orderId, before);
+    const path = `/_emdash/admin/plugins/${pluginId}/orders`;
+    const inspect = page.getByRole('button', { name: `Inspect #${before.number} (TEST)`, exact: true });
+    const welcome = page.getByRole('button', { name: 'Get Started', exact: true });
+    await page.goto('/_emdash/api/auth/dev-bypass?redirect=' + path);
+    await expect(welcome.or(inspect)).toBeVisible({ timeout: 60000 });
+    if (await welcome.isVisible()) await welcome.click();
+    await inspect.click();
+    await page.getByRole('button', { name: 'Correct address', exact: true }).click();
+    const zip = page.getByLabel('ZIP or postal code');
+    const line = page.getByLabel('Address line 1');
+    const save = page.getByRole('button', { name: 'Save address', exact: true });
+    const mine = r => r.url().endsWith(`/plugins/${pluginId}/admin`) && r.request().method() === 'POST';
+    const submit = () => Promise.all([page.waitForResponse(mine), save.click()]).then(([response]) => response);
+    await line.fill('2 Corrected Road');
+    await zip.fill('9001');
+    const invalid = await submit();
+    expect(invalid.status()).toBe(200);
+    const refused = page.getByText('Address not saved', { exact: true });
+    const accepted = page.getByText('Address saved', { exact: true });
+    await expect(refused.or(accepted)).toBeVisible();
+    const kept = await orders.get(order.orderId);
+    console.log('ORDER_ZIP_PROOF ' + JSON.stringify({ inputZip: '9001', banner: await refused.or(accepted).textContent(),
+      savedZip: (kept.delivery ?? kept.paidOrder.contactSnapshot.contact.delivery).postalCode, version: kept.revision ?? 1, frozenOrderUnchanged: JSON.stringify(kept.paidOrder) === JSON.stringify(before.paidOrder) }));
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await refused.or(accepted).scrollIntoViewIfNeeded();
+      if (process.env.COMMERCE_ZIP_CAPTURE) await page.screenshot({ path: resolve(process.env.COMMERCE_ZIP_CAPTURE, `address-${width}.png`), animations: 'disabled' });
+    }
+    await expect(refused).toBeVisible();
+    await expect(page.getByText(/Use a 5-digit ZIP or ZIP\+4/)).toBeVisible();
+    await expect(zip).toHaveValue('9001');
+    await expect(line).toHaveValue('2 Corrected Road');
+    expect(kept).toEqual(before);
+    await zip.fill('90001-1234');
+    expect((await submit()).status()).toBe(200);
+    await expect(accepted).toBeVisible();
+    const corrected = await orders.get(order.orderId);
+    expect(corrected.delivery).toEqual({ ...original, line1: '2 Corrected Road', postalCode: '90001-1234' });
+    expect(corrected.revision).toBe((before.revision ?? 1) + 1);
+    expect(corrected.paidOrder).toEqual(before.paidOrder);
+    console.log('ORDER_ZIP_PROOF ' + JSON.stringify({ inputZip: '90001-1234', banner: 'Address saved', savedZip: corrected.delivery.postalCode, version: corrected.revision, frozenOrderUnchanged: true }));
+  } finally { await orders.delete(order.orderId); await db.destroy(); }
+});
+
 test("installed Orders shows the sales tax of a taxed order, with Tax's note, on desktop and phone", async ({ page, request }) => {
   expect((await request.get('/_emdash/api/setup/dev-bypass')).status()).toBe(200);
   expect((await request.post('/__proof/install')).status()).toBe(200);

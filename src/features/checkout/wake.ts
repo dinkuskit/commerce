@@ -1,4 +1,4 @@
-import { isRecord } from "../../shared/record.js";
+import { fieldHasText, isRecord } from "../../shared/record.js";
 import { reconcileCheckout } from "./orchestrate.js";
 import type { WakeProbe } from "./orchestrate.js";
 import type {
@@ -89,9 +89,7 @@ export async function reconcilePaymentWakes(
 function isWake(value: unknown): value is CommercePaymentWake {
   if (!isRecord(value)) return false;
   const wake = value as Partial<CommercePaymentWake>;
-  return typeof wake.eventId === "string" && wake.eventId.trim() !== "" &&
-    typeof wake.attemptId === "string" && wake.attemptId.trim() !== "" &&
-    typeof wake.bindingRef === "string" && wake.bindingRef.trim() !== "" &&
+  return fieldHasText(() => wake.eventId) && fieldHasText(() => wake.attemptId) && fieldHasText(() => wake.bindingRef) &&
     typeof wake.deliveryGeneration === "number" &&
     Number.isSafeInteger(wake.deliveryGeneration) && wake.deliveryGeneration > 0 &&
     typeof wake.wokeAt === "number" && Number.isFinite(wake.wokeAt);

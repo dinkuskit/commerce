@@ -1,9 +1,9 @@
-import { fields } from '../../../shared/admin-blocks.js';
+import { actionsBlock, bannerBlock, fields, formBlock, header, note } from '../../../shared/admin-blocks.js';
 import type { Block, BlockResponse } from '@emdash-cms/blocks/server';
 import type { PaidOrder } from '../../../handoffs/paid-order.js';
-import { billingMatchesDelivery, billingOf, deliveryOf, type OrderRecord } from '../store.js';
+import { billingMatchesDelivery, billingOf, deliveryOf, orderContact, type OrderRecord } from '../store.js';
 import { lineOptions } from '../../../shared/line-text.js';
-import type { CheckoutDeliveryAddress } from '../../checkout-contact/index.js';
+import { isValidUsPostalCode, type CheckoutDeliveryAddress } from '../../checkout-contact/index.js';
 import { REGISTRY_BUILD } from '../../../shared/registry-build.js';
 import type { Money } from '../../catalog/kernel/index.js';
 import { normalizeMoney } from '../../catalog/kernel/index.js';
@@ -32,13 +32,10 @@ function payment(order: PaidOrder): string {
 }
 // Keep repeated Block Kit wire keys in one place: this view ships in the backend.
 function action(label: string, action_id: string): Block {
-  return { type: 'actions', elements: [{ type: 'button', label, action_id }] };
+  return actionsBlock({ type: 'button', label, action_id });
 }
 function unavailable(title: string, description: string): Block {
-  return { type: 'banner', variant: 'error', title, description };
-}
-function header(): Block {
-  return { type: 'header', text: 'Orders' };
+  return bannerBlock('error', title, description);
 }
 /** People read the short number; orders kept before numbering show their ID until the page numbers them. Only live orders are real. */
 function label(record: OrderRecord): string {
@@ -51,17 +48,19 @@ function status(record: OrderRecord): string {
 /** An owner form for one order, bound to the version it was opened at so a stale save changes nothing. */
 function orderForm(record: OrderRecord, title: string, failure: string | undefined, refused: string, fields: [string, string, string?][], submit: string, verb: string): BlockResponse {
   const id = encodeURIComponent(record.paidOrder.orderId);
-  return { blocks: [header(), action('Back to order', 'orders.open:' + id), { type: 'header', text: title + ' ' + label(record) },
+  return { blocks: [header('Orders'), action('Back to order', 'orders.open:' + id), header(title + ' ' + label(record)),
     ...(failure ? [unavailable(refused, failure)] : []),
-    { type: 'form', block_id: 'order-' + verb + '-' + crypto.randomUUID(), fields: fields.map(([action_id, label, initial_value]) =>
-      ({ type: 'text_input', action_id, label, initial_value })),
-    submit: { label: submit, action_id: 'orders.' + verb + ':' + (record.revision ?? 1) + ':' + id } } as Block] };
+    formBlock('order-' + verb + '-' + crypto.randomUUID(),
+      fields.map(([action_id, label, initial_value]) => ({ type: 'text_input', action_id, label, initial_value })),
+      { label: submit, action_id: 'orders.' + verb + ':' + (record.revision ?? 1) + ':' + id })] };
 }
 const ADDRESS_LABELS = { name: 'Name', line1: 'Address line 1', line2: 'Address line 2', city: 'City', region: 'State or region', postalCode: 'ZIP or postal code', country: 'Country code' };
 /** The owner's address correction form, filled with the current address. */
 export function addressForm(record: OrderRecord, failure?: string, typed?: Record<string, unknown>): BlockResponse {
-  const a = (typed ?? deliveryOf(record)) as Record<string, string>;
-  return orderForm(record, 'Correct the address for', failure, 'Address not saved',
+  const a = (typed ?? deliveryOf(record)) as Record<string, unknown>;
+  const badUsZip = failure && typeof a.country === 'string' && a.country.trim().toUpperCase() === 'US' &&
+    !isValidUsPostalCode(typeof a.postalCode === 'string' ? a.postalCode : undefined);
+  return orderForm(record, 'Correct the address for', badUsZip ? 'Use a 5-digit ZIP or ZIP+4 for US delivery.' : failure, 'Address not saved',
     Object.entries(ADDRESS_LABELS).map(([key, name]) => [key, name, String(a[key] ?? '')]), 'Save address', 'save');
 }
 /** Completing by hand: carrier and tracking number are optional. */
@@ -75,7 +74,7 @@ const TAX = 'dinkus-tax';
 const back = action('Back to orders', 'orders.list');
 /** Selection is the exact canonical order ID, never a row offset or payment ID. `labelPage` is Ship's page for the selected order. */
 export function ordersView(input: OrdersInspection, selectedOrderId?: string, labelPage?: string): BlockResponse {
-  const blocks: Block[] = [header()];
+  const blocks: Block[] = [header('Orders')];
   if (selectedOrderId !== undefined) blocks.push(back);
   if (input.status === 'unavailable') return { blocks: [...blocks, unavailable('Orders unavailable', 'Order records could not be loaded. Try again.')] };
   try {
@@ -90,34 +89,34 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string, la
     }
     const matches = input.orders.filter(record => record.paidOrder.orderId === selectedOrderId);
     if (matches.length !== 1) return { blocks: [...blocks, unavailable('Order unavailable', 'The selected order could not be identified.')] };
-    const record = matches[0], order = record.paidOrder, done = record.completed, contact = order.contactSnapshot?.contact, billing = billingOf(record), ship = deliveryOf(record);
+    const record = matches[0], order = record.paidOrder, done = record.completed, contact = orderContact(order), billing = billingOf(record), ship = deliveryOf(record);
     const id = encodeURIComponent(order.orderId), version = (record.revision ?? 1) + ':' + id, pricing = order.pricing;
     // The codes shoppers typed (0), or Tax's notes (1): 0 and 1 compare loosely with false and true, a few bytes under the cap.
     const codes = (tax: unknown) => (order.addons ?? []).flatMap(addon => addon.from == TAX == tax && addon.codes || []);
     // Who and where first (like WooCommerce's order screen), then what to pack and the action that finishes it.
-    const shipToColumn: Block[] = [{ type: 'header', text: 'Ship to' }, ...(ship ? lines(ship) : [text('No ship-to address')]),
-      ...(record.delivery ? [{ type: 'context', text: 'Corrected after checkout' } as Block] : []),
+    const shipToColumn: Block[] = [header('Ship to'), ...(ship ? lines(ship) : [text('No ship-to address')]),
+      ...(record.delivery ? [note('Corrected after checkout')] : []),
       // A Completed order's address is locked; moving it back to Processing unlocks it.
       ...(ship && !done ? [action('Correct address', 'orders.address:' + id)] : [])];
     const count = order.lines.reduce((sum, line) => sum + line.quantity, 0);
     // A Processing order with an address links to Ship's label page when the store has Ship.
     const label_ = labelPage && ship && !done ? { type: 'link' as const, label: 'Create shipping label', target: { kind: 'external' as const, url: labelPage }, appearance: 'primary' as const } : undefined;
     const finish = { type: 'button' as const, label: 'Complete order', action_id: 'orders.finish:' + id, ...(label_ ? {} : { style: 'primary' as const }) };
-    blocks.push({ type: 'header', text: 'Order ' + label(record) }, { type: 'context', text: [order.paidAt ? 'Paid ' + when(order.paidAt) : 'Paid', status(record)].join(' · ') },
-    ...(order.mode === 'live' ? [] : [{ type: 'banner', variant: 'alert', title: 'Test order', description: 'No money moved. Postage is never bought for a test order.' } as Block]),
-    ...(order.paidAfterEnd ? [{ type: 'banner', variant: 'alert', title: 'Paid after checkout ended', description: 'Check you can still fill it, or refund it by hand.' } as Block] : []),
+    blocks.push(header('Order ' + label(record)), note([order.paidAt ? 'Paid ' + when(order.paidAt) : 'Paid', status(record)].join(' · ')),
+    ...(order.mode === 'live' ? [] : [bannerBlock('alert', 'Test order', 'No money moved. Postage is never bought for a test order.')]),
+    ...(order.paidAfterEnd ? [bannerBlock('alert', 'Paid after checkout ended', 'Check you can still fill it, or refund it by hand.')] : []),
     // Two columns, not three: EmDash's columns never stack, and three crush addresses on a phone.
     { type: 'columns', columns: [shipToColumn,
-      [{ type: 'header', text: 'Customer' }, text(contact?.email ?? 'No email'), text(contact?.phone ?? 'No phone'),
+      [header('Customer'), text(contact?.email ?? 'No email'), text(contact?.phone ?? 'No phone'),
         // Orders paid before billing was recorded have none.
-        { type: 'header', text: 'Bill to' }, ...(billingMatchesDelivery(record) ? [text('Same as ship-to')] : billing ? lines(billing) : [text(notRecorded)])]] },
+        header('Bill to'), ...(billingMatchesDelivery(record) ? [text('Same as ship-to')] : billing ? lines(billing) : [text(notRecorded)])]] },
     { type: 'divider' },
     done
       ? { type: 'section', text: ['Shipped ' + when(done.at), done.carrier, done.tracking].filter(Boolean).join(' · '),
         accessory: { type: 'button', label: 'Move back to Processing', action_id: 'orders.reopen:' + version,
           confirm: { title: 'Move back to Processing?', text: 'Its carrier, tracking number and completion time are cleared.', confirm: 'Move back', deny: 'Cancel' } } }
       : { type: 'section', text: count + (count === 1 ? ' item' : ' items') + ' ready to ship', accessory: label_ ?? finish },
-    ...(label_ ? [{ type: 'actions', elements: [finish] } as Block] : []));
+    ...(label_ ? [actionsBlock(finish)] : []));
     // Pack asks Inventory to pack the tickets reserve minted; it never marks the order packed here.
     // Reserve mints tickets only through an Inventory provider, which the Registry build never has.
     if (!REGISTRY_BUILD && order.ticketIds?.length) blocks.push(action('Pack', 'orders.pack:' + id));
@@ -138,6 +137,6 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string, la
       ...order.lines.map(line => text(line.name + ': ' + line.catalogItemId))] } as Block);
     return { blocks };
   } catch {
-    return { blocks: [header(), back, unavailable('Orders unavailable', 'Recorded amounts could not be displayed safely.')] };
+    return { blocks: [header('Orders'), back, unavailable('Orders unavailable', 'Recorded amounts could not be displayed safely.')] };
   }
 }

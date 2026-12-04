@@ -59,6 +59,12 @@ Each sync, in order (`src/features/orders/ship.ts`):
    it does not serve) and Orders waits for the order's next change; anything
    else is retried by the next sync. Orders records the version Ship took
    beside its copy (`shipVersion`) without raising the order's version.
+   The paid variant's saved fulfillment determines which line goes in the box.
+   Saved digital lines need no catalog lookup. The remaining distinct items
+   and any variant parents are read in batches (`storage.getMany`, split under
+   D1's bound-parameter limit) for current weight and for the fulfillment of
+   older lines without a saved choice. A removed item still ships without a weight
+   unless the paid variant was digital.
 
 ```json
 {
@@ -131,6 +137,11 @@ shows no link.
 
 ## Proof
 
+- `tests/features/orders/ship-budget.test.mjs`: opening Orders with a paid
+  order of 50 distinct physical items beside a one-item order, and the same
+  with 100, stays at or under 25 storage calls so Ship sync and the list both
+  finish, records `shipVersion` 1, and does not resend. Variants that share a
+  parent keep each variant's options and current weight.
 - `tests/features/orders/ship.test.mjs`: what is sent and when (address
   fixes, Complete and Move back each send the new version; each line's price
   paid; the store's name, cleaned or left out; typed text sent as one line

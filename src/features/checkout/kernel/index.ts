@@ -11,13 +11,14 @@ export {
 } from "../test-payments.js";
 export { reconcileGuestPaymentWakes } from "../guest.js";
 export { reconcilePaymentWakes } from "../wake.js";
-export { refuseStoppedCartEmail } from "../remind.js";
+export { checkCartEmail, refuseStoppedCartEmail } from "../remind.js";
 export type {
   CommercePaymentWake,
   CommercePaymentWakePort,
   WakeReconciliationResult,
 } from "../wake.js";
-export { startCheckout, reconcileCheckout, CheckoutError } from "../orchestrate.js";
+export { startCheckout, reconcileCheckout, CheckoutError, REVIEW_TOKEN_PATTERN, computeReviewedCartToken } from "../orchestrate.js";
+export type { ReviewedCartLine } from "../orchestrate.js";
 export { handOffPaidOrder, listPaidOrders, paidOrderOf } from "../paid-orders.js";
 export type { PaidOrderHandoffResult } from "../paid-orders.js";
 export {

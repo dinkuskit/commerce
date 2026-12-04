@@ -162,9 +162,15 @@ export interface InventoryProviderPort {
   ): Promise<ManagedSkuRegistrationResult>;
 }
 
+/** A persist that kept the stored stock instead of writing `state`. */
+export interface ManagedStockPersistObservation {
+  disposition: "current" | "pending-held";
+  state: ManagedStockManagement;
+}
+
 export type PersistManagedStockManagement = (
   state: ManagedStockManagement,
-) => Promise<void>;
+) => Promise<void | ManagedStockPersistObservation>;
 
 export interface ManagedSkuRegistrationExecution {
   persist: PersistManagedStockManagement;

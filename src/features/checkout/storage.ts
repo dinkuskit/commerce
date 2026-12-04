@@ -1,4 +1,5 @@
 import type { StorageCollection } from "emdash";
+import { fieldHasText, hasText } from "../../shared/record.js";
 import type {
   CheckoutPaymentAssociation,
   CheckoutPaymentAssociationPort,
@@ -16,9 +17,13 @@ export {
   CHECKOUT_SANDBOX_COLLECTION,
 } from "./types.js";
 
+type CheckoutAggregateCollection = Pick<StorageCollection<CheckoutRecord>, "getVersioned" | "compareAndSet"> & {
+  compareAndDelete?: StorageCollection<CheckoutRecord>["compareAndDelete"];
+};
+
 /** Mount this collection through the native/registry owner before exposing checkout. */
-export function createCheckoutStore(collection: Pick<StorageCollection<CheckoutRecord>, "getVersioned" | "compareAndSet">): CheckoutStore {
-  return {
+export function createCheckoutStore(collection: CheckoutAggregateCollection): CheckoutStore {
+  const store: CheckoutStore = {
     async read(cartId) {
       const stored = await collection.getVersioned(cartId);
       if (!stored) return null;
@@ -31,6 +36,10 @@ export function createCheckoutStore(collection: Pick<StorageCollection<CheckoutR
       return (await collection.compareAndSet(cartId, version, record)).applied;
     },
   };
+  if (typeof collection.compareAndDelete === "function") {
+    store.compareAndDelete = async (cartId, version) => (await collection.compareAndDelete!(cartId, version)).applied;
+  }
+  return store;
 }
 
 /**
@@ -69,23 +78,28 @@ export function createCheckoutPaymentAssociationPort(
 ): CheckoutPaymentAssociationPort {
   const valid = (record: CheckoutPaymentAssociation, attemptId = record.attemptId) =>
     record.recordKind === "checkout-payment-association" &&
-    typeof record.attemptId === "string" && record.attemptId.trim() !== "" &&
+    fieldHasText(() => record.attemptId) &&
     record.attemptId === attemptId &&
-    typeof record.cartId === "string" && record.cartId.trim() !== "" &&
-    typeof record.bindingRef === "string" && record.bindingRef.trim() !== "";
+    fieldHasText(() => record.cartId) &&
+    fieldHasText(() => record.bindingRef);
   return {
     async claim(record) {
       if (!valid(record)) return false;
-      const existing = await collection.get(record.attemptId);
-      if (existing) {
-        return valid(existing, record.attemptId) &&
-          existing.cartId === record.cartId &&
-          existing.bindingRef === record.bindingRef;
+      // A lost insert still holds when the stored row matches, so the starter that
+      // lost the race does not roll back an attempt another driver has claimed.
+      const matches = (existing: CheckoutPaymentAssociation | null) =>
+        !!existing && valid(existing, record.attemptId) &&
+        existing.cartId === record.cartId &&
+        existing.bindingRef === record.bindingRef;
+      for (let tries = 0; tries < 2; tries++) {
+        const existing = await collection.get(record.attemptId);
+        if (existing) return matches(existing);
+        if ((await collection.compareAndSet(record.attemptId, null, record)).applied) return true;
       }
-      return (await collection.compareAndSet(record.attemptId, null, record)).applied;
+      return matches(await collection.get(record.attemptId));
     },
     async get(attemptId) {
-      if (typeof attemptId !== "string" || attemptId.trim() === "") return null;
+      if (!hasText(attemptId)) return null;
       const record = await collection.get(attemptId);
       return record && valid(record, attemptId) ? record : null;
     },

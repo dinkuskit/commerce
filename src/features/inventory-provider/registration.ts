@@ -19,6 +19,7 @@ import type {
   ManagedSkuRegistrationRejection,
   ManagedSkuRegistrationResult,
   ManagedStockManagement,
+  ManagedStockPersistObservation,
   SetupPendingManagedStockManagement,
   StartManagedSkuRegistrationExecution,
   StartManagedSkuRegistrationResult,
@@ -201,18 +202,97 @@ function normalizeStartExecution(
   return execution;
 }
 
+function readRegistration(value: unknown): ManagedSkuRegistration | null {
+  try {
+    return normalizeManagedSkuRegistration(value);
+  } catch (error) {
+    if (error instanceof ManagedSkuRegistrationError) return null;
+    throw error;
+  }
+}
+
+function readRejection(value: unknown): ManagedSkuRegistrationRejection | null {
+  try {
+    return normalizeManagedSkuRegistrationRejection(value);
+  } catch (error) {
+    if (error instanceof ManagedSkuRegistrationError) return null;
+    throw error;
+  }
+}
+
+function readObservedStock(value: unknown): ManagedStockManagement | null {
+  if (!isRecord(value) || value.mode !== "managed") return null;
+  if (value.status === "setup-required") {
+    return { mode: "managed", status: "setup-required" };
+  }
+  if (value.status === "setup-pending") {
+    const registration = readRegistration(value.registration);
+    return registration
+      ? { mode: "managed", status: "setup-pending", registration }
+      : null;
+  }
+  if (value.status === "setup-needs-attention") {
+    const registration = readRegistration(value.registration);
+    const rejection = readRejection(value.rejection);
+    return registration && rejection
+      ? { mode: "managed", status: "setup-needs-attention", registration, rejection }
+      : null;
+  }
+  if (value.status === "active") {
+    if (typeof value.inventorySkuId !== "string" || value.inventorySkuId.trim().length === 0) {
+      return null;
+    }
+    return {
+      mode: "managed",
+      status: "active",
+      inventorySkuId: value.inventorySkuId.trim(),
+    };
+  }
+  if (value.status === "needs-review") {
+    try {
+      return {
+        mode: "managed",
+        status: "needs-review",
+        candidate: normalizeInventorySkuIdentity(value.candidate),
+      };
+    } catch (error) {
+      if (error instanceof ManagedSkuRegistrationError) return null;
+      throw error;
+    }
+  }
+  return null;
+}
+
+function readPersistObservation(value: unknown): ManagedStockPersistObservation | undefined {
+  if (!isRecord(value)) return undefined;
+  if (value.disposition !== "current" && value.disposition !== "pending-held") {
+    return undefined;
+  }
+  const state = readObservedStock(value.state);
+  if (!state) invalidTransition("persist observation stock state is invalid");
+  if (value.disposition === "pending-held" && state.status !== "setup-pending") {
+    invalidTransition("pending-held observation requires setup-pending stock state");
+  }
+  return { disposition: value.disposition, state };
+}
+
 async function executePendingRegistration(
   pending: SetupPendingManagedStockManagement,
   rawExecution: ManagedSkuRegistrationExecution,
 ): Promise<ManagedStockManagement> {
   const execution = normalizeExecution(rawExecution);
-  await execution.persist(pending);
+  const pendingObservation = readPersistObservation(await execution.persist(pending));
+  if (pendingObservation) return pendingObservation.state;
   const result = await execution.provider.registerManagedSku(
     pending.registration,
   );
   const next = applyManagedSkuRegistrationResult(pending, result);
-  await execution.persist(next);
-  return next;
+  const terminalObservation = readPersistObservation(await execution.persist(next));
+  if (!terminalObservation) return next;
+  if (terminalObservation.disposition === "pending-held") {
+    invalidTransition("terminal stock persist cannot hold a pending registration");
+  }
+  return terminalObservation.state;
 }
 
 export async function startManagedSkuRegistration(

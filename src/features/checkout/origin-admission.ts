@@ -1,4 +1,5 @@
-import { GuestCheckoutError } from "./errors.js";
+import { hasText } from "../../shared/record.js";
+import { failGuestCheckout } from "./errors.js";
 import { canonicalizeHttpOrigin } from "./site-scope.js";
 import {
   GUEST_ORIGIN_HEADER,
@@ -16,7 +17,7 @@ export function headerValue(
     return value?.trim() || undefined;
   }
   for (const [key, value] of Object.entries(headers as Record<string, string>)) {
-    if (key.toLowerCase() === want && typeof value === "string" && value.trim()) {
+    if (key.toLowerCase() === want && hasText(value)) {
       return value.trim();
     }
   }
@@ -37,7 +38,7 @@ export function admitGuestCheckoutWrite(input: {
   headers?: Headers | Record<string, string>;
   siteOrigin: string;
 }): void {
-  admitSameOriginWrite(input, () => { throw new GuestCheckoutError("ORIGIN_DENIED"); });
+  admitSameOriginWrite(input, () => failGuestCheckout("ORIGIN_DENIED"));
 }
 
 /** The same-origin write check above, failing through the caller's own error. */
