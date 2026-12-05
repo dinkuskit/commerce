@@ -80,3 +80,55 @@ for (const width of [1440, 390]) {
     await test.info().attach('Corrected offer', { body: JSON.stringify(await readOffer()), contentType: 'application/json' });
   });
 }
+
+for (const width of [1440, 390]) for (const theme of ['light', 'dark']) {
+  test(`${width}px ${theme}: a refused sale discloses the saved SKU`, async ({ page, fixture }) => {
+    const offer = await fixture.offer('page-tote', 'TRAIL-TOTE');
+    await page.exposeFunction('invoke', offer.panel);
+    await page.setViewportSize({ width, height: 850 });
+    await page.emulateMedia({ colorScheme: theme });
+    await page.setContent('<main id="panel" style="max-width:460px;margin:0 auto;padding:16px"></main>');
+    await page.addStyleTag({ path: require.resolve('@cloudflare/kumo/styles').replace(/kumo\.css$/, 'kumo-standalone.css') });
+    await page.evaluate((mode) => {
+      document.documentElement.dataset.mode = mode;
+      document.body.className = 'bg-kumo-base text-kumo-default';
+    }, theme);
+    await page.addScriptTag({ content: renderer });
+    await page.evaluate((view) => window.draw(view), await offer.panel({ type: 'panel_load' }));
+
+    const panel = page.locator('#panel');
+    const sale = panel.getByRole('textbox', { name: 'Sale', exact: true });
+    const sku = panel.getByRole('textbox', { name: 'SKU', exact: true });
+    const save = panel.getByRole('button', { name: 'Save', exact: true });
+    const read = async () => {
+      const { sku, price } = await offer.publicOffer();
+      return [sku, price.minor];
+    };
+    expect(await read()).toEqual(['TRAIL-TOTE', '2000']);
+    await sku.fill('TRAIL-TOTE-NATURAL');
+    await sale.fill('25');
+    await save.press('Enter');
+    const refusal = panel.getByText(/Sale must be lower than Regular\./);
+    await expect(refusal).toBeVisible();
+    const publicOffer = await read();
+    expect(publicOffer).toEqual(['TRAIL-TOTE-NATURAL', '2000']);
+    await expect(sku).toHaveValue('TRAIL-TOTE-NATURAL');
+    await expect(sale).toHaveValue('25');
+    const info = test.info();
+    await info.attach('Refused price panel', { body: await page.screenshot({ animations: 'disabled' }), contentType: 'image/png' });
+    await info.attach('Rendered state', { body: JSON.stringify({ alert: await refusal.textContent(), publicOffer }), contentType: 'application/json' });
+    if (process.env.COMMERCE_CAPTURE_PANEL_HTML === '1') {
+      const html = await page.locator('html').evaluate((original) => {
+        const copy = original.cloneNode(true);
+        copy.querySelectorAll('script').forEach((script) => script.remove());
+        return copy.outerHTML;
+      });
+      await info.attach('Panel HTML', { body: '<!doctype html>' + html, contentType: 'text/html' });
+    }
+    await expect(refusal).toHaveText('SKU saved. Sale must be lower than Regular.');
+    await sale.fill('15');
+    await save.press('Enter');
+    await expect(refusal).toHaveCount(0);
+    await expect.poll(read).toEqual(['TRAIL-TOTE-NATURAL', '1500']);
+  });
+}

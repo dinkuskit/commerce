@@ -269,7 +269,7 @@ test("a variant whose SKU was changed and price refused in one Save comes back o
   const form = rootForm(await commerceAdmin({ input: { type: 'panel_load' } }, ctx));
   const refused = await commerceAdmin({ input: { type: 'form_submit', action_id: form.submit.action_id, values: { regular: 'abc', sale: '', sku: 'TEE-S', stockStatus: 'in-stock' } } }, ctx);
   assert.equal(refused.toast.type, 'error');
-  assert.match(refused.toast.message, /dollar amount/, "Commerce's reason, not a generic one");
+  assert.match(refused.toast.message, /^SKU saved\. .*dollar amount/, 'report the saved SKU and the price refusal');
   assert.equal((await product(store, id)).sku, 'TEE-S', 'the SKU was changed before the price was refused');
   const refilled = rootForm(refused);
   assert.notEqual(refilled.submit.action_id, form.submit.action_id, 'the refilled form reads the product as it is after the SKU change');
@@ -303,7 +303,7 @@ test("a variant's SKU committed before a refused price is fenced by the SKU each
   assert.equal((await large()).sku, 'TEE-LG');
   // Z, whose card showed TEE-L, types another SKU: refused, since the variant moved under it, and its form keeps its id.
   const refusedZ = await submit(z, { regular: '10', sale: '', sku: 'TEE-LARGE', stockStatus: 'in-stock' });
-  assert.match(refusedZ.toast.message, /Product changed; reload/);
+  assert.match(refusedZ.toast.message, /^Product changed; reload/, 'a refused SKU must not be reported as saved');
   assert.deepEqual([(await large()).sku, (await large()).regular], ['TEE-LG', null]);
   assert.equal(childForm(refusedZ, memberId).submit.action_id, z.submit.action_id);
   // Y, whose card also showed TEE-L and left it alone, saves a price: the SKU X set stays.
