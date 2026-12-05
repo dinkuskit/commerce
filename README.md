@@ -102,14 +102,15 @@ malformed managed records fail safe to `setup-required` on read. Live Inventory
 transport, current-stock review, pool discovery, and admin UI remain later
 slices.
 
-The `dinkus.inventory-setup` slice persists one store-level provider binding
-with a permanent Commerce-generated site ID. Its private Configure Inventory
-route accepts only a catalog item ID, loads the canonical product and binding
-server-side, and starts the existing atomic registration flow through an
-injected `InventoryProviderPort`. Missing store setup returns a structured
-Configure Inventory action without contacting a provider or creating a claim.
-Provider or pool changes require a future explicit migration; they never
-silently repoint managed products.
+Registry installs have no **Configure Inventory** action or route and cannot
+turn on **Manage stock**. For new products, set manual availability (In stock,
+Out of stock, or On backorder) in the product's **Pricing & stock** card.
+
+The `@dinkuskit/commerce/features/inventory-setup` library persists a store-level
+provider binding with a permanent Commerce-generated site ID and coordinates
+registration through an injected `InventoryProviderPort`. It does not add an
+EmDash action or route. Provider or pool changes require an explicit migration;
+managed products are not silently repointed.
 
 The `dinkus.storefront-availability` backend resolves an active managed
 product into stable `status`, `sellable`, and optional `displayQuantity`
