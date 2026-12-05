@@ -16,10 +16,13 @@ function* manifestExamples(node, path = []) {
 }
 
 function tokenizeShellLine(line) {
+  const trimmed = line.trim();
   const token = /\s*(?:"([^"\\]*)"|'([^']*)'|(\|\||&&|[|;&<>()])|([^\s'"\\|;&<>()]+))/gy;
   const words = [];
   let match;
-  while ((match = token.exec(line)) !== null) {
+  while (token.lastIndex < trimmed.length) {
+    match = token.exec(trimmed);
+    assert.ok(match, `Unsupported shell syntax in CLI example: ${line}`);
     if (match[3]) words.push({ op: match[3] });
     else words.push(match[1] ?? match[2] ?? match[4]);
   }
@@ -39,6 +42,7 @@ function* cliInvocations(line) {
 function* readmeExamples(markdown) {
   for (const fence of markdown.matchAll(/^ {0,3}(`{3,}|~{3,})[^\n]*\n([\s\S]*?)^ {0,3}\1[ \t]*$/gm)) {
     for (const line of fence[2].replaceAll(/\\\r?\n/g, "").split("\n")) {
+      if (!line.includes(spec.name)) continue;
       for (const argv of cliInvocations(line)) yield { line, argv };
     }
   }
@@ -103,4 +107,19 @@ test("test_command_manifest_examples_parse", async () => {
     assert.ok(!lifecycle.sending, `${line}: dispatched a mutation`);
     assert.equal(result, 0, `${line}\n${output}`);
   }
+});
+
+test("tokenizeShellLine rejects unconsumed escapes and unclosed quotes", () => {
+  assert.throws(
+    () => tokenizeShellLine("dinkus-commerce catalog show item\\ demo --retired"),
+    /Unsupported shell syntax/,
+  );
+  assert.throws(
+    () => tokenizeShellLine('dinkus-commerce catalog show "unclosed --retired'),
+    /Unsupported shell syntax/,
+  );
+  assert.throws(
+    () => tokenizeShellLine("dinkus-commerce catalog show 'unclosed --retired"),
+    /Unsupported shell syntax/,
+  );
 });
