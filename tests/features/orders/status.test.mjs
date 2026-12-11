@@ -156,3 +156,28 @@ test('Ship catches up when Orders opens and after each saved change, and Ship be
   assert.match(JSON.stringify(await ordersBlocks(route({ type: 'block_action', action_id: 'orders.reopen:2:o1' }), ctx, down)), /Moved back to Processing/);
   assert.equal((await listOrders(orders))[0].revision, 3);
 });
+
+test('Orders page_load reconciles wakes before Ship and reading Orders, skips non-page_load actions, and swallows wake errors', async () => {
+  const { orders, ctx } = await kept();
+  const events = [];
+  const withWakes = {
+    ...services,
+    wakes: async () => { events.push('wakes'); },
+    ship: async () => { events.push('ship'); },
+  };
+  await ordersBlocks(route({ type: 'page_load', page: '/orders' }), ctx, withWakes);
+  await ordersBlocks(route({ type: 'block_action', action_id: 'orders.open:o1' }), ctx, withWakes);
+  await ordersBlocks(route({ type: 'block_action', action_id: 'orders.list' }), ctx, withWakes);
+  await ordersBlocks(route({ type: 'form_submit', action_id: 'orders.complete:1:o1', values: {} }), ctx, withWakes);
+  await ordersBlocks(route({ type: 'block_action', action_id: 'orders.reopen:2:o1' }), ctx, withWakes);
+  assert.deepEqual(events, ['wakes', 'ship', 'ship', 'ship']);
+
+  for (const broken of [
+    async () => { throw new Error('wakes offline'); },
+    () => { throw new Error('wakes sync boom'); },
+  ]) {
+    const page = JSON.stringify(await ordersBlocks(route({ type: 'page_load', page: '/orders' }), ctx, { ...services, wakes: broken }));
+    assert.doesNotMatch(page, /Orders unavailable/);
+    assert.match(page, /orders\.open:o1/);
+  }
+});

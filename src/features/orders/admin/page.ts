@@ -15,6 +15,8 @@ export interface OrdersServices {
   paidOrders?: () => Promise<readonly PaidOrder[]>;
   /** The store's shipping countries, which a corrected address must go to. */
   shippingCountries?: () => Promise<readonly string[]>;
+  /** Settles pending payment wakes so paid orders and setup checks catch up on page load. */
+  wakes?: () => Promise<unknown>;
   /** Brings Orders and Ship up to date; absent when the store has no Ship service. */
   ship?: () => Promise<void>;
   /** Ship's label page for one order; undefined when the store has no Ship service. */
@@ -94,6 +96,8 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
       selected = decodeURIComponent(input.action_id.slice(12));
       if (!selected || selected.length > 1024) throw new Error('Invalid order');
     } else throw new Error('Invalid interaction');
+    // Pending payment wakes settle paid orders before Ship syncs or the page reads Orders.
+    if (input.type === 'page_load') { try { await services.wakes?.(); } catch {} }
     // Labels bought in Ship complete their orders, and Ship gets each change, when the page opens and after a saved change.
     if (input.type === 'page_load' || saved === 'saved') await services.ship?.().catch(() => {});
     // One order is read by id. The list page is not rebuilt, and Ship is not asked again here: a saved change already synced above.

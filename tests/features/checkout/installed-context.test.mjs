@@ -23,11 +23,19 @@ const {
 const sandboxUrl = packageRoot
   ? pathToFileURL(resolve(packageRoot, "dist/sandbox/plugin.mjs"))
   : new URL("../../../dist/sandbox/plugin.mjs", import.meta.url);
+const adminUrl = packageRoot
+  ? pathToFileURL(resolve(packageRoot, "dist/admin/index.js"))
+  : new URL("../../../dist/admin/index.js", import.meta.url);
+const ordersUrl = packageRoot
+  ? pathToFileURL(resolve(packageRoot, "dist/features/orders/index.js"))
+  : new URL("../../../dist/features/orders/index.js", import.meta.url);
 const manifestUrl = packageRoot
   ? pathToFileURL(resolve(packageRoot, "dist/sandbox/manifest.json"))
   : new URL("../../../dist/sandbox/manifest.json", import.meta.url);
 const sandboxManifest = JSON.parse(await readFile(manifestUrl, "utf8"));
 const sandboxPlugin = (await import(sandboxUrl.href)).default;
+const { commerceAdmin } = await import(adminUrl.href);
+const { ORDERS_COLLECTION, createPaidOrderReceiver } = await import(ordersUrl.href);
 import { syntheticCheckoutHost } from "./guest-dispatch.mjs";
 
 const site = "http://store-a.test";
@@ -393,4 +401,166 @@ test('installed handlers override supplied contact policy with original context 
   assert.equal(denied.error.code,'INVALID_CART');
   assert.equal(synth.counts().paymentCreates,0);
   assert.deepEqual(ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.carts].snapshot().flatMap(([, record]) => record.attempts),[]);
+});
+
+test("paid checkout return reconciles its own wakes immediately and stays resilient when wakes fail", async () => {
+  const synth = syntheticCheckoutHost({ managed: false });
+  const contact = { email: "installed-fixture@example.test", billing: { name: "Bill Payer", line1: "9 Billing Way", city: "Billtown", postalCode: "00009", country: "US" } };
+  let listCalls = 0;
+  let failList = false;
+  let failAck = false;
+  const acked = [];
+  const wakes = [];
+  const ctx = context();
+  const handlers = createInstalledCheckoutHandlers(async () => ({
+    host: synth.host,
+    wakes: {
+      async list() {
+        listCalls++;
+        if (failList) throw new Error("wakes list offline");
+        return [...wakes];
+      },
+      async acknowledge(wake) {
+        if (failAck) throw new Error("wakes ack offline");
+        acked.push(wake.eventId);
+        const index = wakes.findIndex(item => item.eventId === wake.eventId);
+        if (index >= 0) wakes.splice(index, 1);
+        return true;
+      },
+    },
+  }));
+  const prepared = await handlers.prepare({ input: {}, request: request({}), requestMeta: {} }, ctx);
+  assert.equal(prepared.ok, true);
+  const capability = prepared.capability.capability;
+  await saveCart(handlers, ctx, capability);
+  const started = await handlers.start({ input: { contact }, request: request({ contact }, capability), requestMeta: {} }, ctx);
+  assert.equal(started.ok, true);
+  assert.equal(listCalls, 0);
+
+  // Open checkout read is non-paid and must not poll wakes.
+  const pendingRead = await handlers.cart({ input: {}, request: request({}, capability), requestMeta: {} }, ctx);
+  assert.equal(pendingRead.ok, true);
+  assert.equal(pendingRead.checkout.state, "pending");
+  assert.equal(listCalls, 0);
+
+  // Once paid, the cart return settles this attempt's wake immediately without touching unrelated wakes.
+  wakes.push(
+    { eventId: "wake-other", attemptId: "unrelated-attempt", bindingRef: "stripe-test-binding", deliveryGeneration: 1, wokeAt: 1000 },
+    { eventId: "wake-this", attemptId: started.checkout.attemptId, bindingRef: "stripe-test-binding", deliveryGeneration: 1, wokeAt: 1000 },
+  );
+  synth.setPayment("paid");
+  const paidRead = await handlers.cart({ input: {}, request: request({}, capability), requestMeta: {} }, ctx);
+  assert.equal(paidRead.ok, true);
+  assert.equal(paidRead.checkout.state, "paid");
+  assert.ok(paidRead.checkout.order.orderId);
+  assert.equal(listCalls, 1);
+  assert.deepEqual(acked, ["wake-this"]);
+  assert.deepEqual(wakes.map(w => w.eventId), ["wake-other"]);
+
+  // Replaying start on a paid order also reconciles a late-arriving wake for that attempt.
+  wakes.push({ eventId: "wake-replay", attemptId: started.checkout.attemptId, bindingRef: "stripe-test-binding", deliveryGeneration: 2, wokeAt: 1001 });
+  const paidStart = await handlers.start({ input: { contact }, request: request({ contact }, capability), requestMeta: {} }, ctx);
+  assert.equal(paidStart.ok, true);
+  assert.equal(paidStart.checkout.state, "paid");
+  assert.deepEqual(acked, ["wake-this", "wake-replay"]);
+
+  // Wake list/ack errors never fail the paid checkout response.
+  failList = true;
+  const listDown = await handlers.cart({ input: {}, request: request({}, capability), requestMeta: {} }, ctx);
+  assert.equal(listDown.ok, true);
+  assert.equal(listDown.checkout.state, "paid");
+  assert.equal(listDown.checkout.order.orderId, paidRead.checkout.order.orderId);
+
+  failList = false;
+  failAck = true;
+  wakes.push({ eventId: "wake-ack-fail", attemptId: started.checkout.attemptId, bindingRef: "stripe-test-binding", deliveryGeneration: 3, wokeAt: 1002 });
+  const ackDown = await handlers.cart({ input: {}, request: request({}, capability), requestMeta: {} }, ctx);
+  assert.equal(ackDown.ok, true);
+  assert.equal(ackDown.checkout.state, "paid");
+  assert.equal(ackDown.checkout.order.orderId, paidRead.checkout.order.orderId);
+});
+
+test("non-paid cart reads and writes do not spam wake reconciliation", async () => {
+  const synth = syntheticCheckoutHost({ managed: false });
+  const contact = { email: "installed-fixture@example.test", billing: { name: "Bill Payer", line1: "9 Billing Way", city: "Billtown", postalCode: "00009", country: "US" } };
+  let listCalls = 0;
+  const ctx = context();
+  const handlers = createInstalledCheckoutHandlers(async () => ({
+    host: synth.host,
+    wakes: {
+      async list() { listCalls++; return []; },
+      async acknowledge() { return true; },
+    },
+  }));
+  const prepared = await handlers.prepare({ input: {}, request: request({}), requestMeta: {} }, ctx);
+  const capability = prepared.capability.capability;
+  // Empty cart read.
+  assert.equal((await handlers.cart({ input: {}, request: request({}, capability), requestMeta: {} }, ctx)).checkout.state, "pending");
+  // Cart write + pre-start read.
+  await saveCart(handlers, ctx, capability);
+  assert.equal((await handlers.cart({ input: {}, request: request({}, capability), requestMeta: {} }, ctx)).checkout.state, "pending");
+  // Start open checkout + read open checkout.
+  const started = await handlers.start({ input: { contact }, request: request({ contact }, capability), requestMeta: {} }, ctx);
+  assert.equal(started.checkout.state, "pending");
+  assert.equal((await handlers.cart({ input: {}, request: request({}, capability), requestMeta: {} }, ctx)).checkout.state, "pending");
+  // Expired unpaid checkout read -> released-retry.
+  synth.setPayment("expired-unpaid");
+  const released = await handlers.cart({ input: {}, request: request({}, capability), requestMeta: {} }, ctx);
+  assert.equal(released.ok, true);
+  assert.equal(released.checkout.state, "released-retry");
+  assert.equal(listCalls, 0);
+});
+
+test("bounded reconcileWakes caps inline wakes while cron drains the rest, and commerceAdmin wires Orders page_load", async () => {
+  const synth = syntheticCheckoutHost({ managed: false });
+  const contact = { email: "installed-fixture@example.test", billing: { name: "Bill Payer", line1: "9 Billing Way", city: "Billtown", postalCode: "00009", country: "US" } };
+  const ordersStore = collection();
+  ordersStore.count = async () => ordersStore.snapshot().length;
+  const ctx = context({ ...storage(), [ORDERS_COLLECTION]: ordersStore });
+  const wakes = [];
+  const acked = [];
+  const handlers = createInstalledCheckoutHandlers(async () => ({
+    host: synth.host,
+    wakes: {
+      async list() { return [...wakes]; },
+      async acknowledge(wake) {
+        acked.push(wake.eventId);
+        const index = wakes.findIndex(item => item.eventId === wake.eventId);
+        if (index >= 0) wakes.splice(index, 1);
+        return true;
+      },
+    },
+  }), c => createPaidOrderReceiver(c.storage[ORDERS_COLLECTION]));
+
+  // Start three checkouts, then mark Payments paid so only wakes reconcile them.
+  const attemptIds = [];
+  for (let i = 0; i < 3; i++) {
+    const prep = await handlers.prepare({ input: {}, request: request({}), requestMeta: {} }, ctx);
+    const cap = prep.capability.capability;
+    await saveCart(handlers, ctx, cap);
+    const started = await handlers.start({ input: { contact }, request: request({ contact }, cap), requestMeta: {} }, ctx);
+    assert.equal(started.ok, true);
+    attemptIds.push(started.checkout.attemptId);
+  }
+  synth.setPayment("paid");
+  for (const [index, attemptId] of attemptIds.entries()) {
+    wakes.push({ eventId: `wake-${index}`, attemptId, bindingRef: "stripe-test-binding", deliveryGeneration: 1, wokeAt: 1000 + index });
+  }
+
+  // Opening Store > Orders through commerceAdmin reconciles the bounded batch and shows those orders immediately.
+  const adminPage = await commerceAdmin(
+    { user: { role: 50 }, ui: { surface: "admin-page" }, input: { type: "page_load", page: "/orders" } },
+    ctx,
+    c => handlers.reconcileWakes(c, 2),
+  );
+  assert.deepEqual(acked, ["wake-0", "wake-1"]);
+  assert.equal(wakes.length, 1);
+  const rendered = JSON.stringify(adminPage);
+  assert.match(rendered, new RegExp(`order:${attemptIds[0]}`));
+  assert.match(rendered, new RegExp(`order:${attemptIds[1]}`));
+
+  // Cron remains unbounded and drains the remaining wake.
+  await handlers.cron({ name: COMMERCE_CHECKOUT_WAKES_TASK, scheduledAt: new Date().toISOString() }, ctx);
+  assert.deepEqual(acked, ["wake-0", "wake-1", "wake-2"]);
+  assert.equal(wakes.length, 0);
 });
