@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { cancelConnect, cancelKey, connectedTo, connectState, refreshCheckoutSettings, startConnect, storeKey, storeProof } from "../../../dist/features/checkout/registry-connect.js";
 import { composeCheckoutPricing } from "../../../dist/features/checkout/pricing.js";
-import { connectBlocks, finishedConnect } from "../../../dist/admin/connect.js";
+import { connectAdmin, connectBlocks, finishedConnect } from "../../../dist/admin/connect.js";
 import plugin from "../../../dist/plugin.js";
 import { settingsAdmin } from "../../../dist/admin/settings.js";
 
@@ -482,6 +482,39 @@ test("a Settings page load with the connected line stays within EmDash's default
   const saved = await settingsAdmin(route({ type: "form_submit", values: { hideOutOfStock: false, catalog: true } }), ctx);
   assert.equal(saved.toast?.message, "Settings saved");
   assert.equal(calls.filter(c => c === "fetch").length, 0, "a save shows the Store ID alone");
+});
+
+test("Get checkout settings invalidates cached readiness while keeping quota and leaving corrupt records alone", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const valid = { version: 1, generation: '["https://shop.example.test","1","1"]', status: "supported",
+    expiresAt: now - 120 + 900, lastAttemptAt: now - 120, attempts: [now - 120] };
+  let record = { value: structuredClone(valid), revision: "1" };
+  const h = host({ connection: { siteId: SITE_ID, storeKey: KEY }, dinkus: {
+    "/api/store-passes": { access_token: "pass.for.settings" },
+    "/api/commerce-settings": () => new Response(checkout()),
+  } });
+  h.stored.set("installedCheckout", { value: checkout(), revision: "1" });
+  const ctx = { ...h.ctx, storage: { checkout_readiness: {
+    getVersioned: async () => structuredClone(record),
+    compareAndSet: async (_id, expected, value) => {
+      if (record?.revision !== expected) return { applied: false };
+      record = { value: structuredClone(value), revision: String(Number(record.revision) + 1) };
+      return { applied: true };
+    },
+  } } };
+  const route = { ui: { surface: "admin-page" }, user: { id: "admin", role: 50 }, input: { type: "block_action", action_id: "connect.refresh" } };
+  const res = await connectAdmin(route, ctx);
+  assert.equal(res.toast?.message, "Checkout settings are up to date");
+  assert.equal(record.value.generation, "invalidated");
+  assert.equal(record.value.status, "unavailable");
+  assert.equal(record.value.expiresAt, valid.lastAttemptAt + 60);
+  assert.equal(record.value.lastAttemptAt, valid.lastAttemptAt);
+  assert.deepEqual(record.value.attempts, valid.attempts);
+
+  // Corrupt records are never overwritten or wiped.
+  record = { value: { corrupted: true }, revision: "9" };
+  await connectAdmin(route, ctx);
+  assert.deepEqual(record, { value: { corrupted: true }, revision: "9" });
 });
 
 test("a fast approval (<5s) exchanges immediately on return, while a still-pending load defers the next poll by interval", async () => {

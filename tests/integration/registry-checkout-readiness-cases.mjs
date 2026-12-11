@@ -439,26 +439,139 @@ test('readiness: concurrent independent invocations share one refresh and query 
   assert.equal(state.counts.transport, 1, 'query variations did not trigger additional transport calls');
 });
 
-test('readiness: failure backoff caches unavailable for 15 minutes', async t => {
+test('readiness: failure backoff caches unavailable for 60 seconds and recovers once binding becomes ready', async t => {
   const state = await runtimeFixture({ config: configuration() });
   t.after(() => state.close());
 
-  // Override transport to return 500 error
-  state.setTransportOverride(() => new Response('Internal error', { status: 500 }));
+  let ready = false;
+  state.setTransportOverride((path) => {
+    if (path.endsWith('-binding')) {
+      return Response.json({
+        bindingRef: 'synthetic-binding',
+        providerId: 'stripe',
+        stripeAccountId: 'acct_synthetic',
+        mode: 'test',
+        ready,
+      });
+    }
+  });
 
   const res1 = await state.invokeReadiness();
   assert.deepEqual(res1, UNAVAILABLE);
   assert.equal(state.counts.trades, 1, 'initial failure traded key');
 
-  // Second call within 15 minutes failure cooldown returns unavailable immediately without trade
-  const res2 = await state.invokeReadiness();
-  assert.deepEqual(res2, UNAVAILABLE);
-  assert.equal(state.counts.trades, 1, 'cooldown prevented upstream retry');
-
-  // Verify cached cooldown record
+  // Verify cached 60s negative cooldown record
   const record = await readinessRecord(state);
   assert.equal(record.status, 'unavailable');
-  assert.ok(record.expiresAt > Math.floor(Date.now() / 1000));
+  assert.equal(record.expiresAt, record.lastAttemptAt + 60, 'unavailable result uses 60s negative TTL');
+
+  // Merchant finishes onboarding on DinkusKit.com without changing config.revision or key.revision
+  ready = true;
+
+  // Second call within 60s cooldown still returns unavailable without upstream retry
+  const res2 = await state.invokeReadiness();
+  assert.deepEqual(res2, UNAVAILABLE);
+  assert.equal(state.counts.trades, 1, '60s cooldown prevented immediate upstream retry');
+
+  // Fast-forward 60s (far less than the old 900s TTL) with unchanged config.revision and key.revision
+  const at = Math.floor(Date.now() / 1000) - 60;
+  await seedReadiness(state, { ...record, lastAttemptAt: at, expiresAt: at + 60, attempts: [at] });
+
+  const res3 = await state.invokeReadiness();
+  assert.deepEqual(res3, SUPPORTED_TEST, 'readiness recovers after 60s negative TTL');
+  assert.equal(state.counts.trades, 2, 're-probed upstream after 60s negative TTL');
+
+  const recovered = await readinessRecord(state);
+  assert.equal(recovered.status, 'supported');
+  assert.equal(recovered.expiresAt, recovered.lastAttemptAt + 900, 'positive supported result uses 900s TTL');
+  assert.equal(recovered.attempts.length, 2, 'rolling attempt budget preserved across recovery');
+});
+
+test('readiness: positive supported result remains cached for 900 seconds', async t => {
+  const state = await runtimeFixture({ config: configuration() });
+  t.after(() => state.close());
+
+  assert.deepEqual(await state.invokeReadiness(), SUPPORTED_TEST);
+  assert.equal(state.counts.trades, 1);
+
+  const record = await readinessRecord(state);
+  assert.equal(record.status, 'supported');
+  assert.equal(record.expiresAt, record.lastAttemptAt + 900);
+
+  // Fast-forward 600s (well past 60s floor, still inside 900s positive TTL)
+  const at = Math.floor(Date.now() / 1000) - 600;
+  await seedReadiness(state, { ...record, lastAttemptAt: at, expiresAt: at + 900, attempts: [at] });
+
+  assert.deepEqual(await state.invokeReadiness(), SUPPORTED_TEST);
+  assert.equal(state.counts.trades, 1, 'supported result stays cached within 900s TTL');
+});
+
+test('readiness: Get checkout settings invalidates cached readiness even when settings JSON is unchanged while preserving cooldown and budget', async t => {
+  const savedConfig = configuration();
+  let bindingReady = true, bindingCalls = 0;
+  const state = await runtimeFixture({
+    config: savedConfig,
+    transportFetch: async (url, init) => {
+      const path = new URL(url).pathname;
+      if (path === '/api/commerce-settings') {
+        return new Response(JSON.stringify(savedConfig), { headers: { 'content-type': 'application/json' } });
+      }
+      if (path === '/api/store-passes') {
+        const body = JSON.parse(new TextDecoder().decode(init.body));
+        return Response.json({
+          access_token: body.scope === 'commerce:settings' ? 'pass-for-settings' : await credential(),
+          token_type: 'Bearer', expires_in: 300,
+        });
+      }
+      if (path === '/v1/checkout-binding') {
+        bindingCalls++;
+        return Response.json({
+          bindingRef: 'synthetic-binding', providerId: 'stripe',
+          stripeAccountId: 'acct_synthetic', mode: 'test', ready: bindingReady,
+        });
+      }
+      throw new Error('unexpected request ' + url);
+    },
+  });
+  t.after(() => state.close());
+
+  const configBefore = await state.settings.getVersioned('installedCheckout');
+  assert.deepEqual(await state.invokeReadiness(), SUPPORTED_TEST);
+  assert.equal(bindingCalls, 1);
+  const before = await readinessRecord(state);
+  assert.equal(before.status, 'supported');
+  assert.equal(before.attempts.length, 1);
+
+  // Move lastAttemptAt past the 60s floor while still inside the 900s positive TTL.
+  const at = Math.floor(Date.now() / 1000) - 120;
+  await seedReadiness(state, { ...before, lastAttemptAt: at, expiresAt: at + 900, attempts: [at] });
+
+  // Merchant presses Get checkout settings; DinkusKit.com returns identical settings JSON.
+  const pressRefresh = () => state.plugin.invokeRoute('admin', { type: 'block_action', action_id: 'connect.refresh' }, {
+    url: `${SITE}/_emdash/api/plugins/${state.manifest.id}/admin`,
+    method: 'POST',
+    user: { id: 'admin-1', role: 50 },
+    ui: { surface: 'admin-page' },
+  });
+  const adminRes = await pressRefresh();
+  assert.equal(adminRes.toast?.message, 'Checkout settings are up to date');
+  assert.equal((await state.settings.getVersioned('installedCheckout')).revision, configBefore.revision, 'unchanged settings kept the same revision');
+
+  const invalidated = await readinessRecord(state);
+  assert.equal(invalidated.status, 'unavailable');
+  assert.equal(invalidated.lastAttemptAt, at, '60s floor timestamp preserved');
+  assert.deepEqual(invalidated.attempts, [at], 'rolling 24h budget preserved');
+
+  // Next readiness check re-probes immediately (since >60s since lastAttemptAt) instead of serving stale 900s cache.
+  bindingReady = false;
+  assert.deepEqual(await state.invokeReadiness(), UNAVAILABLE);
+  assert.equal(bindingCalls, 2, 're-probed upstream instead of serving invalidated 900s cache');
+  assert.equal((await readinessRecord(state)).attempts.length, 2, 'rolling attempt budget incremented rather than reset');
+
+  // Calling Get checkout settings within the 60s floor still respects the 60s cooldown.
+  await pressRefresh();
+  assert.deepEqual(await state.invokeReadiness(), UNAVAILABLE);
+  assert.equal(bindingCalls, 2, '60s floor still prevents upstream calls after manual refresh');
 });
 
 test('readiness: inconsistent expiry fails closed without resetting quota', async t => {
@@ -642,6 +755,8 @@ test('readiness: malformed times, history and schemas cannot extend a cached res
   const baseline = await readinessRecord(state), now = Math.floor(Date.now() / 1000);
   for (const invalid of [
     { ...baseline, expiresAt: baseline.expiresAt + 1 },
+    { ...baseline, expiresAt: baseline.lastAttemptAt + 60 },
+    { ...baseline, status: 'unavailable', expiresAt: baseline.lastAttemptAt + 61 },
     { ...baseline, lastAttemptAt: now + 100, expiresAt: now + 1000, attempts: [now + 100] },
     { ...baseline, attempts: ['not-a-time'] },
     { ...baseline, attempts: Array(301).fill(baseline.lastAttemptAt) },
@@ -762,4 +877,152 @@ test('readiness: slow storage cannot serve a result past its TTL', { timeout: 10
     release();
     PluginStorageRepository.prototype.getVersioned = original;
   }
+});
+
+test('readiness: upgrade compatibility retains pre-upgrade 900s supported and unavailable records, invalidates on refresh, and writes 60s/900s records cleanly', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'commerce-readiness-upgrade-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const savedConfig = configuration();
+  let bindingReady = true, bindingCalls = 0;
+  const transportFetch = async (url, init) => {
+    const path = new URL(url).pathname;
+    if (path === '/api/commerce-settings') {
+      return new Response(JSON.stringify(savedConfig), { headers: { 'content-type': 'application/json' } });
+    }
+    if (path === '/api/store-passes') {
+      const body = JSON.parse(new TextDecoder().decode(init.body));
+      return Response.json({
+        access_token: body.scope === 'commerce:settings' ? 'pass-for-settings' : await credential(),
+        token_type: 'Bearer', expires_in: 300,
+      });
+    }
+    if (path === '/v1/checkout-binding') {
+      bindingCalls++;
+      return Response.json({
+        bindingRef: 'synthetic-binding', providerId: 'stripe',
+        stripeAccountId: 'acct_synthetic', mode: 'test', ready: bindingReady,
+      });
+    }
+    throw new Error('unexpected request ' + url);
+  };
+  const pressRefresh = (state) => state.plugin.invokeRoute('admin', { type: 'block_action', action_id: 'connect.refresh' }, {
+    url: `${SITE}/_emdash/api/plugins/${state.manifest.id}/admin`,
+    method: 'POST',
+    user: { id: 'admin-1', role: 50 },
+    ui: { surface: 'admin-page' },
+  });
+
+  // 1. Pre-upgrade store with a 900s supported record and settings persisted in SQLite.
+  const supportedDb = join(directory, 'pre-upgrade-supported.db');
+  const now = Math.floor(Date.now() / 1000);
+  const priorAt = now - 120;
+  let generation;
+  const initialSupported = await runtimeFixture({ databasePath: supportedDb, config: savedConfig, transportFetch });
+  try {
+    assert.deepEqual(await initialSupported.invokeReadiness(), SUPPORTED_TEST);
+    generation = (await readinessRecord(initialSupported)).generation;
+    await seedReadiness(initialSupported, {
+      version: 1, generation, status: 'supported',
+      lastAttemptAt: priorAt, expiresAt: priorAt + 900, attempts: [priorAt - 300, priorAt],
+    });
+  } finally { await initialSupported.close(); }
+
+  bindingCalls = 0;
+  const upgradedSupported = await runtimeFixture({
+    databasePath: supportedDb, seed: false, config: null, storeKey: null, transportFetch,
+  });
+  try {
+    // Pre-upgrade 900s supported record loads cleanly with zero upstream calls.
+    assert.deepEqual(await upgradedSupported.invokeReadiness(), SUPPORTED_TEST);
+    assert.equal(bindingCalls, 0);
+    // Get checkout settings invalidates it while keeping prior attempts and settings intact.
+    assert.equal((await pressRefresh(upgradedSupported)).toast?.message, 'Checkout settings are up to date');
+    const invalidated = await readinessRecord(upgradedSupported);
+    assert.equal(invalidated.generation, 'invalidated');
+    assert.equal(invalidated.status, 'unavailable');
+    assert.equal(invalidated.expiresAt, priorAt + 60);
+    assert.equal(invalidated.lastAttemptAt, priorAt);
+    assert.deepEqual(invalidated.attempts, [priorAt - 300, priorAt]);
+  } finally { await upgradedSupported.close(); }
+
+  // 2. Pre-upgrade store with a legacy 900s unavailable record (still unexpired at +120s).
+  const legacyUnavailableDb = join(directory, 'pre-upgrade-unavailable.db');
+  const initialUnavailable = await runtimeFixture({ databasePath: legacyUnavailableDb, config: savedConfig, transportFetch });
+  try {
+    assert.deepEqual(await initialUnavailable.invokeReadiness(), SUPPORTED_TEST);
+    const legacyGen = (await readinessRecord(initialUnavailable)).generation;
+    await seedReadiness(initialUnavailable, {
+      version: 1, generation: legacyGen, status: 'unavailable',
+      lastAttemptAt: priorAt, expiresAt: priorAt + 900, attempts: [priorAt - 300, priorAt],
+    });
+  } finally { await initialUnavailable.close(); }
+
+  bindingCalls = 0;
+  bindingReady = false;
+  const upgradedUnavailable = await runtimeFixture({
+    databasePath: legacyUnavailableDb, seed: false, config: null, storeKey: null, transportFetch,
+  });
+  try {
+    // Legacy +900s unavailable record loads cleanly (not rejected as corrupt) and avoids upstream call while unexpired.
+    assert.deepEqual(await upgradedUnavailable.invokeReadiness(), UNAVAILABLE);
+    assert.equal(bindingCalls, 0);
+
+    // Clicking Get checkout settings invalidates the legacy +900s record while preserving quota.
+    assert.equal((await pressRefresh(upgradedUnavailable)).toast?.message, 'Checkout settings are up to date');
+    const invalidated = await readinessRecord(upgradedUnavailable);
+    assert.equal(invalidated.generation, 'invalidated');
+    assert.equal(invalidated.status, 'unavailable');
+    assert.equal(invalidated.expiresAt, priorAt + 60);
+    assert.equal(invalidated.lastAttemptAt, priorAt);
+    assert.deepEqual(invalidated.attempts, [priorAt - 300, priorAt]);
+
+    // Next readiness check re-probes immediately (>60s since priorAt) and writes the new 60s negative record.
+    assert.deepEqual(await upgradedUnavailable.invokeReadiness(), UNAVAILABLE);
+    assert.equal(bindingCalls, 1);
+    const negative = await readinessRecord(upgradedUnavailable);
+    assert.equal(negative.status, 'unavailable');
+    assert.equal(negative.expiresAt, negative.lastAttemptAt + 60, 'new negative record uses 60s TTL');
+    assert.equal(negative.attempts.length, 3, 'preserved both pre-upgrade attempts plus new probe');
+
+    // After 60s elapse and Stripe onboarding completes, readiness recovers and writes a 900s positive record.
+    const agedAt = Math.floor(Date.now() / 1000) - 60;
+    await seedReadiness(upgradedUnavailable, {
+      ...negative, lastAttemptAt: agedAt, expiresAt: agedAt + 60,
+      attempts: [agedAt - 420, agedAt - 120, agedAt],
+    });
+    bindingReady = true;
+    assert.deepEqual(await upgradedUnavailable.invokeReadiness(), SUPPORTED_TEST);
+    assert.equal(bindingCalls, 2);
+    const positive = await readinessRecord(upgradedUnavailable);
+    assert.equal(positive.status, 'supported');
+    assert.equal(positive.expiresAt, positive.lastAttemptAt + 900, 'new positive record uses 900s TTL');
+    assert.equal(positive.attempts.length, 4, 'preserved rolling attempt history across recovery');
+  } finally { await upgradedUnavailable.close(); }
+
+  // 3. Naturally expired legacy +900s unavailable record recovers cleanly without manual refresh.
+  const expiredLegacyDb = join(directory, 'pre-upgrade-expired-unavailable.db');
+  const initialExpired = await runtimeFixture({ databasePath: expiredLegacyDb, config: savedConfig, transportFetch });
+  try {
+    assert.deepEqual(await initialExpired.invokeReadiness(), SUPPORTED_TEST);
+    const expiredGen = (await readinessRecord(initialExpired)).generation;
+    const oldAt = now - 901;
+    await seedReadiness(initialExpired, {
+      version: 1, generation: expiredGen, status: 'unavailable',
+      lastAttemptAt: oldAt, expiresAt: oldAt + 900, attempts: [oldAt],
+    });
+  } finally { await initialExpired.close(); }
+
+  bindingCalls = 0;
+  bindingReady = true;
+  const upgradedExpired = await runtimeFixture({
+    databasePath: expiredLegacyDb, seed: false, config: null, storeKey: null, transportFetch,
+  });
+  try {
+    assert.deepEqual(await upgradedExpired.invokeReadiness(), SUPPORTED_TEST);
+    assert.equal(bindingCalls, 1);
+    const recovered = await readinessRecord(upgradedExpired);
+    assert.equal(recovered.status, 'supported');
+    assert.equal(recovered.expiresAt, recovered.lastAttemptAt + 900);
+    assert.equal(recovered.attempts.length, 2);
+  } finally { await upgradedExpired.close(); }
 });
