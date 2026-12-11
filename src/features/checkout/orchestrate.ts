@@ -161,8 +161,8 @@ function addonAnswers(list: AddonAnswer[]): AddonAnswer[] {
   return list;
 }
 const chosen = (addons?: readonly AddonUse[]) => JSON.stringify(addons?.map(({ from, codes }) => [from, codes]) ?? []);
-/** Prefer a paid attempt over later ones (a late payment wake can revive an earlier expired attempt). */
-export const currentAttempt = (attempts?: readonly CheckoutAttempt[]) => attempts?.filter(a => a.phase === "paid").at(-1) ?? attempts?.at(-1);
+/** Prefer the earliest paid attempt over later ones (a late payment wake can revive an earlier expired attempt). */
+export const currentAttempt = (attempts?: readonly CheckoutAttempt[]) => attempts?.find(a => a.phase === "paid") ?? attempts?.at(-1);
 
 /** cartId is a server-owned, tenant-scoped guest capability; never accept arbitrary browser IDs. */
 /** `saved`: the lines were read from the saved cart, which must still hold them (the guest route). */
@@ -381,10 +381,12 @@ async function drive(
     if (!attempt) fail("Checkout not found");
     if (wake?.signal?.aborted) return attempt;
     if (attempt.phase === "paid") return finishPaid(e, cartId, attempt, wake);
-    const paidSibling = create ? stored.record.attempts.find(a => a.phase === "paid" && a.attemptId !== attemptId) : undefined;
+    const isZero = attempt.payment.total.currency === "USD" && attempt.payment.total.minor === "0";
+    const paidSibling = stored.record.attempts.find(a => (a.phase === "paid" || !!a.order) && a.attemptId !== attemptId);
+    const supersededBy = create || isZero ? paidSibling : undefined;
     // Only a payment wake asks again about a checkout that ended unpaid (commerce-late-payment-makes-order-20261123).
     if (attempt.phase === "released" && !(wake && attempt.paymentReleaseReason === "expired-unpaid")) {
-      return paidSibling ? finishPaid(e, cartId, paidSibling, wake) : attempt;
+      return supersededBy ? finishPaid(e, cartId, supersededBy, wake) : attempt;
     }
     const next = structuredClone(attempt);
     if (attempt.contactSnapshot) {
@@ -423,42 +425,46 @@ async function drive(
       next.phase = "released";
     } else {
       // A sibling attempt already paid (a late payment can revive an earlier one):
-      // never initiate another payment; retain paying retries until Payments
-      // authoritatively fences creation or confirms expiry.
-      if (paidSibling) return finishPaid(e, cartId, paidSibling, wake);
-      // Resuming an appended attempt opens a payment session only after the same claim.
-      if (create && e.paymentAssociations) {
-        if (!await claimedForDrive(e, cartId, attempt)) continue;
-        if (!attempt.session && (await e.store.read(cartId))?.version !== stored.version) continue;
-      }
-      if (attempt.payment.total.currency === "USD" && attempt.payment.total.minor === "0") {
-        completeOrder(e, next, attempt, attemptId);
+      // never initiate another payment or complete a $0 retry; retain non-zero
+      // paying retries until Payments authoritatively fences creation or confirms expiry.
+      if (supersededBy) {
+        if (!isZero) return finishPaid(e, cartId, supersededBy, wake);
+        release(next, "never-started");
       } else {
-        // Current host support is not an authoritative provider creation fence.
-        if (attempt.payment.pricing && e.pricing?.paymentPricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
-        // Started in the other mode: wait until the store is back in it, so a test payment never becomes a live order or the reverse.
-        if ((attempt.paymentMode ?? "test") !== (e.paymentMode ?? "test")) return attempt;
-        let outcome: PaymentOutcome;
-        try {
-          const payments = await e.resolvePayments(attempt.payment.bindingRef);
-          if (!payments || attempt.payment.pricing && payments.pricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
-          outcome = await (create ? payments.ensureSession(structuredClone(attempt.payment)) : payments.lookup(structuredClone(attempt.payment), wake?.signal));
-        } catch { return attempt; }
-        validateOutcome(outcome, attempt);
-        if (attempt.phase === "released" && outcome.outcome !== "paid") {
-          if (outcome.outcome === "expired-unpaid") wake!.unpaid = true;
-          return attempt;
+        // Resuming an appended attempt opens a payment session only after the same claim.
+        if (create && e.paymentAssociations) {
+          if (!await claimedForDrive(e, cartId, attempt)) continue;
+          if (!attempt.session && (await e.store.read(cartId))?.version !== stored.version) continue;
         }
-        if (outcome.outcome === "unknown") return attempt;
-        if (outcome.outcome === "not-created") {
-          release(next, "not-created");
-        }
-        else {
-          next.session = outcome.session;
-          if (outcome.outcome === "paid") {
-            completeOrder(e, next, attempt, attemptId, outcome.paymentId);
-          } else if (outcome.outcome === "expired-unpaid") {
-            release(next, "expired-unpaid");
+        if (isZero) {
+          completeOrder(e, next, attempt, attemptId);
+        } else {
+          // Current host support is not an authoritative provider creation fence.
+          if (attempt.payment.pricing && e.pricing?.paymentPricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
+          // Started in the other mode: wait until the store is back in it, so a test payment never becomes a live order or the reverse.
+          if ((attempt.paymentMode ?? "test") !== (e.paymentMode ?? "test")) return attempt;
+          let outcome: PaymentOutcome;
+          try {
+            const payments = await e.resolvePayments(attempt.payment.bindingRef);
+            if (!payments || attempt.payment.pricing && payments.pricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
+            outcome = await (create ? payments.ensureSession(structuredClone(attempt.payment)) : payments.lookup(structuredClone(attempt.payment), wake?.signal));
+          } catch { return attempt; }
+          validateOutcome(outcome, attempt);
+          if (attempt.phase === "released" && outcome.outcome !== "paid") {
+            if (outcome.outcome === "expired-unpaid") wake!.unpaid = true;
+            return attempt;
+          }
+          if (outcome.outcome === "unknown") return attempt;
+          if (outcome.outcome === "not-created") {
+            release(next, "not-created");
+          }
+          else {
+            next.session = outcome.session;
+            if (outcome.outcome === "paid") {
+              completeOrder(e, next, attempt, attemptId, outcome.paymentId);
+            } else if (outcome.outcome === "expired-unpaid") {
+              release(next, "expired-unpaid");
+            }
           }
         }
       }
@@ -491,7 +497,7 @@ async function drive(
         return next;
       }
       if (next.phase === "paid") return finishPaid(e, cartId, next, wake);
-      if (next.phase === "released") return paidSibling ? finishPaid(e, cartId, paidSibling, wake) : next;
+      if (next.phase === "released") return supersededBy ? finishPaid(e, cartId, supersededBy, wake) : next;
     }
   }
   return fail("Checkout contention; retry");
