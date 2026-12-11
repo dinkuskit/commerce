@@ -48,11 +48,13 @@ export async function tradeStoreKey(
   fetch: (url: string, init: RequestInit) => Promise<Response>,
   scope: string,
   audience: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const response = await fetch("https://dinkuskit.com/api/store-passes", {
     method: "POST", ...DIRECT,
     headers: authenticatedJsonHeaders("Bearer " + key),
     body: JSON.stringify({ site_id: config.siteId, scope, audience }),
+    ...(signal ? { signal } : {}),
   });
   const body = response.ok ? await readBoundedPaymentsJson(response) : unavailable();
   return admitCredential(object(body) ? body.access_token : null, config, scope, audience);

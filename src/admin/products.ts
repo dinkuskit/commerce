@@ -147,6 +147,7 @@ async function mediaView(ctx: PluginContext, id: string, toast?: string): Promis
   const blocks: Block[] = [header("Product image"), await preview(ctx, media.image, name), actionsBlock(
     button(media.image ? "Change image" : "Choose image", "media.pick", { t: "image", id }),
     ...(media.image ? [button("Remove image", "media.clear", { t: "image", id })] : []),
+    button("Refresh", "media.refresh"),
   ), note("Gallery (" + media.gallery.length + " of " + CATALOG_GALLERY_LIMIT + ")")];
   for (const [index, entry] of media.gallery.entries()) {
     blocks.push(await preview(ctx, entry, name + " gallery image " + (index + 1)), actionsBlock(
@@ -234,6 +235,7 @@ function unlinked(values: Record<string, unknown> = {}, command: string = crypto
   const v = (key: string, fallback = "") => typeof values[key] === "string" ? values[key] as string : fallback;
   return { blocks: [
     note("Save makes the product as a Draft."),
+    note("Save product details here before publishing this page."),
     formBlock(fresh("s"), [
       input("regular", "Regular", v("regular")),
       input("sale", "Sale", v("sale")),
@@ -249,7 +251,8 @@ const skuFrom = (title: string, command: string) => (title.replace(/[^A-Za-z0-9]
 /** Makes this page's product from the form; Commerce keeps the link, the page has no field for it (catalog-page-link-in-commerce-20261029). */
 async function sell(ctx: PluginContext, entryId: string, fields: Record<string, unknown>, values: Record<string, unknown>, command: string): Promise<BlockResponse> {
   // New products start as a Draft: off the shop until this page is published.
-  const title = typeof fields.title === "string" && fields.title.trim() ? fields.title.trim().slice(0, 160) : "New product";
+  const title = typeof fields.title === "string" ? fields.title.trim().slice(0, 160) : "";
+  if (!title) throw new CatalogError("INVALID_INPUT", "Add a page title before saving the product.");
   const sku = text(values.sku ?? "").trim(), physical = values.physical !== false;
   // A price is written only when the form carries one (an older panel's Save sent only a SKU); the kernel checks the values.
   const made = await createProductForPage(storage(ctx), { entryId, commandId: "page:" + command, name: title, sku: sku || skuFrom(title, command),
@@ -289,10 +292,11 @@ export async function productPanel(route: SandboxedRouteContext, ctx: PluginCont
 export async function productMediaPanel(route: SandboxedRouteContext, ctx: PluginContext): Promise<BlockResponse> {
   const entryId = panelEntry(route);
   if (!entryId) return failed("Invalid panel");
-  if (object(route.input).type !== "panel_load") return productEdit(route, ctx);
   try {
+    const input = object(route.input);
+    if (input.type !== "panel_load" && !(input.type === "block_action" && input.action_id === "media.refresh")) return productEdit(route, ctx);
     const linked = await linkedProduct(ctx, entryId);
-    return linked ? await mediaView(ctx, linked) : { blocks: [note("Save the product in the Dinkus Commerce panel first.")] };
+    return linked ? await mediaView(ctx, linked) : { blocks: [note("Save the product in the Dinkus Commerce panel first."), actionsBlock(button("Refresh", "media.refresh"))] };
   } catch (error) {
     return failed(message(error));
   }

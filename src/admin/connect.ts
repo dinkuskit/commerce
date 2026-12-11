@@ -11,6 +11,10 @@ const REFUSED: Record<string, string> = {
   commerce_not_set_up: thenGet("Choose shipping and test or live in Set up Commerce on DinkusKit.com"),
   payments_not_connected: thenGet("Connect Payments"),
   payments_not_set_up: thenGet("Finish setting up Payments"),
+  service_not_enabled: thenGet("Turn Commerce on at DinkusKit.com"),
+  service_cut_off: "DinkusKit.com has cut Commerce off for this store. Contact DinkusKit.",
+  store_suspended: "This store is suspended at DinkusKit.com. Contact DinkusKit.",
+  rate_limited: "DinkusKit.com is busy with this store. Wait a minute, then try again.",
   invalid_store_key: AGAIN, site_mismatch: AGAIN,
 };
 const ACTIONS = ["connect", "connect.check", "connect.cancel", "connect.refresh"];
@@ -41,7 +45,8 @@ export function connectBlocks(state: ConnectState, admin: boolean, failure?: str
 }
 
 export const connectInteraction = (input: unknown) => (input as { type?: unknown })?.type === "block_action" && ACTIONS.includes((input as { action_id: string }).action_id);
-const refused = (code: string | null) => code === null ? undefined : REFUSED[code] ?? "DinkusKit.com could not give checkout settings right now. Try again in a moment.";
+const refused = (code: string | null) =>
+  code === null ? undefined : Object.hasOwn(REFUSED, code) ? REFUSED[code] : "DinkusKit.com could not give checkout settings right now. Try again in a moment.";
 
 /** Connect's buttons. Only an Administrator connects; the answer is the DinkusKit section alone, so a Connect stays within the sandbox's calls. */
 export async function connectAdmin(route: SandboxedRouteContext, ctx: PluginContext): Promise<BlockResponse> {

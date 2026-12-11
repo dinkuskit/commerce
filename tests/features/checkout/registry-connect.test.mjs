@@ -73,8 +73,10 @@ test("Connect: the owner approves, the proof route vouches for this store, and C
   assert.equal((await proof(h, { connection_id: "other" })).status, 404);
   assert.equal((await proof(h, { connection_id: CONNECTION, more: "1" })).status, 400);
 
-  assert.deepEqual(await connectState(h.ctx), { state: "pending", uri: started().verification_uri }, "a page load inside the poll interval asks nothing");
-  assert.equal(h.calls.length, 1);
+  assert.deepEqual(await connectState(h.ctx), { state: "pending", uri: started().verification_uri, checked: false }, "the first page load polls right away");
+  assert.equal(h.calls.length, 2);
+  assert.deepEqual(await connectState(h.ctx), { state: "pending", uri: started().verification_uri }, "a second page load inside the poll interval asks nothing");
+  assert.equal(h.calls.length, 2);
   assert.equal((await connectState(h.ctx, true)).checked, true);
   assert.deepEqual(h.calls.at(-1).body, { client_id: "dinkus-commerce-emdash", connection_id: CONNECTION, code_verifier: verifier });
 
@@ -106,7 +108,9 @@ test("a refused, mismatched or foreign Connect starts over, and Cancel keeps the
   assert.deepEqual(again.saved(), { siteId: SITE_ID, storeKey: KEY });
 
   const otherStore = host({ connection: { siteId: "site_other", storeKey: KEY }, dinkus: { "/api/store-connections": started() } });
-  assert.equal((await startConnect(otherStore.ctx)).state, "disconnected");
+  const otherStoreResult = await startConnect(otherStore.ctx);
+  assert.equal(otherStoreResult.state, "disconnected");
+  assert.match(otherStoreResult.failure, /did not match this store/);
 
   for (const options of [{ pluginId: "dinkus-commerce" }, { siteUrl: "http://shop.example.test" }]) {
     const h = host(options);
@@ -511,4 +515,107 @@ test("Get checkout settings invalidates cached readiness while keeping quota and
   record = { value: { corrupted: true }, revision: "9" };
   await connectAdmin(route, ctx);
   assert.deepEqual(record, { value: { corrupted: true }, revision: "9" });
+});
+
+test("a fast approval (<5s) exchanges immediately on return, while a still-pending load defers the next poll by interval", async () => {
+  const realNow = Date.now;
+  let clock = 1_700_000_000_000;
+  Date.now = () => clock;
+  try {
+    // Fast approval: owner approves within 1s and returns to Settings before the 5s interval elapses.
+    const fast = host({ dinkus: {
+      "/api/store-connections": () => Response.json(started({ expires_at: clock + 300_000, interval: 5 })),
+      "/api/store-connections/token": () => Response.json({ store_key: KEY, site_id: SITE_ID }),
+    } });
+    assert.equal((await startConnect(fast.ctx)).state, "pending");
+    clock += 1_000;
+    assert.deepEqual(await connectState(fast.ctx), { state: "connected", siteId: SITE_ID, key: KEY, finished: true },
+      "first page load at t+1s polls immediately and finishes fast approval");
+    assert.equal(fast.calls.length, 2);
+
+    // Still pending: first load at t+1s polls once, then throttles subsequent loads until t+1s + 5s.
+    let approved = false;
+    const throttled = host({ dinkus: {
+      "/api/store-connections": () => Response.json(started({ expires_at: clock + 300_000, interval: 5 })),
+      "/api/store-connections/token": () => approved
+        ? Response.json({ store_key: KEY, site_id: SITE_ID })
+        : Response.json({ error: "authorization_pending" }, { status: 400 }),
+    } });
+    assert.equal((await startConnect(throttled.ctx)).state, "pending");
+    clock += 1_000;
+    assert.deepEqual(await connectState(throttled.ctx), { state: "pending", uri: started().verification_uri, checked: false });
+    assert.equal(throttled.calls.length, 2, "first page load at t+1s polls once");
+
+    approved = true;
+    clock += 4_999;
+    assert.deepEqual(await connectState(throttled.ctx), { state: "pending", uri: started().verification_uri },
+      "a second page load before nextPollAt respects poll-interval throttling");
+    assert.equal(throttled.calls.length, 2);
+
+    clock += 1;
+    assert.deepEqual(await connectState(throttled.ctx), { state: "connected", siteId: SITE_ID, key: KEY, finished: true },
+      "once interval elapses, page load polls again and completes");
+    assert.equal(throttled.calls.length, 3);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("known DinkusKit start refusal codes show actionable messages and unknown codes fall back safely", async () => {
+  const cases = [
+    ["invalid_store_key", 401, /did not match this store/],
+    ["site_mismatch", 409, /did not match this store/],
+    ["service_not_enabled", 403, /Commerce is turned off/],
+    ["service_cut_off", 403, /cut Commerce off/],
+    ["store_suspended", 403, /suspended at DinkusKit\.com/],
+    ["rate_limited", 429, /Too many Connect attempts/],
+    ["too_many_pending_connections", 429, /Too many Connect attempts/],
+    ["site_origin_must_be_https", 400, /public https web address/],
+    ["loopback_origin_rejected", 400, /public https web address/],
+    ["private_site_origin", 400, /public https web address/],
+    ["invalid_site_origin", 400, /public https web address/],
+    ["test_origin_not_admitted", 400, /public https web address/],
+    ["invalid_callback", 400, /did not recognize this Commerce install/],
+    ["invalid_client", 400, /did not recognize this Commerce install/],
+    ["unsupported_protocol", 400, /did not recognize this Commerce install/],
+    ["owner_unavailable", 403, /owner is not available/],
+    ["merchant_unavailable", 503, /temporarily unavailable/],
+  ];
+  const seenMessages = new Set();
+  for (const [error, status, pattern] of cases) {
+    const h = host({ dinkus: { "/api/store-connections": () => Response.json({ error }, { status }) } });
+    const result = await startConnect(h.ctx);
+    assert.equal(result.state, "disconnected", error);
+    assert.match(result.failure, pattern, `expected actionable message for ${error}`);
+    assert.doesNotMatch(result.failure, new RegExp(error), `must not leak raw error code ${error}`);
+    seenMessages.add(result.failure);
+  }
+  assert.ok(seenMessages.size >= 8, "distinct refusal classes map to distinct actionable messages");
+
+  // HTTP 429 without a JSON error code still reports rate limiting.
+  const bare429 = host({ dinkus: { "/api/store-connections": () => new Response("", { status: 429 }) } });
+  assert.match((await startConnect(bare429.ctx)).failure, /Too many Connect attempts/);
+
+  // Unknown codes, internal details, and prototype property names fall back cleanly without leaking internals.
+  for (const unknown of ["sqlite_busy_internal_table", "constructor", "toString", "__proto__"]) {
+    const h = host({ dinkus: { "/api/store-connections": () => Response.json({ error: unknown }, { status: 400 }) } });
+    const result = await startConnect(h.ctx);
+    assert.equal(result.state, "disconnected");
+    assert.equal(result.failure, "Connect did not finish. Press Connect to start again.");
+  }
+
+  // Checkout-settings refusal codes from /api/store-passes also map cleanly without leaking prototype methods.
+  for (const [error, pattern] of [
+    ["service_not_enabled", /Turn Commerce on at DinkusKit\.com/],
+    ["service_cut_off", /cut Commerce off/],
+    ["store_suspended", /suspended at DinkusKit\.com/],
+    ["rate_limited", /Wait a minute/],
+    ["toString", /could not give checkout settings right now/],
+  ]) {
+    const h = host({ connection: { siteId: SITE_ID, storeKey: KEY }, dinkus: {
+      "/api/store-passes": () => Response.json({ error }, { status: 403 }),
+    } });
+    const shown = JSON.stringify(await finishedConnect(h.ctx, { state: "connected", siteId: SITE_ID, key: KEY, finished: true }, true));
+    assert.match(shown, pattern, `expected checkout refusal message for ${error}`);
+  }
 });

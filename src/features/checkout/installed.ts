@@ -42,6 +42,37 @@ const READINESS_RECORD_KEY = "readiness";
 const READINESS_SUPPORTED_TTL = 900;
 const READINESS_UNAVAILABLE_TTL = 60;
 const READINESS_INVALIDATED_GENERATION = "invalidated";
+const MAX_INLINE_WAKES = 5;
+export const INLINE_WAKE_BUDGET_MS = 1_500;
+
+function boundedWakes(wakes: CommercePaymentWakePort, limit: number, attemptId?: string | null): CommercePaymentWakePort {
+  return {
+    list: async (signal?: AbortSignal) => {
+      const pending = await wakes.list(signal);
+      return (attemptId ? pending.filter(wake => wake.attemptId === attemptId) : pending).slice(0, limit);
+    },
+    acknowledge: (wake, signal?: AbortSignal) => wakes.acknowledge(wake, signal),
+  };
+}
+
+async function runBounded<T>(budgetMs: number, work: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const task = Promise.resolve().then(() => work(controller.signal)).catch(() => undefined);
+  try {
+    return await Promise.race([
+      task,
+      new Promise<undefined>(resolve => {
+        timer = setTimeout(() => {
+          controller.abort();
+          resolve(undefined);
+        }, budgetMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 interface CachedReadinessState {
   version: 1;
@@ -113,7 +144,7 @@ export interface InstalledCheckoutHandlers {
   start(route: InstalledGuestCheckoutRequest, ctx: PluginContext, door?: boolean): Promise<GuestCheckoutResult>;
   cart(route: InstalledGuestCheckoutRequest, ctx: PluginContext): Promise<GuestCheckoutResult>;
   readiness(route: InstalledGuestCheckoutRequest, ctx: PluginContext): Promise<CheckoutReadinessResponse>;
-  reconcileWakes(ctx: PluginContext): Promise<InstalledWakeResult>;
+  reconcileWakes(ctx: PluginContext, limit?: number, budgetMs?: number): Promise<InstalledWakeResult>;
   cron(event: CronEvent, ctx: PluginContext): Promise<void>;
 }
 
@@ -194,6 +225,7 @@ function runtimeFor(ctx: PluginContext, services: InstalledCheckoutServices, pai
 export function createInstalledCheckoutHandlers(
   resolveServices: InstalledCheckoutServiceResolver = async () => ({ host: {} }),
   paidOrders?: InstalledPaidOrders,
+  inlineWakeBudgetMs = INLINE_WAKE_BUDGET_MS,
 ): InstalledCheckoutHandlers {
   async function guest(
     route: InstalledGuestCheckoutRequest,
@@ -209,7 +241,13 @@ export function createInstalledCheckoutHandlers(
       });
       // Resolve against the original owner context, separately from browser input.
       const services = await resolveServices(ctx);
-      return await action(runtimeFor(ctx, services, paidOrders));
+      const runtime = runtimeFor(ctx, services, paidOrders);
+      const result = await action(runtime);
+      if (services.wakes && result.ok && result.checkout.state === "paid" && result.checkout.order?.total.minor !== "0") {
+        const wakes = boundedWakes(services.wakes, MAX_INLINE_WAKES, result.checkout.attemptId);
+        await runBounded(inlineWakeBudgetMs, signal => reconcileGuestPaymentWakes(runtime, wakes, signal));
+      }
+      return result;
     } catch (error) {
       return guestCheckoutFailure(error instanceof GuestCheckoutError ? error.code : "UNAVAILABLE");
     }
@@ -269,17 +307,23 @@ export function createInstalledCheckoutHandlers(
     }
   }
 
-  async function reconcileWakes(ctx: PluginContext): Promise<InstalledWakeResult> {
-    try {
-      installedStorage(ctx);
-      siteOrigin(ctx);
-      const services = await resolveServices(ctx);
-      if (!services.wakes) return { executed: false, reason: "not-configured" };
-      const results = await reconcileGuestPaymentWakes(runtimeFor(ctx, services, paidOrders), services.wakes);
-      return { executed: true, results };
-    } catch {
-      return { executed: false, reason: "unavailable" };
-    }
+  async function reconcileWakes(ctx: PluginContext, limit?: number, budgetMs?: number): Promise<InstalledWakeResult> {
+    const run = async (signal?: AbortSignal): Promise<InstalledWakeResult> => {
+      try {
+        installedStorage(ctx);
+        siteOrigin(ctx);
+        const services = await resolveServices(ctx);
+        if (!services.wakes) return { executed: false, reason: "not-configured" };
+        const wakes = limit === undefined ? services.wakes : boundedWakes(services.wakes, limit);
+        const results = await reconcileGuestPaymentWakes(runtimeFor(ctx, services, paidOrders), wakes, signal);
+        return { executed: true, results };
+      } catch {
+        return { executed: false, reason: "unavailable" };
+      }
+    };
+    const budget = budgetMs ?? (limit === undefined ? undefined : inlineWakeBudgetMs);
+    if (budget === undefined) return run();
+    return (await runBounded(budget, run)) ?? { executed: false, reason: "unavailable" };
   }
 
   return {
