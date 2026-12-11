@@ -31,7 +31,7 @@ export interface TrustedTestPaymentsConfig {
   authorizeNetMerchantId?: string;
   /** Payments must report the same mode. Absent means test. */
   mode?: PaymentMode;
-  credentialResolver: () => Promise<string>;
+  credentialResolver: (signal?: AbortSignal) => Promise<string>;
   fetch: ScopedPaymentFetch;
   pricingSchema?: typeof CHECKOUT_PRICING_SCHEMA;
 }
@@ -227,12 +227,13 @@ export async function readBoundedPaymentsJson(response: Response): Promise<unkno
 
 /** One authenticated JSON request to Payments: a GET, or a POST of `body`. */
 export function fetchPayments(
-  fetch: ScopedPaymentFetch, url: string, siteId: string, credential: string, body?: unknown,
+  fetch: ScopedPaymentFetch, url: string, siteId: string, credential: string, body?: unknown, signal?: AbortSignal,
 ): Promise<Response> {
   return fetch(url, {
     method: body ? "POST" : "GET",
     headers: { ...authenticatedJsonHeaders(`Bearer ${credential}`), "x-dinkus-site": siteId },
     ...(body ? { body: JSON.stringify(body) } : {}),
+    ...(signal ? { signal } : {}),
     ...DIRECT,
   });
 }
@@ -244,12 +245,12 @@ function createPaymentPort(
     invalid("credentialResolver and fetch are required");
   }
 
-  async function call(path: string, body?: PaymentRequest): Promise<unknown> {
-    const credential = await config.credentialResolver();
+  async function call(path: string, body?: PaymentRequest, signal?: AbortSignal): Promise<unknown> {
+    const credential = await config.credentialResolver(signal);
     if (!hasText(credential)) {
       throw new Error("Payments credential unavailable");
     }
-    const response = await fetchPayments(config.fetch, config.paymentsOrigin + path, config.siteId, credential, body);
+    const response = await fetchPayments(config.fetch, config.paymentsOrigin + path, config.siteId, credential, body, signal);
     if (!response.ok) throw new Error("Payments transport unavailable");
     try {
       return await readBoundedPaymentsJson(response);
@@ -258,20 +259,20 @@ function createPaymentPort(
     }
   }
 
-  async function binding(path: "/v1/checkout-binding" | "/v1/existing-binding"): Promise<PaymentBinding> {
+  async function binding(path: "/v1/checkout-binding" | "/v1/existing-binding", signal?: AbortSignal): Promise<PaymentBinding> {
     return assertTestBinding(
-      await call(`${path}?bindingRef=${encodeURIComponent(config.bindingRef)}`),
+      await call(`${path}?bindingRef=${encodeURIComponent(config.bindingRef)}`, undefined, signal),
       config,
     );
   }
 
-  async function requestOutcome(request: PaymentRequest, create: boolean): Promise<PaymentOutcome> {
+  async function requestOutcome(request: PaymentRequest, create: boolean, signal?: AbortSignal): Promise<PaymentOutcome> {
     const exact = exactRequest(request, config.bindingRef);
     if (exact.pricing && config.pricingSchema !== CHECKOUT_PRICING_SCHEMA) {
       throw new Error("Payments pricing schema unsupported");
     }
-    await (create ? verifyBinding() : binding("/v1/existing-binding"));
-    return outcome(await call(create ? "/v1/checkout/session" : "/v1/checkout/lookup", exact));
+    await (create ? verifyBinding() : binding("/v1/existing-binding", signal));
+    return outcome(await call(create ? "/v1/checkout/session" : "/v1/checkout/lookup", exact, signal));
   }
   async function verifyBinding(): Promise<PaymentBinding> {
     const ready = await binding("/v1/checkout-binding");
@@ -281,7 +282,7 @@ function createPaymentPort(
     return { ...ready, ready: true };
   }
   const ensureSession = (request: PaymentRequest) => requestOutcome(request, true);
-  const lookup = (request: PaymentRequest) => requestOutcome(request, false);
+  const lookup = (request: PaymentRequest, signal?: AbortSignal) => requestOutcome(request, false, signal);
 
   return Object.freeze({
     ensureSession,

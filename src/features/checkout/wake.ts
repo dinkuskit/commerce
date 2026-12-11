@@ -16,12 +16,12 @@ export interface CommercePaymentWake {
 }
 
 export interface CommercePaymentWakePort {
-  list(): Promise<readonly CommercePaymentWake[]>;
+  list(signal?: AbortSignal): Promise<readonly CommercePaymentWake[]>;
   /**
    * Payments must compare the complete event identity: an older ack cannot
    * remove or acknowledge a newer event or delivery for the same attempt.
    */
-  acknowledge(wake: CommercePaymentWake): Promise<boolean>;
+  acknowledge(wake: CommercePaymentWake, signal?: AbortSignal): Promise<boolean>;
 }
 
 export type WakeReconciliationResult =
@@ -37,16 +37,19 @@ export async function reconcilePaymentWakes(
   execution: CheckoutExecution,
   associations: CheckoutPaymentAssociationPort,
   wakes: CommercePaymentWakePort,
+  signal?: AbortSignal,
 ): Promise<WakeReconciliationResult[]> {
   const results: WakeReconciliationResult[] = [];
   const retain = (wake: CommercePaymentWake, reason: Extract<WakeReconciliationResult, { status: "retained" }>["reason"]) => results.push({ wake, status: "retained", reason });
   let pending: readonly CommercePaymentWake[];
   try {
-    pending = await wakes.list();
+    if (signal?.aborted) return results;
+    pending = await wakes.list(signal);
   } catch {
     return results;
   }
   for (const wake of pending) {
+    if (signal?.aborted) break;
     let association;
     try {
       association = isWake(wake) ? await associations.get(wake.attemptId) : undefined;
@@ -68,7 +71,7 @@ export async function reconcilePaymentWakes(
         continue;
       }
       // A wake may be the late payment for a checkout that ended unpaid: that makes the order (commerce-late-payment-makes-order-20261123).
-      const probe: WakeProbe = { handoff: "stored" };
+      const probe: WakeProbe = { handoff: "stored", signal };
       const attempt = await reconcileCheckout(execution, association.cartId, wake.attemptId, probe);
       const paid = attempt.phase === "paid";
       // Not settled yet, or a checkout that ended unpaid that Payments has not answered unpaid again; then a paid
@@ -76,7 +79,7 @@ export async function reconcilePaymentWakes(
       const reason = !paid && attempt.phase !== "released" ||
         !paid && attempt.paymentReleaseReason === "expired-unpaid" && !probe.unpaid ? "unknown"
         : paid && (!attempt.order || attempt.order.attemptId !== wake.attemptId || probe.handoff === "conflict") ? "mismatch"
-        : probe.handoff === "unavailable" || !await wakes.acknowledge(wake) ? "unavailable" : null;
+        : probe.handoff === "unavailable" || signal?.aborted || !await wakes.acknowledge(wake, signal) ? "unavailable" : null;
       if (reason) retain(wake, reason);
       else results.push({ wake, status: "acknowledged", attempt });
     } catch {

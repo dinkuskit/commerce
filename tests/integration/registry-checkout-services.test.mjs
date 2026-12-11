@@ -1272,18 +1272,18 @@ test('Commerce trades its store key at DinkusKit.com once per call, only for the
     state.setPaid();
     assert.equal((await state.invoke(STATUS, {}, token)).checkout.state, 'paid');
     assert.deepEqual(state.trades.slice(1), [trade('payments:checkout')]);
-    // Opening Orders lists labels and sends the order to Ship on one traded Ship pass.
+    // Opening Orders settles pending payment wakes on one Payments pass, then lists labels and sends the order to Ship on one Ship pass.
     ship.state.labels = [];
     await shipAdmin(state, { type: 'page_load', page: '/orders' });
     assert.ok(ship.state.calls >= 2);
-    assert.deepEqual(state.trades.slice(2), [trade('ship:orders')]);
+    assert.deepEqual(state.trades.slice(2), [trade('payments:checkout'), trade('ship:orders')]);
     // The background check fetches the checkout settings, then trades at most once for Payments and once for Ship.
     await state.plugin.invokeHook('cron', { name: COMMERCE_CHECKOUT_WAKES_TASK });
-    assert.deepEqual(state.trades.slice(3), [trade('commerce:settings'), trade('payments:checkout'), trade('ship:orders')]);
-    // Payments and Ship got passes only: the key itself went in the six trades and nowhere else.
+    assert.deepEqual(state.trades.slice(4), [trade('commerce:settings'), trade('payments:checkout'), trade('ship:orders')]);
+    // Payments and Ship got passes only: the key itself went in the seven trades and nowhere else.
     assert.deepEqual(state.outbound.filter(request => request.text.includes(STORE_KEY)).map(request => request.url),
-      Array(6).fill(TRADE_URL));
-    assert.ok(state.outbound.length > 6);
+      Array(7).fill(TRADE_URL));
+    assert.ok(state.outbound.length > 7);
   } finally { await state.close(); }
 });
 

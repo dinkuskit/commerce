@@ -261,7 +261,7 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
  * What a payment wake learns from one pass: whether Orders took the paid order, and whether Payments
  * still answered unpaid for a checkout that had ended unpaid.
  */
-export interface WakeProbe { handoff: PaidOrderHandoffResult; unpaid?: boolean }
+export interface WakeProbe { handoff: PaidOrderHandoffResult; unpaid?: boolean; signal?: AbortSignal }
 
 /** An authenticated webhook consumer passes only identity; payloads/success pages are never authority. */
 export async function reconcileCheckout(
@@ -326,6 +326,7 @@ async function finishPaid(
   attempt: CheckoutAttempt,
   wake?: WakeProbe,
 ): Promise<CheckoutAttempt> {
+  if (wake?.signal?.aborted) return attempt;
   const handoff = await handOffPaidOrder(e, attempt);
   if (wake) wake.handoff = handoff;
   return attempt;
@@ -378,6 +379,7 @@ async function drive(
     const index = stored.record.attempts.findIndex(a => a.attemptId === attemptId);
     const attempt = stored.record.attempts[index];
     if (!attempt) fail("Checkout not found");
+    if (wake?.signal?.aborted) return attempt;
     if (attempt.phase === "paid") return finishPaid(e, cartId, attempt, wake);
     const paidSibling = create ? stored.record.attempts.find(a => a.phase === "paid" && a.attemptId !== attemptId) : undefined;
     // Only a payment wake asks again about a checkout that ended unpaid (commerce-late-payment-makes-order-20261123).
@@ -440,7 +442,7 @@ async function drive(
         try {
           const payments = await e.resolvePayments(attempt.payment.bindingRef);
           if (!payments || attempt.payment.pricing && payments.pricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
-          outcome = await (create ? payments.ensureSession(structuredClone(attempt.payment)) : payments.lookup(structuredClone(attempt.payment)));
+          outcome = await (create ? payments.ensureSession(structuredClone(attempt.payment)) : payments.lookup(structuredClone(attempt.payment), wake?.signal));
         } catch { return attempt; }
         validateOutcome(outcome, attempt);
         if (attempt.phase === "released" && outcome.outcome !== "paid") {
@@ -479,6 +481,7 @@ async function drive(
           (e.now ?? (() => Date.now() / 1000))() >= attempt.session.expiresAt) return { ...attempt, session: undefined };
       return attempt;
     }
+    if (wake?.signal?.aborted) return attempt;
     const attempts = [...stored.record.attempts];
     attempts[index] = next;
     if (await e.store.compareAndSet(cartId, stored.version, { ...stored.record, attempts })) {

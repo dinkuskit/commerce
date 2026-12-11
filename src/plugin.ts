@@ -171,7 +171,7 @@ const plugin: SandboxedPlugin = {
     }),
     // DinkusKit.com reads a waiting Connect's receipt here, on the store's own web address.
     "store-proof": { public: true, methods: ["GET"], response: "raw", request: { body: "none" }, handler: (route, ctx) => storeProof(route.input, ctx) },
-    admin: privatePost("content:edit_any", commerceAdmin),
+    admin: privatePost("content:edit_any", (route, ctx) => commerceAdmin(route, ctx, c => installedCheckout.reconcileWakes(c, 5))),
     // The Dinkus Commerce panel on each Content > Products page.
     "product-panel": privatePost("content:edit_any", productPanel),
     "product-media-panel": privatePost("content:edit_any", productMediaPanel),

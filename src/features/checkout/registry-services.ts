@@ -34,22 +34,22 @@ function isWake(value: unknown, bindingRef: string): value is CommercePaymentWak
 function wakePort(
   config: RegistryCheckoutConfig,
   fetch: (url: string, init: RequestInit) => Promise<Response>,
-  credential: () => Promise<string>,
+  credential: (signal?: AbortSignal) => Promise<string>,
 ): CommercePaymentWakePort {
-  async function call(path: string, body?: CommercePaymentWake): Promise<unknown> {
-    const response = await fetchPayments(fetch, new URL(config.paymentsOrigin).origin + path, config.siteId, await credential(), body);
+  async function call(path: string, body?: CommercePaymentWake, signal?: AbortSignal): Promise<unknown> {
+    const response = await fetchPayments(fetch, new URL(config.paymentsOrigin).origin + path, config.siteId, await credential(signal), body, signal);
     if (!response.ok) throw new Error("Payments wake transport unavailable");
     return readBoundedPaymentsJson(response);
   }
   return {
-    async list() {
-      const values = await call(`/v1/checkout/wakes?bindingRef=${encodeURIComponent(config.bindingRef)}&limit=100`);
+    async list(signal?: AbortSignal) {
+      const values = await call(`/v1/checkout/wakes?bindingRef=${encodeURIComponent(config.bindingRef)}&limit=100`, undefined, signal);
       if (!Array.isArray(values) || values.length > 100 || !values.every(value => isWake(value, config.bindingRef))) unavailable();
       return values;
     },
-    async acknowledge(event) {
+    async acknowledge(event, signal?: AbortSignal) {
       if (!isWake(event, config.bindingRef)) unavailable();
-      const result = await call("/v1/checkout/wakes/ack", structuredClone(event));
+      const result = await call("/v1/checkout/wakes/ack", structuredClone(event), signal);
       if (!object(result) || !keys(result, "acknowledged") || typeof result.acknowledged !== "boolean") unavailable();
       return result.acknowledged;
     },
@@ -79,8 +79,8 @@ async function storePasses(ctx: PluginContext, config: RegistryCheckoutConfig) {
   const found = await storeKey(ctx), fetch = ctx.http!.fetch.bind(ctx.http), traded: Record<string, Promise<string>> = {};
   if (found?.siteId !== config.siteId) unavailable();
   const key = found!.key;
-  return (scope = "payments:checkout", audience = config.audience) => async () => admitCredential(
-    await (traded[scope] ??= tradeStoreKey(key, config, fetch, scope, audience)), config, scope, audience);
+  return (scope = "payments:checkout", audience = config.audience) => async (signal?: AbortSignal) => admitCredential(
+    await (traded[scope] ??= tradeStoreKey(key, config, fetch, scope, audience, signal)), config, scope, audience);
 }
 
 export async function resolveRegistryCheckoutServices(ctx: PluginContext): Promise<InstalledCheckoutServices> {

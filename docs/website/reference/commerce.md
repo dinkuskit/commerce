@@ -224,7 +224,7 @@ The Registry build may reach exactly three hosts: `dinkuskit.com`, `payments.din
 
 Each item Commerce sends Payments carries the shopper's choices as the order page shows them, such as "Size: M", so Stripe's payment page shows them under the item name; items without options send none.
 
-Commerce runs a background check every five minutes while it is switched on. It settles payments a shopper never returned from, refreshes the checkout settings, then brings Orders and Ship up to date. If the site's scheduler fails or stalls when Commerce is switched on, the next request to Commerce registers the check instead, so the plugin does not need switching off and on.
+Commerce runs a background check every five minutes while it is switched on. It settles payments a shopper never returned from, refreshes the checkout settings, then brings Orders and Ship up to date. Returning to a paid checkout and opening **Orders** also settle pending payment notices right away, while the five-minute check remains the fallback. If the site's scheduler fails or stalls when Commerce is switched on, the next request to Commerce registers the check instead, so the plugin does not need switching off and on.
 
 Commerce keeps a payment notice from Payments until Orders has stored the paid order. If Orders cannot be reached, or refuses the order, the notice stays and the next background check tries again, so a paid order is not lost when Orders is briefly unavailable. A browser return cannot establish payment success. Use the [test-order checks](/docs/store-owners/test-order) and confirm the order in Commerce's Orders screen.
 

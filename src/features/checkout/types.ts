@@ -185,7 +185,7 @@ export interface CheckoutPaymentPort {
    */
   ensureSession(request: PaymentRequest): Promise<PaymentOutcome>;
   /** Authoritative lookup. Events are hints only. not-created is a terminal creation fence. */
-  lookup(request: PaymentRequest): Promise<PaymentOutcome>;
+  lookup(request: PaymentRequest, signal?: AbortSignal): Promise<PaymentOutcome>;
   /** Verifies existing owner-controlled Payments binding without starting a checkout session. */
   verifyBinding?(): Promise<{ ready?: boolean; mode?: string }>;
 }
