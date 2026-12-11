@@ -215,6 +215,7 @@ export function executionOf(runtime: GuestCheckoutRuntime) {
 export async function reconcileGuestPaymentWakes(
   runtime: GuestCheckoutRuntime,
   wakes: CommercePaymentWakePort,
+  signal?: AbortSignal,
 ) {
   const resolved = resolveTrustedSiteOrigin({
     constructorSiteUrl: runtime.constructorSiteUrl ?? runtime.host.siteUrl,
@@ -226,7 +227,7 @@ export async function reconcileGuestPaymentWakes(
       !runtime.paymentAssociations || !paymentsReady(runtime.host)) {
     fail("UNAVAILABLE");
   }
-  return reconcilePaymentWakes(executionOf(runtime), runtime.paymentAssociations, wakes);
+  return reconcilePaymentWakes(executionOf(runtime), runtime.paymentAssociations, wakes, signal);
 }
 
 function nowSeconds(runtime: GuestCheckoutRuntime): number {

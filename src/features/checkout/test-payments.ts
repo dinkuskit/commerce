@@ -227,12 +227,13 @@ export async function readBoundedPaymentsJson(response: Response): Promise<unkno
 
 /** One authenticated JSON request to Payments: a GET, or a POST of `body`. */
 export function fetchPayments(
-  fetch: ScopedPaymentFetch, url: string, siteId: string, credential: string, body?: unknown,
+  fetch: ScopedPaymentFetch, url: string, siteId: string, credential: string, body?: unknown, signal?: AbortSignal,
 ): Promise<Response> {
   return fetch(url, {
     method: body ? "POST" : "GET",
     headers: { ...authenticatedJsonHeaders(`Bearer ${credential}`), "x-dinkus-site": siteId },
     ...(body ? { body: JSON.stringify(body) } : {}),
+    ...(signal ? { signal } : {}),
     ...DIRECT,
   });
 }
