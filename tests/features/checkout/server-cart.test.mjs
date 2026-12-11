@@ -358,12 +358,12 @@ test("the background check deletes carts past their 30 days and keeps paid order
   await carts.put("old-paid", { attempts: [paidAttempt], cart: { lines: [{ catalogItemId: "hat", quantity: 1 }] }, cartExpires: "2000" });
   await carts.put("old-paying", { attempts: [{ attemptId: "p-1", phase: "paying" }], cart: { lines: [{ catalogItemId: "hat", quantity: 1 }] }, cartExpires: "2000" });
   await carts.put("fresh", { attempts: [], cart: { lines: [{ catalogItemId: "hat", quantity: 1 }] }, cartExpires: "9000" });
-  await clearExpiredCarts(carts, 5000, f.storage[CHECKOUT_GUEST_CAPABILITY_COLLECTION]);
+  await clearExpiredCarts(carts, 5000, f.storage[CHECKOUT_GUEST_CAPABILITY_COLLECTION], 10);
   assert.equal(await carts.get("old-empty"), null);
   assert.equal(await carts.get("old-released"), null);
   assert.deepEqual(await carts.get("old-paid"), { attempts: [paidAttempt] });
   // A cart mid-checkout keeps its attempt but not its expired lines (they never come back), and is looked
-  // at again a day on, so the next run's page of 100 never stalls behind it.
+  // at again a day on, so the next run's batch never stalls behind it.
   assert.deepEqual(await carts.get("old-paying"), { attempts: [{ attemptId: "p-1", phase: "paying" }], cartExpires: String(5000 + DAY) });
   assert.ok((await carts.get("fresh")).cart);
 });
@@ -398,7 +398,7 @@ test("the background check deletes keys past their date whose cart is gone, and 
   await keys.put("fresh", key("cart-fresh", "9000"));
   await carts.put("cart-old", { attempts: [{ attemptId: "r-1", phase: "released" }], cart: { lines: [] }, cartExpires: "3000" });
   await carts.put("cart-live", { attempts: [], cart: { lines: [{ catalogItemId: "hat", quantity: 1 }] }, cartExpires: "8000" });
-  await clearExpiredCarts(carts, 5000, keys);
+  await clearExpiredCarts(carts, 5000, keys, 10);
   assert.equal(await keys.get("never-used"), null);
   assert.equal(await keys.get("old-cart"), null);
   assert.equal((await keys.get("live-cart")).expiresAt, "8000", "a living cart's key moves to the cart's date");
@@ -595,4 +595,110 @@ test("a cart with no attributes, or with them cleared, makes an order with none"
   const paid = await f.cart({}, rt);
   const kept = (await orders.get(paid.checkout.order.orderId)).paidOrder;
   assert.equal("attributes" in kept, false);
+});
+
+test("expired cart cleanup bounds storage calls per tick and drains a large backlog across ticks", async (t) => {
+  const { EXPIRED_CART_CLEANUP_LIMIT, clearExpiredCarts } = await import("../../../dist/features/checkout/storage.js");
+  const f = await setup(t);
+  const rawCarts = f.storage[CHECKOUT_COLLECTION];
+  const rawKeys = f.storage[CHECKOUT_GUEST_CAPABILITY_COLLECTION];
+  await rawKeys.delete(f.headers[GUEST_CAPABILITY_HEADER].split(".")[0]);
+  const keyRecord = (cartId, expiresAt) => ({
+    recordKind: "guest-checkout-capability", capabilityId: cartId, cartId, verifier: "v",
+    siteBinding: TRUSTED_SITE, createdAt: "2026-01-01T00:00:00.000Z", expiresAt,
+  });
+
+  // Seed 30 expired carts (25 empty/released, 3 paid, 2 mid-checkout) + 1 fresh cart.
+  for (let i = 0; i < 25; i++) {
+    await rawCarts.put(`old-rel-${String(i).padStart(2, "0")}`, {
+      attempts: i % 2 ? [{ attemptId: `r-${i}`, phase: "released" }] : [],
+      cart: { lines: [{ catalogItemId: "hat", quantity: 1 }] },
+      cartExpires: "2000",
+    });
+  }
+  for (let i = 0; i < 3; i++) {
+    await rawCarts.put(`old-paid-${i}`, {
+      attempts: [{ attemptId: `paid-${i}`, phase: "paid", cart: [{ catalogItemId: "hat", quantity: 1 }], order: { orderId: `o-${i}` } }],
+      cart: { lines: [{ catalogItemId: "hat", quantity: 1 }] },
+      cartExpires: "2000",
+    });
+  }
+  for (let i = 0; i < 2; i++) {
+    await rawCarts.put(`old-paying-${i}`, {
+      attempts: [{ attemptId: `paying-${i}`, phase: "paying" }],
+      cart: { lines: [{ catalogItemId: "hat", quantity: 1 }] },
+      cartExpires: "2000",
+    });
+  }
+  await rawCarts.put("fresh-cart", { attempts: [], cart: { lines: [{ catalogItemId: "hat", quantity: 1 }] }, cartExpires: "9000" });
+
+  // Seed 30 expired keys (28 orphaned / for expired carts, 2 for the live cart) + 1 fresh key.
+  for (let i = 0; i < 28; i++) {
+    await rawKeys.put(`old-key-${String(i).padStart(2, "0")}`, keyRecord(`old-rel-${String(i).padStart(2, "0")}`, "4000"));
+  }
+  await rawKeys.put("live-key-0", keyRecord("fresh-cart", "4000"));
+  await rawKeys.put("live-key-1", keyRecord("fresh-cart", "4000"));
+  await rawKeys.put("fresh-key", keyRecord("fresh-cart", "9000"));
+
+  let storageCalls = 0;
+  const queryLimits = [];
+  const count = (target) => new Proxy(target, {
+    get(obj, prop) {
+      const value = Reflect.get(obj, prop, obj);
+      if (typeof value !== "function") return value;
+      return (...args) => {
+        storageCalls++;
+        if (prop === "query" && args[0]?.limit !== undefined) queryLimits.push(args[0].limit);
+        return value.apply(obj, args);
+      };
+    },
+  });
+  const carts = count(rawCarts);
+  const keys = count(rawKeys);
+
+  // Zero limit makes no storage calls.
+  await clearExpiredCarts(carts, 5000, keys, 0);
+  assert.equal(storageCalls, 0);
+
+  // One default tick stays strictly within the bounded subrequest budget (<= 14 calls).
+  const maxCallsPerTick = 2 + 4 * EXPIRED_CART_CLEANUP_LIMIT;
+  assert.ok(maxCallsPerTick <= 16, `expected <= 16 calls per tick, got ${maxCallsPerTick}`);
+
+  let ticks = 0;
+  for (; ticks < 20; ticks++) {
+    storageCalls = 0;
+    queryLimits.length = 0;
+    await clearExpiredCarts(carts, 5000, keys);
+    assert.ok(storageCalls <= maxCallsPerTick, `tick ${ticks + 1} made ${storageCalls} calls (cap ${maxCallsPerTick})`);
+    assert.deepEqual(queryLimits, [EXPIRED_CART_CLEANUP_LIMIT, EXPIRED_CART_CLEANUP_LIMIT]);
+    const remCarts = (await rawCarts.query({ where: { cartExpires: { lt: "5000" } }, limit: 100 })).items.length;
+    const remKeys = (await rawKeys.query({ where: { expiresAt: { lt: "5000" } }, limit: 100 })).items.length;
+    if (ticks === 0) {
+      assert.equal(storageCalls, maxCallsPerTick);
+      assert.equal(remCarts, 30 - EXPIRED_CART_CLEANUP_LIMIT);
+      assert.equal(remKeys, 30 - EXPIRED_CART_CLEANUP_LIMIT);
+    }
+    if (remCarts === 0 && remKeys === 0) break;
+  }
+  assert.equal(ticks + 1, Math.ceil(30 / EXPIRED_CART_CLEANUP_LIMIT));
+
+  // Verify zero orphans and 100% preserved semantics across every cart and key category.
+  for (let i = 0; i < 25; i++) assert.equal(await rawCarts.get(`old-rel-${String(i).padStart(2, "0")}`), null);
+  for (let i = 0; i < 3; i++) {
+    const paid = await rawCarts.get(`old-paid-${i}`);
+    assert.equal(paid.cart, undefined);
+    assert.equal(paid.cartExpires, undefined);
+    assert.equal(paid.attempts[0].order.orderId, `o-${i}`);
+  }
+  for (let i = 0; i < 2; i++) {
+    const paying = await rawCarts.get(`old-paying-${i}`);
+    assert.equal(paying.cart, undefined);
+    assert.equal(paying.cartExpires, String(5000 + DAY));
+    assert.equal(paying.attempts[0].phase, "paying");
+  }
+  assert.ok((await rawCarts.get("fresh-cart")).cart);
+  for (let i = 0; i < 28; i++) assert.equal(await rawKeys.get(`old-key-${String(i).padStart(2, "0")}`), null);
+  assert.equal((await rawKeys.get("live-key-0")).expiresAt, "9000");
+  assert.equal((await rawKeys.get("live-key-1")).expiresAt, "9000");
+  assert.equal((await rawKeys.get("fresh-key")).expiresAt, "9000");
 });

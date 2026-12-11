@@ -854,3 +854,90 @@ test("pending wake on Orders page_load aborts stalled binding/lookup fetches, pr
   assert.deepEqual(acked, ["evt_pending1"]);
   assert.equal(wakes.length, 0);
 });
+
+test("cron runs reconcileWakes before bounded clearExpiredCarts and still settles paid orders if cleanup throws", async () => {
+  const synth = syntheticCheckoutHost({ managed: false });
+  const contact = { email: "cron-order@example.test", billing: { name: "Bill Payer", line1: "9 Billing Way", city: "Billtown", postalCode: "00009", country: "US" } };
+  const ordersStore = collection();
+  const baseStorage = storage();
+  const events = [];
+  const cleanupLimits = [];
+  let failCleanup = false;
+
+  const wrapQuery = (col, kind) => ({
+    ...col,
+    async query(q) {
+      if (kind === "carts" && q?.where?.remindAt) events.push("remind:query");
+      if (kind === "carts" && q?.where?.cartExpires) {
+        events.push("cleanup:carts:query");
+        cleanupLimits.push(q.limit);
+        if (failCleanup) throw new Error("Subrequest limit exceeded");
+      }
+      if (kind === "capabilities" && q?.where?.expiresAt) {
+        events.push("cleanup:keys:query");
+        cleanupLimits.push(q.limit);
+      }
+      return col.query(q);
+    },
+    async compareAndDelete(id, expected) { return col.compareAndSet(id, expected, { deleted: true }); },
+    async delete() {},
+  });
+
+  const ctx = context({
+    ...baseStorage,
+    [SANDBOX_GUEST_CHECKOUT_STORAGE.carts]: wrapQuery(baseStorage[SANDBOX_GUEST_CHECKOUT_STORAGE.carts], "carts"),
+    [SANDBOX_GUEST_CHECKOUT_STORAGE.capabilities]: wrapQuery(baseStorage[SANDBOX_GUEST_CHECKOUT_STORAGE.capabilities], "capabilities"),
+    [ORDERS_COLLECTION]: ordersStore,
+  });
+
+  const wakes = [];
+  const handlers = createInstalledCheckoutHandlers(async () => ({
+    host: synth.host,
+    wakes: {
+      async list() { events.push("wake:list"); return [...wakes]; },
+      async acknowledge(wake) {
+        events.push(`wake:ack:${wake.eventId}`);
+        const idx = wakes.findIndex(item => item.eventId === wake.eventId);
+        if (idx >= 0) wakes.splice(idx, 1);
+        return true;
+      },
+    },
+  }), c => createPaidOrderReceiver(c.storage[ORDERS_COLLECTION]));
+
+  // Start a checkout, mark Payments paid, and queue a wake.
+  const prep1 = await handlers.prepare({ input: {}, request: request({}), requestMeta: {} }, ctx);
+  await saveCart(handlers, ctx, prep1.capability.capability);
+  const start1 = await handlers.start({ input: { contact }, request: request({ contact }, prep1.capability.capability), requestMeta: {} }, ctx);
+  assert.equal(start1.ok, true);
+  synth.setPayment("paid");
+  wakes.push({ eventId: "wake-order-1", attemptId: start1.checkout.attemptId, bindingRef: "stripe-test-binding", deliveryGeneration: 1, wokeAt: 1000 });
+
+  // Normal tick: wakes reconcile strictly before remindCarts and bounded clearExpiredCarts.
+  events.length = 0;
+  cleanupLimits.length = 0;
+  await handlers.cron({ name: COMMERCE_CHECKOUT_WAKES_TASK, scheduledAt: new Date().toISOString() }, ctx);
+  assert.equal(wakes.length, 0);
+  assert.equal(ordersStore.snapshot().length, 1);
+  assert.deepEqual(cleanupLimits, [3, 3]);
+  assert.ok(events.indexOf("wake:ack:wake-order-1") >= 0);
+  assert.ok(events.indexOf("wake:ack:wake-order-1") < events.indexOf("remind:query"));
+  assert.ok(events.indexOf("remind:query") < events.indexOf("cleanup:carts:query"));
+
+  // Budget-exhaustion failure in clearExpiredCarts: reconcileWakes still settles the paid order cleanly.
+  synth.setPayment("open");
+  const prep2 = await handlers.prepare({ input: {}, request: request({}), requestMeta: {} }, ctx);
+  await saveCart(handlers, ctx, prep2.capability.capability);
+  const start2 = await handlers.start({ input: { contact }, request: request({ contact }, prep2.capability.capability), requestMeta: {} }, ctx);
+  assert.equal(start2.ok, true);
+  synth.setPayment("paid");
+  wakes.push({ eventId: "wake-order-2", attemptId: start2.checkout.attemptId, bindingRef: "stripe-test-binding", deliveryGeneration: 1, wokeAt: 2000 });
+
+  events.length = 0;
+  failCleanup = true;
+  await handlers.cron({ name: COMMERCE_CHECKOUT_WAKES_TASK, scheduledAt: new Date().toISOString() }, ctx);
+  assert.equal(wakes.length, 0);
+  assert.equal(ordersStore.snapshot().length, 2);
+  assert.ok(events.includes("wake:ack:wake-order-2"));
+  assert.ok(events.includes("cleanup:carts:query"));
+  assert.ok(events.indexOf("wake:ack:wake-order-2") < events.indexOf("cleanup:carts:query"));
+});
