@@ -703,3 +703,154 @@ test("stalled wake transport aborts within inline budget on paid checkout return
   assert.deepEqual(acked, ["evt_stalled1"]);
   assert.equal(wakes.length, 0);
 });
+
+test("pending wake on Orders page_load aborts stalled binding/lookup fetches, prevents post-abort canonical writes, and drains on cron", async () => {
+  const b64 = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  const jwt = `${b64({ alg: "RS256" })}.${b64({
+    iss: "https://dinkuskit.com/account", aud: "synthetic-payments", sub: "store-pass",
+    site_id: "synthetic-site", scope: "payments:checkout", iat: now - 5, exp: now + 300,
+  })}.synthetic`;
+  const config = {
+    schema: REGISTRY_CHECKOUT_CONFIG_SCHEMA,
+    enabled: true,
+    siteId: "synthetic-site",
+    commerceOrigin: site,
+    paymentsOrigin: "https://payments.example.test",
+    bindingRef: "stripe-test-binding",
+    providerId: "stripe",
+    stripeAccountId: "acct_synthetic",
+    pricingSchema: "dinkuskit.commerce.checkout-pricing/v1",
+    issuer: "https://dinkuskit.com/account",
+    audience: "synthetic-payments",
+    mode: "test",
+    shipping: { configurationId: "ship-1", revision: 1, mode: "free" },
+  };
+  const contact = { email: "installed-fixture@example.test", billing: { name: "Bill Payer", line1: "9 Billing Way", city: "Billtown", postalCode: "00009", country: "US" } };
+
+  let paymentMode = "open";
+  let stallMode = "none";
+  let releaseLateLookup;
+  const aborted = [];
+  const acked = [];
+  const wakes = [];
+
+  const ordersStore = collection();
+  ordersStore.count = async () => ordersStore.snapshot().length;
+  const ctx = {
+    ...context({ ...storage(), [ORDERS_COLLECTION]: ordersStore }),
+    settings: {
+      async get(key) {
+        if (key === "connection") return JSON.stringify({ siteId: "synthetic-site", storeKey: "dk_store_" + "s".repeat(43) });
+        return null;
+      },
+      async getVersioned(key) {
+        if (key === REGISTRY_CHECKOUT_SETTINGS_KEY) return { revision: "rev-1", value: JSON.stringify(config) };
+        if (key === "connection") return { revision: "conn-1", value: JSON.stringify({ siteId: "synthetic-site", storeKey: "dk_store_" + "s".repeat(43) }) };
+        return null;
+      },
+    },
+    http: {
+      async fetch(url, init = {}) {
+        const path = new URL(url).pathname;
+        if (stallMode === path) {
+          return new Promise((_resolve, reject) => {
+            const onAbort = () => { aborted.push(path); reject(new Error("aborted")); };
+            if (init.signal?.aborted) onAbort();
+            else init.signal?.addEventListener("abort", onAbort, { once: true });
+          });
+        }
+        if (stallMode === "late-lookup" && path === "/v1/checkout/lookup") {
+          const body = JSON.parse(init.body);
+          return new Promise(resolve => {
+            releaseLateLookup = () => resolve(Response.json({
+              outcome: "paid",
+              attemptId: body.attemptId,
+              total: body.total,
+              session: { sessionId: "cs_test_SYNTHETIC", redirectUrl: "https://checkout.stripe.com/test", createdAt: now - 10, expiresAt: now + 1800 },
+              paymentId: "pi_LATE_IGNORED",
+            }));
+          });
+        }
+        if (path === "/api/store-passes") return Response.json({ access_token: jwt });
+        if (path.endsWith("binding")) {
+          return Response.json({ bindingRef: config.bindingRef, providerId: "stripe", stripeAccountId: config.stripeAccountId, mode: "test", ready: true });
+        }
+        if (path === "/v1/checkout/wakes") return Response.json([...wakes]);
+        if (path === "/v1/checkout/wakes/ack") {
+          const body = JSON.parse(init.body);
+          acked.push(body.eventId);
+          const idx = wakes.findIndex(w => w.eventId === body.eventId);
+          if (idx >= 0) wakes.splice(idx, 1);
+          return Response.json({ acknowledged: true });
+        }
+        const body = JSON.parse(init.body);
+        return Response.json({
+          outcome: paymentMode,
+          attemptId: body.attemptId,
+          total: body.total,
+          session: { sessionId: "cs_test_SYNTHETIC", redirectUrl: "https://checkout.stripe.com/test", createdAt: now - 10, expiresAt: now + 1800 },
+          ...(paymentMode === "paid" ? { paymentId: "pi_SYNTHETIC" } : {}),
+        });
+      },
+    },
+  };
+
+  const handlers = createInstalledCheckoutHandlers(
+    resolveRegistryCheckoutServices,
+    c => createPaidOrderReceiver(c.storage[ORDERS_COLLECTION]),
+    40,
+  );
+  // Start a checkout and leave it unsettled (phase: "paying") — shopper never returned yet.
+  const prepared = await handlers.prepare({ input: {}, request: request({}), requestMeta: {} }, ctx);
+  assert.equal(prepared.ok, true);
+  const capability = prepared.capability.capability;
+  await saveCart(handlers, ctx, capability);
+  const started = await handlers.start({ input: { contact }, request: request({ contact }, capability), requestMeta: {} }, ctx);
+  assert.equal(started.ok, true);
+  assert.equal(started.checkout.state, "pending");
+
+  paymentMode = "paid";
+  wakes.push({ eventId: "evt_pending1", attemptId: started.checkout.attemptId, bindingRef: config.bindingRef, deliveryGeneration: 1, wokeAt: now });
+
+  // 1 & 2. Stalled /v1/existing-binding and /v1/checkout/lookup abort via signal and leave no canonical writes.
+  for (const target of ["/v1/existing-binding", "/v1/checkout/lookup"]) {
+    stallMode = target;
+    const t0 = Date.now();
+    const page = JSON.stringify(await commerceAdmin(
+      { user: { role: 50 }, ui: { surface: "admin-page" }, input: { type: "page_load", page: "/orders" } },
+      ctx,
+      c => handlers.reconcileWakes(c, 5),
+    ));
+    assert.ok(Date.now() - t0 < 1000, `Orders page_load must not hang on stalled ${target}`);
+    assert.doesNotMatch(page, /Orders unavailable/);
+    assert.equal(ordersStore.snapshot().length, 0);
+    assert.equal(ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.carts].snapshot()[0][1].attempts[0].phase, "paying");
+    assert.equal(acked.length, 0);
+  }
+  assert.deepEqual(aborted, ["/v1/existing-binding", "/v1/checkout/lookup"]);
+
+  // 3. Even if a lookup ignores AbortSignal and resolves "paid" after the inline budget aborts,
+  // no late canonical cart/order write or wake ack may occur.
+  stallMode = "late-lookup";
+  const pageAfterLate = JSON.stringify(await commerceAdmin(
+    { user: { role: 50 }, ui: { surface: "admin-page" }, input: { type: "page_load", page: "/orders" } },
+    ctx,
+    c => handlers.reconcileWakes(c, 5),
+  ));
+  assert.doesNotMatch(pageAfterLate, /Orders unavailable/);
+  assert.equal(typeof releaseLateLookup, "function");
+  releaseLateLookup();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.carts].snapshot()[0][1].attempts[0].phase, "paying");
+  assert.equal(ordersStore.snapshot().length, 0);
+  assert.equal(acked.length, 0);
+
+  // 4. Once Payments recovers, cron drains the pending wake, settles the order, and acknowledges it.
+  stallMode = "none";
+  await handlers.cron({ name: COMMERCE_CHECKOUT_WAKES_TASK, scheduledAt: new Date().toISOString() }, ctx);
+  assert.equal(ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.carts].snapshot()[0][1].attempts[0].phase, "paid");
+  assert.equal(ordersStore.snapshot().length, 1);
+  assert.deepEqual(acked, ["evt_pending1"]);
+  assert.equal(wakes.length, 0);
+});

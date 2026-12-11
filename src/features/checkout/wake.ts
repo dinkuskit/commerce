@@ -71,7 +71,7 @@ export async function reconcilePaymentWakes(
         continue;
       }
       // A wake may be the late payment for a checkout that ended unpaid: that makes the order (commerce-late-payment-makes-order-20261123).
-      const probe: WakeProbe = { handoff: "stored" };
+      const probe: WakeProbe = { handoff: "stored", signal };
       const attempt = await reconcileCheckout(execution, association.cartId, wake.attemptId, probe);
       const paid = attempt.phase === "paid";
       // Not settled yet, or a checkout that ended unpaid that Payments has not answered unpaid again; then a paid
