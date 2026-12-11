@@ -114,17 +114,28 @@ test('an unlinked page shows pre-publish guidance and hides it once saved', asyn
 
 test('a blank page title is refused without minting a NEW-PRODUCT SKU, while an unpriced Draft with a title succeeds', async () => {
   const { ctx, catalog, pages } = await shop();
-  const action = 'sell:11111111-aaaa-bbbb-cccc-000000000001';
+  const { submit, block_id } = (await panel({ type: 'panel_load' }, ctx)).blocks.find((block) => block.type === 'form');
+  const action = submit.action_id;
   for (const draft of [undefined, { fields: {} }, { fields: { title: '' } }, { fields: { title: '   ' } }]) {
-    const refused = await panel({ type: 'form_submit', action_id: action, values: { regular: '', sale: '', sku: '', stockStatus: 'in-stock', physical: true }, ...(draft ? { draft } : {}) }, ctx);
+    const refused = await panel({ type: 'form_submit', action_id: action, block_id, values: { regular: '', sale: '', sku: '', stockStatus: 'in-stock', physical: true }, ...(draft ? { draft } : {}) }, ctx);
     assert.equal(refused.toast?.type, 'error');
     assert.equal(refused.toast?.message, 'Add a page title before saving the product.');
     assert.equal(validateBlockResponse(refused).valid, true);
-    assert.match(texts(refused.blocks), new RegExp('"action_id":"' + action + '"'), 'refused form keeps its create command');
+    const retained = refused.blocks.find((block) => block.type === 'form');
+    assert.equal(retained.submit.action_id, action, 'refused form keeps its create command');
+    assert.equal(retained.block_id, block_id, 'blank title keeps the same form mounted');
     assert.equal(catalog.records.size, 1, 'no NEW-PRODUCT item is created');
     assert.equal(await pageProduct(pages, 'page-1'), undefined, 'no page link is claimed');
   }
   assert.equal([...catalog.records.values()].some((row) => /^NEW-PRODUCT/i.test(row.sku)), false);
+  // Only this panel's form id is reused; older callers may omit it entirely.
+  for (const submitted of [undefined, 'another-form']) {
+    const refused = await panel({ type: 'form_submit', action_id: action, block_id: submitted, values: {} }, ctx);
+    assert.match(refused.blocks.find((block) => block.type === 'form').block_id, /^s[\da-f-]{36}$/);
+  }
+  const duplicateSku = await panel({ type: 'form_submit', action_id: action, block_id, values: { sku: 'MUG' }, draft: { fields: { title: 'Another mug' } } }, ctx);
+  assert.equal(duplicateSku.toast?.type, 'error');
+  assert.notEqual(duplicateSku.blocks.find((block) => block.type === 'form').block_id, block_id, 'other errors still redraw the form');
   // Once a real title is entered, saving with Regular left blank still creates an unpriced Draft.
   const draft = await panel({ type: 'form_submit', action_id: action, values: { regular: '', sale: '', sku: '', stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Linen shirt' } } }, ctx);
   assert.equal(draft.toast?.type, 'success');
