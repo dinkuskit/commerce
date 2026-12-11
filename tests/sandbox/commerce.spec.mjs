@@ -6,6 +6,9 @@ import { PluginStorageRepository } from "emdash";
 import { resolveStorefrontAvailability } from "../../dist/features/storefront-availability/index.js";
 import { openCard, openMediaPanel, openPanel, openProductPage, openProductPageTitled, readProductPage, setOnSale, uniqueIndexName } from "./product-page.mjs";
 
+// A document load can finish while EmDash is still mounting the Settings blocks.
+const waitForCatalog = page => expect(page.getByRole("heading", { name: "Catalog", exact: true })).toBeVisible({ timeout: 60_000 });
+
 // Primary owner for transport/rendering: real workerd, host authorization and SQLite.
 // Kernel unit tests cannot detect broken sandbox RPC, invalid Block Kit, or lost form state.
 // No test-only production exports or alternate storage implementation.
@@ -56,7 +59,7 @@ test("fresh sandbox installation preserves the clerk workflow and storefront pol
     await anonymous.close();
 
     await page.goto("/_emdash/api/auth/dev-bypass?redirect=" + adminPath + "settings");
-    await page.getByRole("button", { name: "Get Started" }).click({ timeout: 60000 });
+    await page.getByRole("button", { name: "Get Started" }).click({ timeout: 90_000 });
     await expect(page.getByRole("dialog")).toHaveCount(0);
     // The Commerce pages sit in the Store sidebar folder; the Products page is gone.
     const folder = page.getByLabel("Admin navigation").getByRole("button", { name: "Store", exact: true });
@@ -226,11 +229,12 @@ test("fresh sandbox installation preserves the clerk workflow and storefront pol
     expect(raw("catalog_items")[0].catalogData.items[raw("catalog_items")[0].itemId].availability.status).toBe("out-of-stock");
 
     await page.goto(adminPath + "settings");
-    await expect(page.getByRole("heading", { name: "Catalog", exact: true })).toBeVisible();
+    await waitForCatalog(page);
     await expect(page.getByRole("switch", { name: "Hide out-of-stock products", exact: true })).not.toBeChecked();
     await page.getByRole("switch", { name: "Hide out-of-stock products", exact: true }).check();
     expect((await save(page, endpoint)).toast.type).toBe("success");
     await page.reload();
+    await waitForCatalog(page);
     await expect(page.getByRole("switch", { name: "Hide out-of-stock products", exact: true })).toBeChecked();
     expect((await availability()).listable).toBe(false);
     await capture("settings-catalog");
@@ -248,6 +252,7 @@ test("fresh sandbox installation preserves the clerk workflow and storefront pol
     await catalogSwitch.uncheck();
     expect((await save(page, endpoint)).toast.type).toBe("success");
     await page.reload();
+    await waitForCatalog(page);
     await expect(catalogSwitch).not.toBeChecked();
     expect(raw("storefront_out_of_stock_listing")[0].offCatalog).toBe(true);
     expect((await publicCatalog()).offCatalog).toBe(true);
@@ -294,6 +299,7 @@ test("fresh sandbox installation preserves the clerk workflow and storefront pol
     await panel.getByRole("textbox", { name: "Sale", exact: true }).fill("8.50");
     expect((await save()).toast.type).toBe("success");
     await page.goto(adminPath + "settings");
+    await waitForCatalog(page);
     await page.getByRole("switch", { name: "Hide out-of-stock products", exact: true }).check();
     refuseWrites("storefront_out_of_stock_listing");
     try {
@@ -396,6 +402,7 @@ test("clerk sets product images from the Media Library and the storefront render
     await expect(panel.getByText("Gallery (1 of 8)", { exact: true })).toBeVisible();
 
     await page.goto(adminPath + "settings");
+    await waitForCatalog(page);
     await expect(page.getByRole("heading", { name: "Placeholder image" })).toBeVisible();
     await interact("Choose placeholder", page, endpoint);
     await expect(page.getByRole("heading", { name: "Choose a placeholder image" })).toBeVisible();
