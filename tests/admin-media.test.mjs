@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { validateBlockResponse } from "@emdash-cms/blocks/server";
 
 import { commerceAdmin, productMediaPanel, productPanel } from "../dist/admin/index.js";
 import { linkProductPage } from "../dist/features/catalog/kernel/index.js";
@@ -168,4 +169,35 @@ test("without media access the chooser refuses and previews degrade honestly", a
   const page = await panel({ type: "block_action", action_id: "media.open", value: "hat" }, ctx);
   const refused = await act(ctx, button(page, "Choose image"));
   assert.equal(refused.toast.type, "error");
+});
+
+test("Refresh reloads the image & gallery panel after the product is saved and when media changes", async () => {
+  const { ctx, storage } = context();
+  const unlinked = await panel({ type: "panel_load" }, ctx);
+  assert.equal(validateBlockResponse(unlinked).valid, true);
+  assert.ok(button(unlinked, "Refresh"), "unlinked media panel offers Refresh");
+
+  // Refresh while still unlinked stays cleanly on the prompt.
+  const stillUnlinked = await act(ctx, button(unlinked, "Refresh"));
+  assert.equal(validateBlockResponse(stillUnlinked).valid, true);
+  assert.deepEqual(texts(stillUnlinked), ["Save the product in the Dinkus Commerce panel first."]);
+  assert.ok(button(stillUnlinked, "Refresh"));
+
+  // Once the sibling Dinkus Commerce panel links the page, Refresh loads the media view without reloading the tab.
+  await linkProductPage({ catalog: storage.catalog_items, pages: storage.product_pages }, "page-hat", "hat");
+  const linked = await act(ctx, button(stillUnlinked, "Refresh"));
+  assert.equal(validateBlockResponse(linked).valid, true);
+  assert.ok(texts(linked).includes("Product image") && texts(linked).includes("No image") && texts(linked).includes("Gallery (0 of 8)"));
+  assert.ok(button(linked, "Refresh"), "linked media panel offers Refresh");
+
+  // Media updated elsewhere appears on Refresh.
+  await storage.catalog_media.put("hat", {
+    recordKind: "catalog-media", recordId: "hat", catalogItemId: "hat",
+    image: { mediaId: HAT }, gallery: [{ mediaId: SIDE }],
+  });
+  const refreshed = await act(ctx, button(linked, "Refresh"));
+  assert.equal(validateBlockResponse(refreshed).valid, true);
+  assert.ok(refreshed.blocks.some((block) => block.type === "image" && block.url === library[HAT].url));
+  assert.ok(refreshed.blocks.some((block) => block.type === "image" && block.url === library[SIDE].url));
+  assert.ok(texts(refreshed).includes("Gallery (1 of 8)"));
 });

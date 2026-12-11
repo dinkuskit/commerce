@@ -101,6 +101,43 @@ test('a refused first Save keeps the typed SKU', async () => {
   assert.match(texts(out.blocks), /"initial_value":"MUG"/);
 });
 
+test('an unlinked page shows pre-publish guidance and hides it once saved', async () => {
+  const { ctx } = await shop();
+  const opened = await panel({ type: 'panel_load' }, ctx);
+  assert.equal(validateBlockResponse(opened).valid, true);
+  assert.match(texts(opened.blocks), /Save makes the product as a Draft\./);
+  assert.match(texts(opened.blocks), /Save product details here before publishing this page\./);
+  const saved = await panel({ type: 'form_submit', action_id: 'sell', values: { regular: '', sale: '', sku: '' }, draft: { fields: { title: 'Canvas tote' } } }, ctx);
+  assert.equal(saved.toast?.type, 'success');
+  assert.doesNotMatch(texts(saved.blocks), /Save product details here before publishing this page\./);
+});
+
+test('a blank page title is refused without minting a NEW-PRODUCT SKU, while an unpriced Draft with a title succeeds', async () => {
+  const { ctx, catalog, pages } = await shop();
+  const action = 'sell:11111111-aaaa-bbbb-cccc-000000000001';
+  for (const draft of [undefined, { fields: {} }, { fields: { title: '' } }, { fields: { title: '   ' } }]) {
+    const refused = await panel({ type: 'form_submit', action_id: action, values: { regular: '', sale: '', sku: '', stockStatus: 'in-stock', physical: true }, ...(draft ? { draft } : {}) }, ctx);
+    assert.equal(refused.toast?.type, 'error');
+    assert.equal(refused.toast?.message, 'Add a page title before saving the product.');
+    assert.equal(validateBlockResponse(refused).valid, true);
+    assert.match(texts(refused.blocks), new RegExp('"action_id":"' + action + '"'), 'refused form keeps its create command');
+    assert.equal(catalog.records.size, 1, 'no NEW-PRODUCT item is created');
+    assert.equal(await pageProduct(pages, 'page-1'), undefined, 'no page link is claimed');
+  }
+  assert.equal([...catalog.records.values()].some((row) => /^NEW-PRODUCT/i.test(row.sku)), false);
+  // Once a real title is entered, saving with Regular left blank still creates an unpriced Draft.
+  const draft = await panel({ type: 'form_submit', action_id: action, values: { regular: '', sale: '', sku: '', stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Linen shirt' } } }, ctx);
+  assert.equal(draft.toast?.type, 'success');
+  assert.equal(draft.toast?.message, 'Draft made. Publish the page to sell it.');
+  assert.equal(validateBlockResponse(draft).valid, true);
+  const id = await pageProduct(pages, 'page-1');
+  const made = await catalog.get(id);
+  assert.equal(made.name, 'Linen shirt');
+  assert.equal(made.offSale, true);
+  assert.match(made.sku, /^LINEN-SHIRT-/);
+  assert.equal(await ctx.storage.catalog_prices.get(id), null);
+});
+
 test('a retried first Save resumes the product its first try made', async () => {
   const { ctx, catalog, pages } = await shop();
   const action = 'sell:' + crypto.randomUUID(), put = pages.put.bind(pages);
