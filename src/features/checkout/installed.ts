@@ -39,6 +39,9 @@ import { isCommerceInstallationId, isCommerceRegistryRuntimeId } from "../../sha
 export const CHECKOUT_READINESS_COLLECTION = "checkout_readiness";
 
 const READINESS_RECORD_KEY = "readiness";
+const READINESS_SUPPORTED_TTL = 900;
+const READINESS_UNAVAILABLE_TTL = 60;
+const READINESS_INVALIDATED_GENERATION = "invalidated";
 
 interface CachedReadinessState {
   version: 1;
@@ -55,10 +58,36 @@ function isReadinessState(value: unknown, now: number): value is CachedReadiness
     (value.status === "supported" || value.status === "unavailable") &&
     typeof value.lastAttemptAt === "number" && Number.isSafeInteger(value.lastAttemptAt) &&
     value.lastAttemptAt >= 0 && value.lastAttemptAt <= now &&
-    value.expiresAt === value.lastAttemptAt + 900 &&
+    (value.status === "supported"
+      ? value.expiresAt === value.lastAttemptAt + READINESS_SUPPORTED_TTL
+      : value.expiresAt === value.lastAttemptAt + READINESS_UNAVAILABLE_TTL ||
+        value.expiresAt === value.lastAttemptAt + READINESS_SUPPORTED_TTL) &&
     Array.isArray(value.attempts) && value.attempts.length > 0 && value.attempts.length <= 300 &&
     value.attempts.includes(value.lastAttemptAt) &&
     value.attempts.every(t => Number.isSafeInteger(t) && t >= 0 && t <= (value.lastAttemptAt as number));
+}
+
+/** Invalidates cached checkout readiness without resetting the 60s cooldown or 24h attempt budget. */
+export async function invalidateCheckoutReadiness(ctx: Pick<PluginContext, "storage">): Promise<void> {
+  try {
+    const store = ctx.storage?.[CHECKOUT_READINESS_COLLECTION] as
+      | Pick<StorageCollection<CachedReadinessState>, "getVersioned" | "compareAndSet">
+      | undefined;
+    if (typeof store?.getVersioned !== "function" || typeof store.compareAndSet !== "function") return;
+    const snapshot = await store.getVersioned(READINESS_RECORD_KEY);
+    const now = wholeEpochSeconds();
+    if (!snapshot || !isReadinessState(snapshot.value, now)) return;
+    const nextExpiresAt = snapshot.value.lastAttemptAt + READINESS_UNAVAILABLE_TTL;
+    if (snapshot.value.generation === READINESS_INVALIDATED_GENERATION &&
+        snapshot.value.status === "unavailable" &&
+        snapshot.value.expiresAt === nextExpiresAt) return;
+    await store.compareAndSet(READINESS_RECORD_KEY, snapshot.revision, {
+      ...snapshot.value,
+      generation: READINESS_INVALIDATED_GENERATION,
+      status: "unavailable",
+      expiresAt: nextExpiresAt,
+    });
+  } catch { /* best-effort cache invalidation */ }
 }
 
 export interface InstalledGuestCheckoutRequest {
@@ -216,9 +245,9 @@ export function createInstalledCheckoutHandlers(
       const attempts = old ? old.attempts.filter(t => t > now - 86400) : [];
       if (old && now - old.lastAttemptAt < 60 || attempts.length >= 300) return unavailable;
       // One durable claim, charged before upstream work. Its unavailable value also
-      // supplies the failure/crash cooldown; a generation change never resets its budget.
+      // supplies the 60s failure/crash cooldown; a generation change never resets its budget.
       const claim: CachedReadinessState = { version: 1, generation: gen, status: "unavailable",
-        expiresAt: now + 900, lastAttemptAt: now, attempts: [...attempts, now] };
+        expiresAt: now + READINESS_UNAVAILABLE_TTL, lastAttemptAt: now, attempts: [...attempts, now] };
       const acquired = await store.compareAndSet(READINESS_RECORD_KEY, snapshot?.revision ?? null, claim);
       if (!acquired.applied || epochSeconds() >= now + 30) return unavailable;
       const services = await resolveServices(ctx);
@@ -232,7 +261,8 @@ export function createInstalledCheckoutHandlers(
       // replacement writer's revision. A late result cannot publish after its lease.
       const finished = epochSeconds();
       if (current !== gen || finished < now || finished >= now + 30) return unavailable;
-      const published = await store.compareAndSet(READINESS_RECORD_KEY, acquired.revision, { ...claim, status: "supported" });
+      const published = await store.compareAndSet(READINESS_RECORD_KEY, acquired.revision,
+        { ...claim, status: "supported", expiresAt: now + READINESS_SUPPORTED_TTL });
       return published.applied && epochSeconds() < now + 30 ? supported : unavailable;
     } catch {
       return unavailable;

@@ -77,6 +77,7 @@ export {
   INSTALLED_COMMERCE_PLUGIN_ID,
   createInstalledCheckoutHandlers,
   createInstalledCheckoutWakeHook,
+  invalidateCheckoutReadiness,
 } from "../installed.js";
 export type {
   InstalledCheckoutHandlers,

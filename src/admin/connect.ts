@@ -1,6 +1,6 @@
 import type { Block, BlockResponse } from "@emdash-cms/blocks";
 import type { PluginContext, SandboxedRouteContext } from "emdash/plugin";
-import { cancelConnect, connectState, refreshCheckoutSettings, startConnect, type ConnectState } from "../features/checkout/kernel/index.js";
+import { cancelConnect, connectState, invalidateCheckoutReadiness, refreshCheckoutSettings, startConnect, type ConnectState } from "../features/checkout/kernel/index.js";
 import { actionsBlock, adminAuthorized, bannerBlock, navigation } from "../shared/admin-blocks.js";
 import { button, header, note, toastMessage } from "./common.js";
 
@@ -51,7 +51,10 @@ export async function connectAdmin(route: SandboxedRouteContext, ctx: PluginCont
     state = !admin ? await connectState(ctx) : action === "connect" ? await startConnect(ctx)
       : action === "connect.cancel" ? await cancelConnect(ctx) : await connectState(ctx, action === "connect.check");
     // A finished Connect fetches the checkout settings at once, as Get checkout settings does.
-    if (admin && state.state === "connected" && action !== "connect.cancel") failure = refused(await refreshCheckoutSettings(ctx, state));
+    if (admin && state.state === "connected" && action !== "connect.cancel") {
+      failure = refused(await refreshCheckoutSettings(ctx, state));
+      if (!state.finished) await invalidateCheckoutReadiness(ctx);
+    }
   } catch {
     state = { state: "disconnected", failure: "Connect could not finish. Try again in a moment." };
   }
