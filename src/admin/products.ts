@@ -231,12 +231,12 @@ const tail = (rest: string): [string, string?] => rest.startsWith("[") ? JSON.pa
  * (catalog-first-save-creates-20261031). The form carries its create command, so a retry after a partial
  * failure resumes the same product, and a refused Save keeps what was typed.
  */
-function unlinked(values: Record<string, unknown> = {}, command: string = crypto.randomUUID()): BlockResponse {
+function unlinked(values: Record<string, unknown> = {}, command: string = crypto.randomUUID(), blockId = fresh("s")): BlockResponse {
   const v = (key: string, fallback = "") => typeof values[key] === "string" ? values[key] as string : fallback;
   return { blocks: [
     note("Save makes the product as a Draft."),
     note("Save product details here before publishing this page."),
-    formBlock(fresh("s"), [
+    formBlock(blockId, [
       input("regular", "Regular", v("regular")),
       input("sale", "Sale", v("sale")),
       input("sku", "SKU", v("sku")),
@@ -249,10 +249,16 @@ function unlinked(values: Record<string, unknown> = {}, command: string = crypto
 /** A SKU from the page title, made unique with a tail from its create command so a retry asks for the same SKU. */
 const skuFrom = (title: string, command: string) => (title.replace(/[^A-Za-z0-9]+/g, "-").slice(0, 40) + "-" + command.slice(0, 4)).toUpperCase().replace(/^-+/, "");
 /** Makes this page's product from the form; Commerce keeps the link, the page has no field for it (catalog-page-link-in-commerce-20261029). */
-async function sell(ctx: PluginContext, entryId: string, fields: Record<string, unknown>, values: Record<string, unknown>, command: string): Promise<BlockResponse> {
+async function sell(ctx: PluginContext, entryId: string, fields: Record<string, unknown>, values: Record<string, unknown>, command: string, submittedBlock: unknown): Promise<BlockResponse> {
   // New products start as a Draft: off the shop until this page is published.
   const title = typeof fields.title === "string" ? fields.title.trim().slice(0, 160) : "";
-  if (!title) throw new CatalogError("INVALID_INPUT", "Add a page title before saving the product.");
+  if (!title) {
+    const reason = "Add a page title before saving the product.";
+    // This check writes nothing and leaves every input as typed. Keep the existing form mounted so
+    // the error does not remove the focused Save button. Other outcomes still draw fresh forms.
+    const blockId = typeof submittedBlock === "string" && /^s[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(submittedBlock) ? submittedBlock : undefined;
+    return refused(reason, [alert(reason), ...unlinked(values, command, blockId).blocks]);
+  }
   const sku = text(values.sku ?? "").trim(), physical = values.physical !== false;
   // A price is written only when the form carries one (an older panel's Save sent only a SKU); the kernel checks the values.
   const made = await createProductForPage(storage(ctx), { entryId, commandId: "page:" + command, name: title, sku: sku || skuFrom(title, command),
@@ -277,7 +283,7 @@ export async function productPanel(route: SandboxedRouteContext, ctx: PluginCont
   const input = route.input as Record<string, unknown>;
   try {
     const draft = input.draft as Draft | undefined, fields = draft?.fields ?? {}, action = String(input.action_id ?? "");
-    if (action.startsWith("sell")) return await sell(ctx, entryId, fields, object(input.values ?? {}), command(action));
+    if (action.startsWith("sell")) return await sell(ctx, entryId, fields, object(input.values ?? {}), command(action), input.block_id);
     if (input.type === "panel_load") {
       const linked = await linkedProduct(ctx, entryId);
       return linked ? await product(ctx, linked) : unlinked();
