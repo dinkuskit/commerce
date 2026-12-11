@@ -32,6 +32,31 @@ export type ConnectState =
   | { state: "disconnected"; failure?: string };
 
 const FIRST = "Connect did not finish. Press Connect to start again.";
+const ORIGIN_REFUSED = "Connect needs this store on its public https web address, not a local or private address.";
+const INSTALL_REFUSED = "DinkusKit.com did not recognize this Commerce install. Update Commerce from the EmDash Registry and try again.";
+const RATE_REFUSED = "Too many Connect attempts are waiting. Wait a minute, then press Connect again.";
+const MISMATCH_REFUSED = "DinkusKit.com did not match this store. Check Your stores at DinkusKit.com, then press Connect again.";
+const START_REFUSED: Record<string, string> = {
+  site_origin_must_be_https: ORIGIN_REFUSED,
+  loopback_origin_rejected: ORIGIN_REFUSED,
+  private_site_origin: ORIGIN_REFUSED,
+  invalid_site_origin: ORIGIN_REFUSED,
+  test_origin_not_admitted: ORIGIN_REFUSED,
+  invalid_callback: INSTALL_REFUSED,
+  invalid_client: INSTALL_REFUSED,
+  unsupported_protocol: INSTALL_REFUSED,
+  too_many_pending_connections: RATE_REFUSED,
+  rate_limited: RATE_REFUSED,
+  invalid_store_key: MISMATCH_REFUSED,
+  site_mismatch: MISMATCH_REFUSED,
+  service_not_enabled: "Commerce is turned off for this store. Turn it on at DinkusKit.com, then press Connect again.",
+  service_cut_off: "DinkusKit.com has cut Commerce off for this store. Contact DinkusKit.",
+  store_suspended: "This store is suspended at DinkusKit.com. Contact DinkusKit.",
+  owner_unavailable: "This store's DinkusKit owner is not available right now. Check Your stores at DinkusKit.com or contact DinkusKit.",
+  merchant_unavailable: "DinkusKit.com is temporarily unavailable. Try again in a moment.",
+};
+const startRefusal = (error: unknown, status: number) =>
+  typeof error === "string" && Object.hasOwn(START_REFUSED, error) ? START_REFUSED[error] : status === 429 ? RATE_REFUSED : FIRST;
 const disconnected = (failure: string): ConnectState => ({ state: "disconnected", failure });
 const pending = (uri: string): ConnectState => ({ state: "pending", uri });
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
@@ -42,7 +67,7 @@ const post = async (ctx: PluginContext, url: string, body: unknown, key?: string
   const response = await ctx.http!.fetch(url, { method: "POST", ...DIRECT,
     headers: { accept: "application/json", "content-type": "application/json", ...(key ? { authorization: "Bearer " + key } : {}) }, body: JSON.stringify(body) });
   const value: unknown = await response.json().catch(() => null);
-  return { ok: response.ok, body: object(value) ? value : {} };
+  return { ok: response.ok, status: response.status, body: object(value) ? value : {} };
 };
 /** Trades the store key for a pass of one scope and reads a DinkusKit.com address with it. A refused trade answers what DinkusKit.com gave as its error. */
 const read = async (ctx: PluginContext, found: { siteId: string; key: string }, scope: string, path: string, token?: string): Promise<{ response?: Response; error?: unknown; token?: string }> => {
@@ -72,7 +97,7 @@ export async function storeKey(ctx: PluginContext): Promise<{ siteId: string; ke
   return found?.state === "connected" && revision ? { siteId: found.siteId, key: found.key, revision } : null;
 }
 
-/** The connection as the Settings page shows it; a waiting Connect is checked on load once its poll interval has passed, or now on Check. */
+/** The connection as the Settings page shows it; a waiting Connect polls immediately on the first load, then honors the poll interval (or checks now on Check). */
 export async function connectState(ctx: PluginContext, check = false): Promise<ConnectState> {
   const { value, revision } = await saved(ctx), flow = value.flow;
   if (!flow) return connected(value) ?? { state: "disconnected" };
@@ -119,15 +144,16 @@ export async function startConnect(ctx: PluginContext): Promise<ConnectState> {
   try {
     answer = await post(ctx, CONNECT, { protocol_version: 2, ...asked, code_challenge_method: "S256" });
   } catch { return disconnected("DinkusKit.com could not be reached. Try again in a moment."); }
-  const { ok, body } = answer, { site_id: siteId, connection_id: connectionId, expires_at: expiresAt, interval } = body;
+  const { ok, status, body } = answer, { site_id: siteId, connection_id: connectionId, expires_at: expiresAt, interval } = body;
+  if (!ok) return disconnected(startRefusal(body.error, status));
   const uri = `${DINKUS}/account/connect?connection_id=${encodeURIComponent(String(connectionId))}`, now = Date.now();
-  if (!ok || body.protocol_version !== 2 || !text(siteId) || !ID.test(siteId) || !text(connectionId) || !text(body.challenge, 512) ||
+  if (body.protocol_version !== 2 || !text(siteId) || !ID.test(siteId) || !text(connectionId) || !text(body.challenge, 512) ||
       typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt > now + 600_000 ||
-      typeof interval !== "number" || !Number.isInteger(interval) || interval < 1 || interval > 60 || body.verification_uri !== uri ||
-      value.siteId && value.siteId !== siteId) return disconnected(FIRST);
+      typeof interval !== "number" || !Number.isInteger(interval) || interval < 1 || interval > 60 || body.verification_uri !== uri) return disconnected(FIRST);
+  if (value.siteId && value.siteId !== siteId) return disconnected(MISMATCH_REFUSED);
   const flowId = random(18);
   // The waiting record goes first, so the flow is never saved without it; the proof route vouches for it only once the flow is saved.
-  await ctx.kv.set(CONTROL(flowId), { flowId, expiresAt, interval, nextPollAt: now + interval * 1000, uri,
+  await ctx.kv.set(CONTROL(flowId), { flowId, expiresAt, interval, nextPollAt: 0, uri,
     receipt: { version: 2, site_id: siteId, connection_id: connectionId, challenge: body.challenge, ...asked, expires_at: expiresAt } } satisfies Control);
   if (!(await write(ctx, revision, { ...value, flow: { id: flowId, verifier } })).applied) {
     await ctx.kv.delete(CONTROL(flowId));
