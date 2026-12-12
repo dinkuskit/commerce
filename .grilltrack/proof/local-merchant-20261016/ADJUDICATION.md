@@ -5,7 +5,7 @@
   tests/docs-only work; no version bump or product change. Local changeset
   checker and public repository audit pass.
 - Review transport: dry exact-tuple materialization validated the pushed tuple;
-  live materialization failed to prepare Spark-2's bundle shelf (`ssh mkdir
+  live materialization failed to prepare the review host's bundle shelf (`ssh mkdir
   failed`). Effective routing and bounded strict probes classified LAN timeout
   and DNS failure from the origin. This is a technical review blocker, not a
   finding on the patch or permission to switch review hosts.

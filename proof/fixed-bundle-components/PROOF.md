@@ -44,8 +44,7 @@ not edited.
 
 ## Evidence
 
-Runtime: Node `v22.23.1` from
-`/Users/bobbybones/.local/share/mise/installs/node/22.23.1/bin`.
+Runtime: Node `v22.23.1` via mise.
 Dependencies installed in this worktree with `npm ci --ignore-scripts`
 (exit `0`). Lockfile unchanged. `better-sqlite3` was not rebuilt; no check
 required the native addon.
@@ -107,7 +106,7 @@ Rejected findings: none. Independent/formal review is not claimed.
 ## Reproduction
 
 ```sh
-export PATH="/Users/bobbybones/.local/share/mise/installs/node/22.23.1/bin:$PATH"
+export PATH="$(mise where node@22.23.1)/bin:$PATH"
 npm ci --ignore-scripts
 npm run build
 npx tsc --noEmit

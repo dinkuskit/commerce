@@ -4,7 +4,7 @@
 - **Decision ID**: `shopper-accounts-v1-20261020`
 - **Decision Branch**: `codex/shopper-accounts-decision-20261020` (`1a0fc40`)
 - **Implementation Branch**: `codex/shopper-accounts-v1-20261020`
-- **Worktree**: `/Users/bobbybones/Developer/worktrees/commerce-shopper-accounts-v1-20261020`
+- **Worktree**: `commerce-shopper-accounts-v1-20261020`
 
 ## Delivered Surface
 
