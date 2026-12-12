@@ -224,6 +224,8 @@ export interface CheckoutAttempt {
   cart: CartLine[];
   /** The saved cart's attributes when this attempt started. */
   attributes?: CartAttributes;
+  /** Reviewed-cart fingerprint frozen with this attempt so active-attempt replay can verify the caller reviewed it. */
+  reviewToken?: string;
   payment: PaymentRequest;
   stock?: StockRequest;
   phase: "reserving" | "paying" | "releasing" | "released" | "paid";

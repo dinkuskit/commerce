@@ -88,10 +88,8 @@ async function freeze(
   }
   const quote = await quoteCatalogBasket(e.catalog, cart.map(catalogItemIdOf), e.availability);
   if (!quote.ok) fail(QUOTE_FAILURES[quote.reason]!);
-  if (reviewToken !== undefined) {
-    const computed = await computeReviewedCartToken(cartVersion ?? null, cart, quote.lines.map(quoted => quoted.unitPrice?.minor));
-    if (reviewToken !== computed) fail("Reviewed cart mismatch");
-  }
+  const reviewedToken = await computeReviewedCartToken(cartVersion ?? null, cart, quote.lines.map(quoted => quoted.unitPrice?.minor));
+  if (reviewToken !== undefined && reviewToken !== reviewedToken) fail("Reviewed cart mismatch");
   const shipsGoods = quote.lines.some(line => line.fulfillment === "physical");
   const contactSnapshot = await captureCheckoutContact(rawContact, e.loadCheckoutContactRequirements, shipsGoods);
   for (const [index, quoted] of quote.lines.entries()) {
@@ -122,6 +120,7 @@ async function freeze(
     attemptId,
     cart,
     contactSnapshot,
+    reviewToken: reviewedToken,
     ...(e.paymentMode ? { paymentMode: e.paymentMode } : {}),
     ...(selections.length ? { variantSelections: selections } : {}),
     payment: createCurrentPaymentRequest({
@@ -179,6 +178,11 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
     fence?.(stored?.record);
     const previous = currentAttempt(stored?.record.attempts);
     if (previous && previous.phase !== "released") {
+      if (reviewToken !== undefined && previous.phase !== "paid" &&
+        reviewToken !== previous.reviewToken &&
+        reviewToken !== await computeReviewedCartToken(stored!.version, previous.payment.lines, previous.payment.lines.map(line => line.unitPrice.minor))) {
+        fail("Reviewed cart mismatch");
+      }
       // Its cart and its add-ons' codes are both frozen.
       if (JSON.stringify(previous.cart) + chosen(previous.addons) !== JSON.stringify(cart) + chosen(requested)) fail("Active checkout cart is frozen");
       return drive(e, cartId, previous.attemptId, true);
