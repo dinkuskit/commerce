@@ -467,6 +467,7 @@ export type GuestCheckoutResult =
       contactRequirements?: { requirePhoneNumber: boolean };
       checkout: GuestCheckoutProjection;
       cart?: { lines: CartLine[]; attributes?: CartAttributes; version: string | null; expiresAt: number };
+      reviewToken?: string;
     }
   | {
       ok: false;

@@ -4,7 +4,20 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { auditRepository, repositoryRoot } from "../scripts/repo-contract.mjs";
+import { auditRepository, checkWorkerBundle, repositoryRoot } from "../scripts/repo-contract.mjs";
+
+test("Workers budget rejects missing, empty and oversized output and accepts the exact byte limit", async t => {
+  const root = await mkdtemp(join(tmpdir(), "commerce-worker-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "plugin.mjs");
+  await assert.rejects(checkWorkerBundle(path), { code: "ENOENT" });
+  await writeFile(path, "");
+  await assert.rejects(checkWorkerBundle(path), /bundle 0 bytes/);
+  await writeFile(path, "é".repeat(65536));
+  assert.equal((await checkWorkerBundle(path)).length, 131072);
+  await writeFile(path, Buffer.alloc(131073));
+  await assert.rejects(checkWorkerBundle(path), /bundle 131073 bytes/);
+});
 
 const requiredPublicFiles = [
   ".gitattributes",

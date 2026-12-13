@@ -2,14 +2,14 @@ import { epochSeconds } from "../../shared/clock.js";
 import { catalogItemIdOf, fieldHasText, isRecord, sortedKeys } from "../../shared/record.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { sha256Hex } from "../../shared/secret.js";
-import { normalizeMoney, parseMinorUnits } from "../catalog/kernel/index.js";
+import { normalizeMoney, parseMinorUnits, type Money } from "../catalog/kernel/index.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
 import { createCurrentPaymentRequest, providerSessionWindowIsValid } from "./payment-window.js";
 import { composeCheckoutPricing, taxAddress } from "./pricing.js";
 import { handOffPaidOrder, type PaidOrderHandoffResult } from "./paid-orders.js";
 import { cut, lineOptions } from "../../shared/line-text.js";
 import { CHECKOUT_PRICING_SCHEMA, CHECKOUT_VARIANT_SELECTION_SCHEMA } from "./types.js";
-import type { AddonAnswer, AddonUse, CartLine, CheckoutAttempt, CheckoutExecution, CheckoutPaymentAssociation, CheckoutRecord, CheckoutLine, CheckoutVariantSelectionSnapshot, PaymentOutcome, PaymentSession, StockRequest } from "./types.js";
+import type { AddonAnswer, AddonUse, CartLine, CheckoutAttempt, CheckoutExecution, CheckoutPaymentAssociation, CheckoutRecord, CheckoutLine, CheckoutVariantSelectionSnapshot, PaymentOutcome, PaymentSession, StockRequest, TrustedShippingConfiguration } from "./types.js";
 import {
   captureCheckoutContact,
   CheckoutContactError,
@@ -27,10 +27,27 @@ export interface ReviewedCartLine {
   quantity: number;
 }
 
+export type ReviewedCartShipping = Pick<TrustedShippingConfiguration, "mode" | "amount" | "freeOver"> & {
+  configurationId?: string;
+  revision?: number;
+};
+
+const moneyMinor = (money: Money | undefined) =>
+  money?.currency === "USD" && typeof money.minor === "string" && UNIT_MINOR_PATTERN.test(money.minor) ? money.minor : "invalid";
+
+function canonicalShipping(shipping: ReviewedCartShipping): string {
+  const id = typeof shipping.configurationId === "string" && shipping.configurationId.trim() ? shipping.configurationId.trim() : null;
+  const rev = typeof shipping.revision === "number" && Number.isSafeInteger(shipping.revision) ? shipping.revision : null;
+  const amount = shipping.amount === undefined ? (shipping.mode === "free" ? "0" : null) : moneyMinor(shipping.amount);
+  const freeOver = shipping.freeOver === undefined ? null : moneyMinor(shipping.freeOver);
+  return JSON.stringify([id, rev, shipping.mode, amount, freeOver]);
+}
+
 export async function computeReviewedCartToken(
   version: string | number | null,
   lines: readonly ReviewedCartLine[],
   unitMinors: readonly (string | undefined)[],
+  shipping?: ReviewedCartShipping | null,
 ): Promise<string> {
   const sorted = lines
     .map((line, index) => ({ line, unit: unitMinors[index] }))
@@ -44,7 +61,8 @@ export async function computeReviewedCartToken(
     else subtotal += BigInt(unit) * BigInt(line.quantity);
     parts.push(`${line.catalogItemId}:${line.quantity}:${unit}`);
   }
-  const canonical = `v2|${version ?? "null"}|USD|${parts.join("|")}|${priced ? subtotal.toString() : "unpriced"}`;
+  const body = `${version ?? "null"}|USD|${parts.join("|")}|${priced ? subtotal.toString() : "unpriced"}`;
+  const canonical = shipping ? `v3|${body}|ship:${canonicalShipping(shipping)}` : `v2|${body}`;
   return `review:${await sha256Hex(canonical)}:${lines.length}`;
 }
 
@@ -88,9 +106,23 @@ async function freeze(
   }
   const quote = await quoteCatalogBasket(e.catalog, cart.map(catalogItemIdOf), e.availability);
   if (!quote.ok) fail(QUOTE_FAILURES[quote.reason]!);
-  const reviewedToken = await computeReviewedCartToken(cartVersion ?? null, cart, quote.lines.map(quoted => quoted.unitPrice?.minor));
-  if (reviewToken !== undefined && reviewToken !== reviewedToken) fail("Reviewed cart mismatch");
   const shipsGoods = quote.lines.some(line => line.fulfillment === "physical");
+  let resolvedShipping: TrustedShippingConfiguration | undefined;
+  let reviewedToken: string | undefined;
+  if (reviewToken !== undefined) {
+    if (shipsGoods && e.pricing) {
+      const config = await e.pricing.resolveShippingConfiguration();
+      if (!config) fail("Pricing configuration unavailable");
+      resolvedShipping = structuredClone(config);
+    }
+    reviewedToken = await computeReviewedCartToken(
+      cartVersion ?? null,
+      cart,
+      quote.lines.map(quoted => quoted.unitPrice?.minor),
+      resolvedShipping,
+    );
+    if (reviewToken !== reviewedToken) fail("Reviewed cart mismatch");
+  }
   const contactSnapshot = await captureCheckoutContact(rawContact, e.loadCheckoutContactRequirements, shipsGoods);
   for (const [index, quoted] of quote.lines.entries()) {
     const line = cart[index];
@@ -112,8 +144,19 @@ async function freeze(
     }
   }
   const { delivery, billing } = contactSnapshot.contact;
-  const pricing = e.pricing ? await composeCheckoutPricing(lines, e, shipsGoods, addons, taxAddress(delivery ?? billing))
+  if (!resolvedShipping && shipsGoods && e.pricing) {
+    const config = await e.pricing.resolveShippingConfiguration();
+    if (!config) fail("Pricing configuration unavailable");
+    resolvedShipping = structuredClone(config);
+  }
+  const pricing = e.pricing ? await composeCheckoutPricing(lines, e, shipsGoods, addons, taxAddress(delivery ?? billing), resolvedShipping)
     : addons ? fail("Pricing composition is unavailable") : undefined;
+  reviewedToken ??= await computeReviewedCartToken(
+    cartVersion ?? null,
+    cart,
+    quote.lines.map(quoted => quoted.unitPrice?.minor),
+    resolvedShipping,
+  );
   const minor = lines.reduce((sum, line) => sum + parseMinorUnits(line.unitPrice.minor) * BigInt(line.quantity), 0n).toString();
   const total = pricing?.finalTotal ?? normalizeMoney({ currency: "USD", minor });
   return {
@@ -178,10 +221,23 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
     fence?.(stored?.record);
     const previous = currentAttempt(stored?.record.attempts);
     if (previous && previous.phase !== "released") {
-      if (reviewToken !== undefined && previous.phase !== "paid" &&
-        reviewToken !== previous.reviewToken &&
-        reviewToken !== await computeReviewedCartToken(stored!.version, previous.payment.lines, previous.payment.lines.map(line => line.unitPrice.minor))) {
-        fail("Reviewed cart mismatch");
+      if (reviewToken !== undefined && previous.phase !== "paid" && reviewToken !== previous.reviewToken) {
+        const frozenShip = previous.payment.pricing?.shipping;
+        let replayShipping: ReviewedCartShipping | undefined;
+        if (frozenShip && frozenShip.configurationId !== "not-shipped") {
+          const currentShip = e.pricing ? await e.pricing.resolveShippingConfiguration() : null;
+          replayShipping = currentShip &&
+            currentShip.configurationId.trim() === frozenShip.configurationId &&
+            currentShip.revision === frozenShip.revision &&
+            (currentShip.mode === frozenShip.mode
+              ? frozenShip.mode !== "flat" || frozenShip.charge.minor === currentShip.amount?.minor
+              : frozenShip.mode === "free" && frozenShip.charge.minor === "0" && Boolean(currentShip.freeOver || previous.addons?.length))
+            ? currentShip
+            : { configurationId: frozenShip.configurationId, revision: frozenShip.revision, mode: frozenShip.mode, ...(frozenShip.mode === "flat" ? { amount: frozenShip.charge } : {}) };
+        }
+        if (reviewToken !== await computeReviewedCartToken(stored!.version, previous.payment.lines, previous.payment.lines.map(line => line.unitPrice.minor), replayShipping)) {
+          fail("Reviewed cart mismatch");
+        }
       }
       // Its cart and its add-ons' codes are both frozen.
       if (JSON.stringify(previous.cart) + chosen(previous.addons) !== JSON.stringify(cart) + chosen(requested)) fail("Active checkout cart is frozen");

@@ -65,12 +65,13 @@ export async function composeCheckoutPricing(
   shipsGoods = true,
   addons: readonly AddonAnswer[] = [],
   to?: string,
+  resolvedShipping?: TrustedShippingConfiguration,
 ): Promise<CheckoutPricingSnapshot> {
   const pricing = execution.pricing;
   if (!pricing) fail("Pricing composition is unavailable");
   // A checkout with nothing physical ships nothing: it pays no shipping, and the store's shipping
   // configuration is neither read nor needed (checkout-digital-only-no-shipping-20261031, issue 302).
-  const config = shipsGoods ? await pricing.resolveShippingConfiguration() : NOT_SHIPPED;
+  const config = shipsGoods ? (resolvedShipping ?? await pricing.resolveShippingConfiguration()) : NOT_SHIPPED;
   if (!config) fail("Pricing configuration unavailable");
   const taxed = addons.some(answer => answer.to !== undefined);
   const pricingLines: CheckoutPricingLine[] = lines.map((line, index) => {

@@ -1,0 +1,60 @@
+id: no-explicit-any
+language: TypeScript
+severity: error
+message: Narrow unknown values instead of using an explicit any.
+rule:
+  kind: predefined_type
+  regex: ^any$
+---
+id: no-empty-catch
+language: TypeScript
+severity: error
+message: Handle the failure or propagate it.
+rule:
+  kind: catch_clause
+  has:
+    field: body
+    regex: '^\{\s*\}$'
+  # An optional page refresh hook is best effort.
+  not:
+    inside:
+      pattern: 'try { await $SERVICES.wakes?.(); } catch {}'
+---
+id: no-root-classifier
+language: TypeScript
+severity: error
+message: Compare exact routes or match a segment, not the root prefix.
+rule:
+  pattern: $PATH.startsWith($ROOT)
+constraints:
+  PATH:
+    regex: '(^|\.)(path|pathname|url)$'
+  ROOT:
+    regex: ^["'`]/["'`]$
+---
+id: no-paid-cart-retry
+language: TypeScript
+severity: error
+message: Check for a paid sibling before creating a session in a retry loop.
+rule:
+  any:
+    - pattern: $PROVIDER.ensureSession($$$ARGS)
+    - pattern: ensureSession($$$ARGS)
+  inside:
+    any:
+      - kind: for_statement
+      - kind: for_in_statement
+      - kind: while_statement
+      - kind: do_statement
+    stopBy: end
+  not:
+    inside:
+      any:
+        - pattern: 'if (!paidSibling) $BODY'
+        - pattern: 'if (!hasPaidSibling) $BODY'
+        - pattern: 'if (!paidSibling && $CHECK) $BODY'
+        - pattern: 'if (!hasPaidSibling && $CHECK) $BODY'
+        - kind: else_clause
+          inside:
+            pattern: 'if (supersededBy) { $$$STOP } else { $$$BODY }'
+      stopBy: end
