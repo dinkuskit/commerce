@@ -291,6 +291,91 @@ for (const [door, doorLabel] of [[false, GUEST_CHECKOUT_START_ROUTE], [true, CHE
     assert.equal(g.synth.counts().paymentCreates, 0);
   });
 
+  test(`active checkout replay rejects stale reviewToken, replays matching and omitted tokens on ${doorLabel}`, async (t) => {
+    const f = await setup(t);
+    const saved1 = await f.cart({ version: null, lines: [{ catalogItemId: "hat", quantity: 10 }] });
+    assert.equal(saved1.ok, true);
+    const staleTab1 = await tokenFor(saved1.cart.version, saved1.cart.lines);
+    const saved2 = await f.cart({ version: saved1.cart.version, lines: [{ catalogItemId: "hat", quantity: 20 }] });
+    assert.equal(saved2.ok, true);
+    const tab2Token = await tokenFor(saved2.cart.version, saved2.cart.lines);
+
+    const started = await f.start({ contact, reviewToken: tab2Token }, door);
+    assert.equal(started.ok, true, JSON.stringify(started));
+    assert.equal(started.checkout.total.minor, "5000");
+    assert.ok(started.checkout.redirectUrl);
+    assert.equal(f.synth.counts().paymentCreates, 1);
+
+    // Stale Tab 1 ($25 token) must be rejected without returning the $50 redirect or mutating the active attempt.
+    const rejected = await f.start({ contact, reviewToken: staleTab1 }, door);
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error.code, "REVIEWED_CART_MISMATCH");
+    assert.equal(rejected.error.message, REVIEWED_CART_MISMATCH_MESSAGE);
+    assert.equal(new GuestCheckoutError(rejected.error.code).status, 409);
+    assert.equal("checkout" in rejected, false);
+    assert.equal(f.synth.counts().paymentCreates, 1);
+    const intact = await attempts(f);
+    assert.equal(intact.all.length, 1);
+    assert.equal(intact.all[0].attemptId, started.checkout.attemptId);
+    assert.equal(intact.all[0].phase, "paying");
+    assert.equal(intact.all[0].session?.redirectUrl, started.checkout.redirectUrl);
+
+    // Fresh Tab 2 same-tab retry with the token that started the active attempt replays cleanly.
+    const sameTabRetry = await f.start({ contact, reviewToken: tab2Token }, door);
+    assert.equal(sameTabRetry.ok, true, JSON.stringify(sameTabRetry));
+    assert.equal(sameTabRetry.checkout.attemptId, started.checkout.attemptId);
+    assert.equal(sameTabRetry.checkout.redirectUrl, started.checkout.redirectUrl);
+    assert.equal(sameTabRetry.checkout.total.minor, "5000");
+    assert.equal(f.synth.sessions.size, 1);
+
+    // Reloaded Tab 1 reviews the $50 cart at the current version and replays cleanly.
+    const reloaded = await f.cart();
+    assert.equal(reloaded.ok, true);
+    const refreshedToken = await tokenFor(reloaded.cart.version, reloaded.cart.lines);
+    assert.notEqual(refreshedToken, staleTab1);
+    assert.notEqual(refreshedToken, tab2Token);
+    const reloadedReplay = await f.start({ contact, reviewToken: refreshedToken }, door);
+    assert.equal(reloadedReplay.ok, true, JSON.stringify(reloadedReplay));
+    assert.equal(reloadedReplay.checkout.attemptId, started.checkout.attemptId);
+    assert.equal(reloadedReplay.checkout.redirectUrl, started.checkout.redirectUrl);
+    assert.equal(reloadedReplay.checkout.total.minor, "5000");
+    assert.equal(f.synth.sessions.size, 1);
+
+    // Same-tab idempotent retry without reviewToken preserves pre-upgrade replay behavior.
+    const omittedReplay = await f.start({ contact }, door);
+    assert.equal(omittedReplay.ok, true, JSON.stringify(omittedReplay));
+    assert.equal(omittedReplay.checkout.attemptId, started.checkout.attemptId);
+    assert.equal(omittedReplay.checkout.redirectUrl, started.checkout.redirectUrl);
+    assert.equal(omittedReplay.checkout.total.minor, "5000");
+    assert.equal(f.synth.sessions.size, 1);
+  });
+
+  test(`already-paid attempt replay keeps returning the receipt on ${doorLabel}`, async (t) => {
+    const f = await setup(t);
+    const saved1 = await f.cart({ version: null, lines: [{ catalogItemId: "paid9", quantity: 1 }, { catalogItemId: "east", quantity: 1 }] });
+    assert.equal(saved1.ok, true);
+    const stale = await tokenFor(saved1.cart.version, saved1.cart.lines);
+    const saved2 = await f.cart({ version: saved1.cart.version, lines: [{ catalogItemId: "east", quantity: 1 }] });
+    assert.equal(saved2.ok, true);
+    const fresh = await tokenFor(saved2.cart.version, saved2.cart.lines);
+    const paid = await f.start({ contact, reviewToken: fresh }, door);
+    assert.equal(paid.ok, true, JSON.stringify(paid));
+    assert.equal(paid.checkout.state, "paid");
+    assert.equal(paid.checkout.redirectUrl, null);
+    assert.ok(paid.checkout.order);
+
+    for (const input of [{ contact, reviewToken: stale }, { contact, reviewToken: fresh }, { contact }]) {
+      const replayed = await f.start(input, door);
+      assert.equal(replayed.ok, true, JSON.stringify(replayed));
+      assert.equal(replayed.checkout.state, "paid");
+      assert.equal(replayed.checkout.redirectUrl, null);
+      assert.equal(replayed.checkout.order?.orderId, paid.checkout.order.orderId);
+    }
+    const seen = await attempts(f);
+    assert.equal(seen.all.length, 1);
+    assert.equal(seen.orders.length, 1);
+  });
+
   test(`malformed token is rejected before freeze on ${doorLabel}`, async (t) => {
     for (const reviewToken of ["", " ", "review:123", "review:0123abcd:1", `review:${"Z".repeat(64)}:1`, 42, null]) {
       const f = await setup(t);
@@ -388,6 +473,101 @@ test("orchestrate freeze rejects a stale token before any payment session", asyn
   const started = await startCheckout(state.execution, "review-cart", withSyntheticCheckoutContact({ lines: cart }), undefined, false, undefined, undefined, matching);
   assert.equal(started.phase, "paying");
   assert.equal(state.sessions.size, 1);
+});
+
+test("native checkout/guest/start route rejects stale reviewToken during active checkout replay with HTTP 409 then replays after refresh", async (t) => {
+  const f = await setup(t);
+  const plugin = injectedPluginRoutes(f.synth.host);
+  const prepared = await prepareGuest(plugin.routes[GUEST_CHECKOUT_PREPARE_ROUTE], f.storage);
+  const capability = prepared.capability.capability;
+  const saved1 = await invokeGuest(
+    plugin.routes[GUEST_CHECKOUT_CART_ROUTE],
+    f.storage,
+    { version: null, lines: [{ catalogItemId: "hat", quantity: 10 }] },
+    { capability, route: GUEST_CHECKOUT_CART_ROUTE },
+  );
+  const stale = await tokenFor(saved1.cart.version, saved1.cart.lines);
+  const saved2 = await invokeGuest(
+    plugin.routes[GUEST_CHECKOUT_CART_ROUTE],
+    f.storage,
+    { version: saved1.cart.version, lines: [{ catalogItemId: "hat", quantity: 20 }] },
+    { capability, route: GUEST_CHECKOUT_CART_ROUTE },
+  );
+  const tab2Token = await tokenFor(saved2.cart.version, saved2.cart.lines);
+  const started = await invokeGuest(
+    plugin.routes[GUEST_CHECKOUT_START_ROUTE],
+    f.storage,
+    { contact, reviewToken: tab2Token },
+    { capability, route: GUEST_CHECKOUT_START_ROUTE },
+  );
+  assert.equal(started.ok, true);
+  assert.equal(started.checkout.total.minor, "5000");
+  assert.ok(started.checkout.redirectUrl);
+
+  await assert.rejects(
+    invokeGuest(
+      plugin.routes[GUEST_CHECKOUT_START_ROUTE],
+      f.storage,
+      { contact, reviewToken: stale },
+      { capability, route: GUEST_CHECKOUT_START_ROUTE },
+    ),
+    (error) => error instanceof PluginRouteError
+      && error.status === 409
+      && error.code === "REVIEWED_CART_MISMATCH"
+      && error.message === REVIEWED_CART_MISMATCH_MESSAGE,
+  );
+  assert.equal(f.synth.counts().paymentCreates, 1);
+
+  const reloaded = await invokeGuest(
+    plugin.routes[GUEST_CHECKOUT_CART_ROUTE],
+    f.storage,
+    {},
+    { capability, route: GUEST_CHECKOUT_CART_ROUTE },
+  );
+  const fresh = await tokenFor(reloaded.cart.version, reloaded.cart.lines);
+  const replayed = await invokeGuest(
+    plugin.routes[GUEST_CHECKOUT_START_ROUTE],
+    f.storage,
+    { contact, reviewToken: fresh },
+    { capability, route: GUEST_CHECKOUT_START_ROUTE },
+  );
+  assert.equal(replayed.ok, true);
+  assert.equal(replayed.checkout.attemptId, started.checkout.attemptId);
+  assert.equal(replayed.checkout.redirectUrl, started.checkout.redirectUrl);
+  assert.equal(f.synth.sessions.size, 1);
+});
+
+test("legacy active attempt without stored reviewToken still rejects stale token and replays refreshed token", async (t) => {
+  const f = await setup(t);
+  const saved1 = await f.cart({ version: null, lines: [{ catalogItemId: "hat", quantity: 10 }] });
+  assert.equal(saved1.ok, true);
+  const stale = await tokenFor(saved1.cart.version, saved1.cart.lines);
+  const saved2 = await f.cart({ version: saved1.cart.version, lines: [{ catalogItemId: "hat", quantity: 20 }] });
+  assert.equal(saved2.ok, true);
+  const started = await f.start({ contact });
+  assert.equal(started.ok, true);
+  assert.equal(started.checkout.total.minor, "5000");
+
+  // Simulate an active attempt written before reviewToken was persisted on CheckoutAttempt.
+  const row = (await f.storage[CHECKOUT_COLLECTION].query({ limit: 5 })).items[0];
+  const versioned = await f.storage[CHECKOUT_COLLECTION].getVersioned(row.id);
+  const legacyAttempts = versioned.value.attempts.map(({ reviewToken: _omitted, ...rest }) => rest);
+  const updated = await f.storage[CHECKOUT_COLLECTION].compareAndSet(row.id, versioned.revision, {
+    ...versioned.value,
+    attempts: legacyAttempts,
+  });
+  assert.equal(updated.applied, true);
+
+  const rejected = await f.start({ contact, reviewToken: stale });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.error.code, "REVIEWED_CART_MISMATCH");
+
+  const reloaded = await f.cart();
+  const fresh = await tokenFor(reloaded.cart.version, reloaded.cart.lines);
+  const replayed = await f.start({ contact, reviewToken: fresh });
+  assert.equal(replayed.ok, true, JSON.stringify(replayed));
+  assert.equal(replayed.checkout.attemptId, started.checkout.attemptId);
+  assert.equal(replayed.checkout.redirectUrl, started.checkout.redirectUrl);
 });
 
 const physicalContact = {
@@ -585,4 +765,182 @@ test("missing shipping config on a physical cart omits cart reviewToken and refu
   assert.equal(rejected.error.code, "UNAVAILABLE");
   assert.equal(f.synth.counts().paymentCreates, 0);
   assert.equal((await attempts(f)).all.length, 0);
+});
+
+test("physical active checkout replay validates v3 shipping reviewToken (including freeOver and legacy attempts without stored reviewToken)", async (t) => {
+  const shipping = {
+    configurationId: "ship-1",
+    revision: 1,
+    mode: "flat",
+    amount: { currency: "USD", minor: "700" },
+    freeOver: { currency: "USD", minor: "1500" },
+  };
+  const f = await setupPriced(t, shipping);
+  const saved1 = await f.cart({ version: null, lines: [{ catalogItemId: "paid9", quantity: 1 }] });
+  assert.equal(saved1.ok, true);
+  const staleTab1 = saved1.reviewToken;
+  const saved2 = await f.cart({ version: saved1.cart.version, lines: [{ catalogItemId: "paid9", quantity: 2 }] });
+  assert.equal(saved2.ok, true);
+  const tab2Token = saved2.reviewToken;
+
+  const started = await f.start({ contact: physicalContact, reviewToken: tab2Token });
+  assert.equal(started.ok, true, JSON.stringify(started));
+  assert.equal(started.checkout.pricing.shipping.charge.minor, "0");
+  assert.equal(started.checkout.total.minor, "1800");
+  assert.equal(f.synth.counts().paymentCreates, 1);
+
+  // Stale Tab 1 token ($9 + $7 shipping) and stale v2 token (no shipping) are both rejected.
+  for (const badToken of [staleTab1, await tokenFor(saved2.cart.version, saved2.cart.lines)]) {
+    const rejected = await f.start({ contact: physicalContact, reviewToken: badToken });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error.code, "REVIEWED_CART_MISMATCH");
+  }
+  assert.equal(f.synth.counts().paymentCreates, 1);
+
+  // Same-tab retry with Tab 2's v3 token replays cleanly.
+  const sameTab = await f.start({ contact: physicalContact, reviewToken: tab2Token });
+  assert.equal(sameTab.ok, true, JSON.stringify(sameTab));
+  assert.equal(sameTab.checkout.attemptId, started.checkout.attemptId);
+  assert.equal(sameTab.checkout.redirectUrl, started.checkout.redirectUrl);
+
+  // Reloaded Tab 1 gets a fresh v3 reviewToken from checkout/guest/cart and replays cleanly (even with freeOver).
+  const reloaded = await f.cart();
+  assert.equal(reloaded.ok, true);
+  assert.equal(REVIEW_TOKEN_PATTERN.test(reloaded.reviewToken), true);
+  const reloadedReplay = await f.start({ contact: physicalContact, reviewToken: reloaded.reviewToken });
+  assert.equal(reloadedReplay.ok, true, JSON.stringify(reloadedReplay));
+  assert.equal(reloadedReplay.checkout.attemptId, started.checkout.attemptId);
+  assert.equal(reloadedReplay.checkout.redirectUrl, started.checkout.redirectUrl);
+
+  // Legacy pre-upgrade physical attempt without stored attempt.reviewToken still rejects v2/stale and replays v3.
+  const row = (await f.storage[CHECKOUT_COLLECTION].query({ limit: 5 })).items[0];
+  const versioned = await f.storage[CHECKOUT_COLLECTION].getVersioned(row.id);
+  const legacyAttempts = versioned.value.attempts.map(({ reviewToken: _omitted, ...rest }) => rest);
+  const updated = await f.storage[CHECKOUT_COLLECTION].compareAndSet(row.id, versioned.revision, {
+    ...versioned.value,
+    attempts: legacyAttempts,
+  });
+  assert.equal(updated.applied, true);
+
+  const legacyReloaded = await f.cart();
+  const legacyV2 = await tokenFor(legacyReloaded.cart.version, legacyReloaded.cart.lines);
+  const legacyRejected = await f.start({ contact: physicalContact, reviewToken: legacyV2 });
+  assert.equal(legacyRejected.ok, false);
+  assert.equal(legacyRejected.error.code, "REVIEWED_CART_MISMATCH");
+
+  const legacyReplayed = await f.start({ contact: physicalContact, reviewToken: legacyReloaded.reviewToken });
+  assert.equal(legacyReplayed.ok, true, JSON.stringify(legacyReplayed));
+  assert.equal(legacyReplayed.checkout.attemptId, started.checkout.attemptId);
+  assert.equal(legacyReplayed.checkout.redirectUrl, started.checkout.redirectUrl);
+  assert.equal(f.synth.sessions.size, 1);
+});
+
+test("digital-only active checkout replay never reads shipping configuration", async (t) => {
+  const f = await setupPriced(t, { configurationId: "ship-1", revision: 1, mode: "flat", amount: { currency: "USD", minor: "500" } });
+  const saved1 = await f.cart({ version: null, lines: [{ catalogItemId: "hat", quantity: 1 }] });
+  const stale = saved1.reviewToken;
+  const saved2 = await f.cart({ version: saved1.cart.version, lines: [{ catalogItemId: "hat", quantity: 2 }] });
+  const started = await f.start({ contact, reviewToken: saved2.reviewToken });
+  assert.equal(started.ok, true, JSON.stringify(started));
+  assert.equal(f.shippingReads(), 0);
+
+  const rejected = await f.start({ contact, reviewToken: stale });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.error.code, "REVIEWED_CART_MISMATCH");
+  assert.equal(f.shippingReads(), 0);
+
+  const reloaded = await f.cart();
+  const replayed = await f.start({ contact, reviewToken: reloaded.reviewToken });
+  assert.equal(replayed.ok, true, JSON.stringify(replayed));
+  assert.equal(replayed.checkout.attemptId, started.checkout.attemptId);
+  assert.equal(f.shippingReads(), 0);
+});
+
+test("shipping change while unpaid physical checkout is active: reloaded cart token matches frozen attempt while stale tab stays rejected", async (t) => {
+  for (const stripStoredToken of [false, true]) {
+    const f = await setupPriced(t, { configurationId: "ship-1", revision: 1, mode: "flat", amount: { currency: "USD", minor: "500" } });
+    const saved1 = await f.cart({ version: null, lines: [{ catalogItemId: "paid9", quantity: 1 }] });
+    assert.equal(saved1.ok, true);
+    const staleTab1 = saved1.reviewToken;
+    const saved2 = await f.cart({ version: saved1.cart.version, lines: [{ catalogItemId: "paid9", quantity: 2 }] });
+    assert.equal(saved2.ok, true);
+
+    const started = await f.start({ contact: physicalContact, reviewToken: saved2.reviewToken });
+    assert.equal(started.ok, true, JSON.stringify(started));
+    assert.equal(started.checkout.pricing.shipping.charge.minor, "500");
+    assert.equal(started.checkout.total.minor, "2300");
+    assert.equal(f.synth.counts().paymentCreates, 1);
+
+    if (stripStoredToken) {
+      const row = (await f.storage[CHECKOUT_COLLECTION].query({ limit: 5 })).items[0];
+      const versioned = await f.storage[CHECKOUT_COLLECTION].getVersioned(row.id);
+      const legacyAttempts = versioned.value.attempts.map(({ reviewToken: _omitted, ...rest }) => rest);
+      assert.equal((await f.storage[CHECKOUT_COLLECTION].compareAndSet(row.id, versioned.revision, { ...versioned.value, attempts: legacyAttempts })).applied, true);
+    }
+
+    // Merchant raises shipping from rev 1 ($5) to rev 2 ($15) while the unpaid checkout is still active.
+    f.setShipping({ configurationId: "ship-1", revision: 2, mode: "flat", amount: { currency: "USD", minor: "1500" } });
+
+    const rejected = await f.start({ contact: physicalContact, reviewToken: staleTab1 });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error.code, "REVIEWED_CART_MISMATCH");
+    assert.equal(new GuestCheckoutError(rejected.error.code).status, 409);
+    assert.equal(f.synth.counts().paymentCreates, 1);
+
+    // Reloading checkout/guest/cart returns a token bound to the frozen active checkout, so start replays cleanly.
+    const reloaded = await f.cart();
+    assert.equal(reloaded.ok, true);
+    assert.equal(REVIEW_TOKEN_PATTERN.test(reloaded.reviewToken), true);
+    const replayed = await f.start({ contact: physicalContact, reviewToken: reloaded.reviewToken });
+    assert.equal(replayed.ok, true, `stripStoredToken=${stripStoredToken}: ${JSON.stringify(replayed)}`);
+    assert.equal(replayed.checkout.attemptId, started.checkout.attemptId);
+    assert.equal(replayed.checkout.redirectUrl, started.checkout.redirectUrl);
+    assert.equal(replayed.checkout.pricing.shipping.charge.minor, "500");
+    assert.equal(replayed.checkout.total.minor, "2300");
+    assert.equal(f.synth.sessions.size, 1);
+  }
+});
+
+test("catalog price change while unpaid checkout is active: reloaded cart token matches frozen attempt while stale tab stays rejected", async (t) => {
+  for (const stripStoredToken of [false, true]) {
+    const f = await setupPriced(t, { configurationId: "ship-1", revision: 1, mode: "flat", amount: { currency: "USD", minor: "500" } });
+    const saved1 = await f.cart({ version: null, lines: [{ catalogItemId: "paid9", quantity: 1 }] });
+    assert.equal(saved1.ok, true);
+    const staleTab1 = saved1.reviewToken;
+    const saved2 = await f.cart({ version: saved1.cart.version, lines: [{ catalogItemId: "paid9", quantity: 2 }] });
+    assert.equal(saved2.ok, true);
+
+    const started = await f.start({ contact: physicalContact, reviewToken: saved2.reviewToken });
+    assert.equal(started.ok, true, JSON.stringify(started));
+    assert.equal(started.checkout.total.minor, "2300");
+    assert.equal(f.synth.counts().paymentCreates, 1);
+
+    if (stripStoredToken) {
+      const row = (await f.storage[CHECKOUT_COLLECTION].query({ limit: 5 })).items[0];
+      const versioned = await f.storage[CHECKOUT_COLLECTION].getVersioned(row.id);
+      const legacyAttempts = versioned.value.attempts.map(({ reviewToken: _omitted, ...rest }) => rest);
+      assert.equal((await f.storage[CHECKOUT_COLLECTION].compareAndSet(row.id, versioned.revision, { ...versioned.value, attempts: legacyAttempts })).applied, true);
+    }
+
+    // Merchant raises catalog price of paid9 from $9 to $25 while the unpaid checkout is still active.
+    const existingPrice = await f.storage.catalogPrices.get("paid9");
+    await f.storage.catalogPrices.put("paid9", { ...existingPrice, regular: { currency: "USD", minor: "2500" } });
+
+    const rejected = await f.start({ contact: physicalContact, reviewToken: staleTab1 });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error.code, "REVIEWED_CART_MISMATCH");
+    assert.equal(new GuestCheckoutError(rejected.error.code).status, 409);
+    assert.equal(f.synth.counts().paymentCreates, 1);
+
+    // Reloading checkout/guest/cart returns a token bound to the frozen $9 unit price, so start replays cleanly.
+    const reloaded = await f.cart();
+    assert.equal(reloaded.ok, true);
+    assert.equal(REVIEW_TOKEN_PATTERN.test(reloaded.reviewToken), true);
+    const replayed = await f.start({ contact: physicalContact, reviewToken: reloaded.reviewToken });
+    assert.equal(replayed.ok, true, `stripStoredToken=${stripStoredToken}: ${JSON.stringify(replayed)}`);
+    assert.equal(replayed.checkout.attemptId, started.checkout.attemptId);
+    assert.equal(replayed.checkout.redirectUrl, started.checkout.redirectUrl);
+    assert.equal(replayed.checkout.total.minor, "2300");
+    assert.equal(f.synth.sessions.size, 1);
+  }
 });
