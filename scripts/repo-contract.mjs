@@ -5,6 +5,17 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 export const repositoryRoot = join(here, "..");
 
+// The Registry per-file ceiling is tighter than the Workers upload limit.
+export const workerBudget = 128 * 1024;
+
+export async function checkWorkerBundle(path) {
+  const bytes = await readFile(path);
+  if (!bytes.length || bytes.length > workerBudget) {
+    throw new Error(`${path}: Workers bundle ${bytes.length} bytes, expected 1..${workerBudget}`);
+  }
+  return bytes;
+}
+
 const requiredRootFiles = [
   ".gitattributes",
   ".gitignore",

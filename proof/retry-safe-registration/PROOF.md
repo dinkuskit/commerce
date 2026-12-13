@@ -71,7 +71,7 @@ Additional integrity commands:
 ```text
 sha256sum -c proof/retry-safe-registration/source-manifest.sha256
 git diff --check
-python3 /home/smoky/.codex/skills/grilltrack/scripts/grilltrack_ledger.py --project . validate
+./scripts/grilltrack --project . validate
 ```
 
 ## Runtime behavior

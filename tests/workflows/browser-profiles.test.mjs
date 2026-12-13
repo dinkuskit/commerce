@@ -110,7 +110,7 @@ for (const mode of ["storefront", "core", "full"]) {
 test("canonical full still includes every gate by default and with an empty override", posix, (t) => {
   const run = gateFixture(t);
   const expected = [
-    "run typecheck", "run test:unit", "run audit:repo", "run test:integration",
+    "run typecheck", "run test:unit", "run audit:repo", "run verify:spec", "run test:integration",
     "run build", "run test:sandbox", "run build", "run test:sandbox:orders",
     "run test:consumer:package", "run test:settings",
   ];
@@ -126,7 +126,7 @@ test("quick checks ignore the browser-only override and unsupported modes remain
   const run = gateFixture(t);
   const quick = run("quick", "sandbox");
   assert.equal(quick.status, 0, quick.stderr);
-  assert.deepEqual(quick.calls, ["run typecheck", "run test:unit", "run audit:repo"]);
+  assert.deepEqual(quick.calls, ["run typecheck", "run test:unit", "run audit:repo", "run verify:spec"]);
   const invalid = run("unsupported", "sandbox");
   assert.equal(invalid.status, 64);
   assert.deepEqual(invalid.calls, []);
