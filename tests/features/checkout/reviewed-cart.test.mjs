@@ -855,3 +855,92 @@ test("digital-only active checkout replay never reads shipping configuration", a
   assert.equal(replayed.checkout.attemptId, started.checkout.attemptId);
   assert.equal(f.shippingReads(), 0);
 });
+
+test("shipping change while unpaid physical checkout is active: reloaded cart token matches frozen attempt while stale tab stays rejected", async (t) => {
+  for (const stripStoredToken of [false, true]) {
+    const f = await setupPriced(t, { configurationId: "ship-1", revision: 1, mode: "flat", amount: { currency: "USD", minor: "500" } });
+    const saved1 = await f.cart({ version: null, lines: [{ catalogItemId: "paid9", quantity: 1 }] });
+    assert.equal(saved1.ok, true);
+    const staleTab1 = saved1.reviewToken;
+    const saved2 = await f.cart({ version: saved1.cart.version, lines: [{ catalogItemId: "paid9", quantity: 2 }] });
+    assert.equal(saved2.ok, true);
+
+    const started = await f.start({ contact: physicalContact, reviewToken: saved2.reviewToken });
+    assert.equal(started.ok, true, JSON.stringify(started));
+    assert.equal(started.checkout.pricing.shipping.charge.minor, "500");
+    assert.equal(started.checkout.total.minor, "2300");
+    assert.equal(f.synth.counts().paymentCreates, 1);
+
+    if (stripStoredToken) {
+      const row = (await f.storage[CHECKOUT_COLLECTION].query({ limit: 5 })).items[0];
+      const versioned = await f.storage[CHECKOUT_COLLECTION].getVersioned(row.id);
+      const legacyAttempts = versioned.value.attempts.map(({ reviewToken: _omitted, ...rest }) => rest);
+      assert.equal((await f.storage[CHECKOUT_COLLECTION].compareAndSet(row.id, versioned.revision, { ...versioned.value, attempts: legacyAttempts })).applied, true);
+    }
+
+    // Merchant raises shipping from rev 1 ($5) to rev 2 ($15) while the unpaid checkout is still active.
+    f.setShipping({ configurationId: "ship-1", revision: 2, mode: "flat", amount: { currency: "USD", minor: "1500" } });
+
+    const rejected = await f.start({ contact: physicalContact, reviewToken: staleTab1 });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error.code, "REVIEWED_CART_MISMATCH");
+    assert.equal(new GuestCheckoutError(rejected.error.code).status, 409);
+    assert.equal(f.synth.counts().paymentCreates, 1);
+
+    // Reloading checkout/guest/cart returns a token bound to the frozen active checkout, so start replays cleanly.
+    const reloaded = await f.cart();
+    assert.equal(reloaded.ok, true);
+    assert.equal(REVIEW_TOKEN_PATTERN.test(reloaded.reviewToken), true);
+    const replayed = await f.start({ contact: physicalContact, reviewToken: reloaded.reviewToken });
+    assert.equal(replayed.ok, true, `stripStoredToken=${stripStoredToken}: ${JSON.stringify(replayed)}`);
+    assert.equal(replayed.checkout.attemptId, started.checkout.attemptId);
+    assert.equal(replayed.checkout.redirectUrl, started.checkout.redirectUrl);
+    assert.equal(replayed.checkout.pricing.shipping.charge.minor, "500");
+    assert.equal(replayed.checkout.total.minor, "2300");
+    assert.equal(f.synth.sessions.size, 1);
+  }
+});
+
+test("catalog price change while unpaid checkout is active: reloaded cart token matches frozen attempt while stale tab stays rejected", async (t) => {
+  for (const stripStoredToken of [false, true]) {
+    const f = await setupPriced(t, { configurationId: "ship-1", revision: 1, mode: "flat", amount: { currency: "USD", minor: "500" } });
+    const saved1 = await f.cart({ version: null, lines: [{ catalogItemId: "paid9", quantity: 1 }] });
+    assert.equal(saved1.ok, true);
+    const staleTab1 = saved1.reviewToken;
+    const saved2 = await f.cart({ version: saved1.cart.version, lines: [{ catalogItemId: "paid9", quantity: 2 }] });
+    assert.equal(saved2.ok, true);
+
+    const started = await f.start({ contact: physicalContact, reviewToken: saved2.reviewToken });
+    assert.equal(started.ok, true, JSON.stringify(started));
+    assert.equal(started.checkout.total.minor, "2300");
+    assert.equal(f.synth.counts().paymentCreates, 1);
+
+    if (stripStoredToken) {
+      const row = (await f.storage[CHECKOUT_COLLECTION].query({ limit: 5 })).items[0];
+      const versioned = await f.storage[CHECKOUT_COLLECTION].getVersioned(row.id);
+      const legacyAttempts = versioned.value.attempts.map(({ reviewToken: _omitted, ...rest }) => rest);
+      assert.equal((await f.storage[CHECKOUT_COLLECTION].compareAndSet(row.id, versioned.revision, { ...versioned.value, attempts: legacyAttempts })).applied, true);
+    }
+
+    // Merchant raises catalog price of paid9 from $9 to $25 while the unpaid checkout is still active.
+    const existingPrice = await f.storage.catalogPrices.get("paid9");
+    await f.storage.catalogPrices.put("paid9", { ...existingPrice, regular: { currency: "USD", minor: "2500" } });
+
+    const rejected = await f.start({ contact: physicalContact, reviewToken: staleTab1 });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error.code, "REVIEWED_CART_MISMATCH");
+    assert.equal(new GuestCheckoutError(rejected.error.code).status, 409);
+    assert.equal(f.synth.counts().paymentCreates, 1);
+
+    // Reloading checkout/guest/cart returns a token bound to the frozen $9 unit price, so start replays cleanly.
+    const reloaded = await f.cart();
+    assert.equal(reloaded.ok, true);
+    assert.equal(REVIEW_TOKEN_PATTERN.test(reloaded.reviewToken), true);
+    const replayed = await f.start({ contact: physicalContact, reviewToken: reloaded.reviewToken });
+    assert.equal(replayed.ok, true, `stripStoredToken=${stripStoredToken}: ${JSON.stringify(replayed)}`);
+    assert.equal(replayed.checkout.attemptId, started.checkout.attemptId);
+    assert.equal(replayed.checkout.redirectUrl, started.checkout.redirectUrl);
+    assert.equal(replayed.checkout.total.minor, "2300");
+    assert.equal(f.synth.sessions.size, 1);
+  }
+});

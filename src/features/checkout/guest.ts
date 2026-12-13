@@ -2,7 +2,7 @@ import { wholeEpochSeconds } from "../../shared/clock.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { catalogItemIdOf, isRecord, jsonBytes, sortedKeys } from "../../shared/record.js";
 import { failGuestCheckout as fail, GuestCheckoutError, guestCheckoutErrorMessage } from "./errors.js";
-import { cartInput, computeReviewedCartToken, currentAttempt, startCheckout, reconcileCheckout, REVIEW_TOKEN_PATTERN } from "./orchestrate.js";
+import { activeAttemptReviewToken, cartInput, computeReviewedCartToken, currentAttempt, startCheckout, reconcileCheckout, REVIEW_TOKEN_PATTERN } from "./orchestrate.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
 import { resolveCatalogVariantMember, variantSelections } from "../catalog/kernel/index.js";
 import { authorizeGuestCapability, CART_SECONDS, fenceCartKey, mintGuestCapability, readGuestCapabilityHeader } from "./capability.js";
@@ -136,22 +136,26 @@ export async function cartGuestCheckout(
     if (kept) Object.assign(checkout.order!, kept);
     const live = cartLines(saved?.record, now);
     let reviewToken: string | undefined;
-    if (live.length && keys !== "stop") {
+    if (keys !== "stop") {
       try {
-        const quoted = writeQuote?.ok && wroteLines && JSON.stringify(live) === JSON.stringify(wroteLines)
-          ? writeQuote
-          : await quoteCatalogBasket(runtime.catalog, live.map(catalogItemIdOf),
-              { resolveProvider: runtime.host.resolveAvailabilityProvider });
-        if (quoted.ok) {
-          const shipsGoods = quoted.lines.some(line => line.fulfillment === "physical");
-          const shipping = shipsGoods && runtime.pricing ? await runtime.pricing.resolveShippingConfiguration() : undefined;
-          if (!shipsGoods || !runtime.pricing || shipping) {
-            reviewToken = await computeReviewedCartToken(
-              saved?.version ?? null,
-              live,
-              quoted.lines.map(q => q.unitPrice?.minor),
-              shipping ?? undefined,
-            );
+        if (keptAttempt && keptAttempt.phase !== "released" && keptAttempt.phase !== "paid") {
+          reviewToken = keptAttempt.reviewToken ?? await activeAttemptReviewToken(saved?.version ?? null, keptAttempt, runtime.pricing);
+        } else if (live.length) {
+          const quoted = writeQuote?.ok && wroteLines && JSON.stringify(live) === JSON.stringify(wroteLines)
+            ? writeQuote
+            : await quoteCatalogBasket(runtime.catalog, live.map(catalogItemIdOf),
+                { resolveProvider: runtime.host.resolveAvailabilityProvider });
+          if (quoted.ok) {
+            const shipsGoods = quoted.lines.some(line => line.fulfillment === "physical");
+            const shipping = shipsGoods && runtime.pricing ? await runtime.pricing.resolveShippingConfiguration() : undefined;
+            if (!shipsGoods || !runtime.pricing || shipping) {
+              reviewToken = await computeReviewedCartToken(
+                saved?.version ?? null,
+                live,
+                quoted.lines.map(q => q.unitPrice?.minor),
+                shipping ?? undefined,
+              );
+            }
           }
         }
       } catch { /* best-effort review fingerprint; cart read stays available */ }

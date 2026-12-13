@@ -66,6 +66,28 @@ export async function computeReviewedCartToken(
   return `review:${await sha256Hex(canonical)}:${lines.length}`;
 }
 
+/** Reviewed-cart token matching an active unpaid attempt's frozen terms at the current cart version. */
+export async function activeAttemptReviewToken(
+  version: string | number | null,
+  attempt: CheckoutAttempt,
+  pricing?: CheckoutExecution["pricing"],
+): Promise<string> {
+  const frozenShip = attempt.payment.pricing?.shipping;
+  let shipping: ReviewedCartShipping | undefined;
+  if (frozenShip && frozenShip.configurationId !== "not-shipped") {
+    const currentShip = pricing ? await pricing.resolveShippingConfiguration() : null;
+    shipping = currentShip &&
+      currentShip.configurationId.trim() === frozenShip.configurationId &&
+      currentShip.revision === frozenShip.revision &&
+      (currentShip.mode === frozenShip.mode
+        ? frozenShip.mode !== "flat" || frozenShip.charge.minor === currentShip.amount?.minor
+        : frozenShip.mode === "free" && frozenShip.charge.minor === "0" && Boolean(currentShip.freeOver || attempt.addons?.length))
+      ? currentShip
+      : { configurationId: frozenShip.configurationId, revision: frozenShip.revision, mode: frozenShip.mode, ...(frozenShip.mode === "flat" ? { amount: frozenShip.charge } : {}) };
+  }
+  return computeReviewedCartToken(version, attempt.payment.lines, attempt.payment.lines.map(line => line.unitPrice.minor), shipping);
+}
+
 const QUOTE_FAILURES = {
   unavailable: "Product unavailable",
   unpriced: "Product unpriced",
@@ -221,23 +243,10 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
     fence?.(stored?.record);
     const previous = currentAttempt(stored?.record.attempts);
     if (previous && previous.phase !== "released") {
-      if (reviewToken !== undefined && previous.phase !== "paid" && reviewToken !== previous.reviewToken) {
-        const frozenShip = previous.payment.pricing?.shipping;
-        let replayShipping: ReviewedCartShipping | undefined;
-        if (frozenShip && frozenShip.configurationId !== "not-shipped") {
-          const currentShip = e.pricing ? await e.pricing.resolveShippingConfiguration() : null;
-          replayShipping = currentShip &&
-            currentShip.configurationId.trim() === frozenShip.configurationId &&
-            currentShip.revision === frozenShip.revision &&
-            (currentShip.mode === frozenShip.mode
-              ? frozenShip.mode !== "flat" || frozenShip.charge.minor === currentShip.amount?.minor
-              : frozenShip.mode === "free" && frozenShip.charge.minor === "0" && Boolean(currentShip.freeOver || previous.addons?.length))
-            ? currentShip
-            : { configurationId: frozenShip.configurationId, revision: frozenShip.revision, mode: frozenShip.mode, ...(frozenShip.mode === "flat" ? { amount: frozenShip.charge } : {}) };
-        }
-        if (reviewToken !== await computeReviewedCartToken(stored!.version, previous.payment.lines, previous.payment.lines.map(line => line.unitPrice.minor), replayShipping)) {
-          fail("Reviewed cart mismatch");
-        }
+      if (reviewToken !== undefined && previous.phase !== "paid" &&
+        reviewToken !== previous.reviewToken &&
+        reviewToken !== await activeAttemptReviewToken(stored!.version, previous, e.pricing)) {
+        fail("Reviewed cart mismatch");
       }
       // Its cart and its add-ons' codes are both frozen.
       if (JSON.stringify(previous.cart) + chosen(previous.addons) !== JSON.stringify(cart) + chosen(requested)) fail("Active checkout cart is frozen");
