@@ -11,7 +11,7 @@ import { createDialect } from 'emdash/db/sqlite';
 import { adaptSandboxEntry } from 'emdash/internal/plugins/adapt-sandbox-entry';
 
 registerHooks({
-  resolve: (specifier, context, next) => specifier.startsWith('virtual:emdash/') ? { url: 'data:text/javascript,export default undefined;', shortCircuit: true } : next(specifier, context),
+  resolve: (specifier, context, next) => specifier.startsWith('virtual:emdash/') ? { url: 'data:text/javascript,export const devServer = false; export default undefined;', shortCircuit: true } : next(specifier, context),
   load(url, context, next) {
     const loaded = next(url, context);
     if (!url.includes('/node_modules/emdash/dist/') || !loaded.source) return loaded;

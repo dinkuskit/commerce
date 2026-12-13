@@ -89,7 +89,7 @@ test('with the catalog down the box still shows and still searches', async () =>
 
 // The built Registry plugin, through EmDash's own panel dispatch and draft-patch policy.
 registerHooks({
-  resolve: (specifier, context, next) => specifier.startsWith('virtual:emdash/') ? { url: 'data:text/javascript,export default undefined;', shortCircuit: true } : next(specifier, context),
+  resolve: (specifier, context, next) => specifier.startsWith('virtual:emdash/') ? { url: 'data:text/javascript,export const devServer = false; export default undefined;', shortCircuit: true } : next(specifier, context),
   load(url, context, next) {
     const loaded = next(url, context);
     if (!url.includes('/node_modules/emdash/dist/') || !loaded.source) return loaded;
