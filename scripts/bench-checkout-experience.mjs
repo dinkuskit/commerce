@@ -240,7 +240,7 @@ function buildWorld(lineCount, { jitterSeed = null, managed = false, withVariant
         recordKind: "catalog-item",
         itemId: id,
         name: isVariantParent ? "Field Shirt" : isVariantChild ? "Field Shirt M" : `Product ${i}`,
-        state: i === draftIndex ? "draft" : "active",
+        ...(i === draftIndex ? { offSale: true } : {}),
         fulfillment: isDigital ? "digital" : "physical",
         ...(isVariantParent ? { variantProduct } : {}),
         ...(isVariantChild ? { variantProductId: "item-00", variantSelections: [{ optionId: "opt-size", valueId: "v-m" }] } : {}),
@@ -437,7 +437,7 @@ function buildWorld(lineCount, { jitterSeed = null, managed = false, withVariant
     return [coupon, tax];
   }
 
-  return { clock, storage, runtime, cartLines, sessions, buildAddons, setFlags };
+  return { clock, storage, runtime, cartLines, sessions, buildAddons, setFlags, failOn };
 }
 
 async function runJourney(lineCount, withAddons, opts = {}) {
@@ -524,7 +524,10 @@ async function runVerification() {
   // 2. Simultaneous error precedence invariance across randomized schedules (quote -> shipping -> contact; lowest-index line wins)
   const faultCases = [
     { name: "unpriced-and-shipping-fail", mutate: (w) => { w.storage[NATIVE_GUEST_CHECKOUT_STORAGE.prices]._map.delete("item-01"); w.setFlags({ failShipping: true, failContactReq: true }); }, expectedCode: "PRODUCT_UNAVAILABLE" },
-    { name: "draft-and-unpriced-lowest-index", mutate: (w) => { w.storage[NATIVE_GUEST_CHECKOUT_STORAGE.catalogItems]._map.get("item-00").value.state = "draft"; w.storage[NATIVE_GUEST_CHECKOUT_STORAGE.prices]._map.delete("item-02"); }, expectedCode: "PRODUCT_UNAVAILABLE" },
+    { name: "draft-only", mutate: (w) => { w.storage[NATIVE_GUEST_CHECKOUT_STORAGE.catalogItems]._map.get("item-00").value.offSale = true; }, expectedCode: "PRODUCT_UNAVAILABLE" },
+    { name: "line-2-read-error-only", mutate: (w) => { w.failOn.add("catalogItems:item-02"); }, expectedCode: "UNAVAILABLE" },
+    { name: "draft-line-0-beats-line-2-read-error", mutate: (w) => { w.storage[NATIVE_GUEST_CHECKOUT_STORAGE.catalogItems]._map.get("item-00").value.offSale = true; w.failOn.add("catalogItems:item-02"); }, expectedCode: "PRODUCT_UNAVAILABLE" },
+    { name: "line-0-read-error-beats-draft-line-2", mutate: (w) => { w.failOn.add("catalogItems:item-00"); w.storage[NATIVE_GUEST_CHECKOUT_STORAGE.catalogItems]._map.get("item-02").value.offSale = true; }, expectedCode: "UNAVAILABLE" },
     { name: "oos-line-0-and-unpriced-line-3", mutate: (w) => { w.storage[NATIVE_GUEST_CHECKOUT_STORAGE.manualAvailability]._map.get("item-00").value.status = "out-of-stock"; w.storage[NATIVE_GUEST_CHECKOUT_STORAGE.prices]._map.delete("item-03"); }, expectedCode: "PRODUCT_UNAVAILABLE" },
     { name: "shipping-fail-and-contact-fail", mutate: (w) => { w.setFlags({ failShipping: true, failContactReq: true }); }, expectedCode: "UNAVAILABLE" },
     { name: "contact-fail-only", mutate: (w) => { w.setFlags({ failContactReq: true }); }, expectedCode: "UNAVAILABLE" },
