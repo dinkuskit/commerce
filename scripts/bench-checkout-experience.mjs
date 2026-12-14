@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Deterministic virtual-clock checkout benchmark & anti-gaming correctness oracle
- * for @dinkuskit/commerce (roundtable spec D5-D7, D16-D21).
+ * Deterministic virtual-clock checkout benchmark and correctness verifier
+ * for @dinkuskit/commerce.
  *
  * Modes:
  *   node scripts/bench-checkout-experience.mjs            # Emit METRIC lines + summary JSON
- *   node scripts/bench-checkout-experience.mjs --verify   # Run differential & randomized-schedule oracle
+ *   node scripts/bench-checkout-experience.mjs --verify   # Run differential & randomized-schedule checks
  */
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
@@ -499,7 +499,7 @@ async function runJourney(lineCount, withAddons, opts = {}) {
   };
 }
 
-async function runOracleVerification() {
+async function runVerification() {
   // 1. Differential & randomized-schedule equivalence across 1, 5, 20 lines (plain + addons)
   for (const [lines, withAddons, managed] of [
     [1, false, false],
@@ -595,7 +595,7 @@ async function runOracleVerification() {
   // 6. Registry bundle cap guard
   const bundleSize = statSync(resolve("dist/sandbox/plugin.mjs")).size;
   assert.ok(bundleSize <= REGISTRY_CAP_BYTES, `backend bundle ${bundleSize} > ${REGISTRY_CAP_BYTES}`);
-  console.log(`ORACLE_VERIFY=PASS bundle_bytes=${bundleSize} headroom=${REGISTRY_CAP_BYTES - bundleSize}`);
+  console.log(`BENCH_VERIFY=PASS bundle_bytes=${bundleSize} headroom=${REGISTRY_CAP_BYTES - bundleSize}`);
 }
 
 async function runBenchmark() {
@@ -663,7 +663,7 @@ async function runBenchmark() {
 }
 
 if (process.argv.includes("--verify")) {
-  await runOracleVerification();
+  await runVerification();
 } else {
   await runBenchmark();
 }
