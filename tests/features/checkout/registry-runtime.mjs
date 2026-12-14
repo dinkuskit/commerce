@@ -131,6 +131,7 @@ export async function runtimeFixture({
   passService,
   // What the synthetic Payments says its binding is.
   bindingMode = 'test',
+  paymentSessionNow = () => Math.floor(Date.now() / 1000),
   artifactManifest = artifact,
   backendSource = backend,
 } = {}) {
@@ -266,9 +267,12 @@ export async function runtimeFixture({
     const request = JSON.parse(new TextDecoder().decode(init.body));
     if (path === '/v1/checkout/session') {
       requests.push(structuredClone(request));
-      const now = Math.floor(Date.now() / 1000);
-      sessions.set(request.attemptId, { sessionId: 'cs_synthetic_' + request.attemptId,
-        redirectUrl: 'https://pay.example.test/synthetic', createdAt: now, expiresAt: now + 1830 });
+      // A repeat ensure returns the existing session, including its original window.
+      if (!sessions.has(request.attemptId)) {
+        const now = paymentSessionNow();
+        sessions.set(request.attemptId, { sessionId: 'cs_synthetic_' + request.attemptId,
+          redirectUrl: 'https://pay.example.test/synthetic', createdAt: now, expiresAt: now + 1830 });
+      }
     }
     const session = sessions.get(request.attemptId);
     if (!session) return json({ outcome: 'not-created' });
