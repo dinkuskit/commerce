@@ -38,8 +38,9 @@ const manifestUrl = packageRoot
 const sandboxManifest = JSON.parse(await readFile(manifestUrl, "utf8"));
 const sandboxPlugin = (await import(sandboxUrl.href)).default;
 const { commerceAdmin } = await import(adminUrl.href);
-const { ORDERS_COLLECTION, createPaidOrderReceiver } = await import(ordersUrl.href);
+const { ORDERS_COLLECTION, ORDER_NUMBERS_COLLECTION, createPaidOrderReceiver } = await import(ordersUrl.href);
 import { syntheticCheckoutHost } from "./guest-dispatch.mjs";
+import { ordersMemory } from "../../helpers/orders-memory.mjs";
 
 const site = "http://store-a.test";
 
@@ -514,7 +515,7 @@ test("non-paid cart reads and writes do not spam wake reconciliation", async () 
   assert.equal(listCalls, 0);
 });
 
-test("bounded reconcileWakes caps inline wakes while cron drains the rest, and commerceAdmin wires Orders page_load", async () => {
+test("bounded reconcileWakes caps inline wakes while cron drains the rest, and Orders page_load leaves wakes to cron", async () => {
   const synth = syntheticCheckoutHost({ managed: false });
   const contact = { email: "installed-fixture@example.test", billing: { name: "Bill Payer", line1: "9 Billing Way", city: "Billtown", postalCode: "00009", country: "US" } };
   const ordersStore = collection();
@@ -550,25 +551,34 @@ test("bounded reconcileWakes caps inline wakes while cron drains the rest, and c
     wakes.push({ eventId: `wake-${index}`, attemptId, bindingRef: "stripe-test-binding", deliveryGeneration: 1, wokeAt: 1000 + index });
   }
 
-  // Opening Store > Orders through commerceAdmin reconciles the bounded batch and shows those orders immediately.
-  const adminPage = await commerceAdmin(
+  // Opening Store > Orders does not invoke wakes inline (keeps page_load inside Cloudflare's 30-subrequest cap).
+  const beforeCronPage = await commerceAdmin(
     { user: { role: 50 }, ui: { surface: "admin-page" }, input: { type: "page_load", page: "/orders" } },
     ctx,
-    c => handlers.reconcileWakes(c, 2),
   );
+  assert.doesNotMatch(JSON.stringify(beforeCronPage), /Orders unavailable/);
+  assert.deepEqual(acked, []);
+  assert.equal(wakes.length, 3);
+
+  // Bounded reconcileWakes reconciles at most its limit.
+  const bounded = await handlers.reconcileWakes(ctx, 2);
+  assert.equal(bounded.executed, true);
   assert.deepEqual(acked, ["wake-0", "wake-1"]);
   assert.equal(wakes.length, 1);
-  const rendered = JSON.stringify(adminPage);
-  assert.match(rendered, new RegExp(`order:${attemptIds[0]}`));
-  assert.match(rendered, new RegExp(`order:${attemptIds[1]}`));
 
-  // Cron remains unbounded and drains the remaining wake.
+  // Cron remains unbounded and drains the remaining wake, after which Orders renders all three.
   await handlers.cron({ name: COMMERCE_CHECKOUT_WAKES_TASK, scheduledAt: new Date().toISOString() }, ctx);
   assert.deepEqual(acked, ["wake-0", "wake-1", "wake-2"]);
   assert.equal(wakes.length, 0);
+  const adminPage = await commerceAdmin(
+    { user: { role: 50 }, ui: { surface: "admin-page" }, input: { type: "page_load", page: "/orders" } },
+    ctx,
+  );
+  const rendered = JSON.stringify(adminPage);
+  for (const attemptId of attemptIds) assert.match(rendered, new RegExp(`order:${attemptId}`));
 });
 
-test("stalled wake transport aborts within inline budget on paid checkout return and Orders page_load, leaving wakes for cron", async () => {
+test("stalled wake transport aborts within inline budget on paid checkout return and bounded reconcileWakes, leaving wakes for cron", async () => {
   const b64 = value => Buffer.from(JSON.stringify(value)).toString("base64url");
   const now = Math.floor(Date.now() / 1000);
   const jwt = `${b64({ alg: "RS256" })}.${b64({
@@ -682,16 +692,18 @@ test("stalled wake transport aborts within inline budget on paid checkout return
   assert.deepEqual(aborted, ["/v1/checkout/wakes", "/v1/checkout/wakes/ack"]);
   assert.equal(acked.length, 0);
 
-  // 3. Stalled /v1/checkout/wakes and stalled /api/store-passes on Orders page_load abort and still render existing orders promptly.
+  // 3. Stalled /v1/checkout/wakes and stalled /api/store-passes on bounded reconcileWakes abort promptly,
+  // and Orders page_load renders existing orders without calling Payments or wakes.
   for (const target of ["/v1/checkout/wakes", "/api/store-passes"]) {
     stallTarget = target;
     const t2 = Date.now();
+    const res = await handlers.reconcileWakes(ctx, 5);
+    assert.ok(Date.now() - t2 < 1000, `bounded reconcileWakes must not hang on stalled ${target}`);
+    assert.deepEqual(res, { executed: false, reason: "unavailable" });
     const page = JSON.stringify(await commerceAdmin(
       { user: { role: 50 }, ui: { surface: "admin-page" }, input: { type: "page_load", page: "/orders" } },
       ctx,
-      c => handlers.reconcileWakes(c, 5),
     ));
-    assert.ok(Date.now() - t2 < 1000, `Orders page_load must not hang on stalled ${target}`);
     assert.doesNotMatch(page, /Orders unavailable/);
     assert.match(page, new RegExp(paidRead.checkout.order.orderId));
   }
@@ -704,7 +716,7 @@ test("stalled wake transport aborts within inline budget on paid checkout return
   assert.equal(wakes.length, 0);
 });
 
-test("pending wake on Orders page_load aborts stalled binding/lookup fetches, prevents post-abort canonical writes, and drains on cron", async () => {
+test("pending wake on bounded reconcileWakes aborts stalled binding/lookup fetches, prevents post-abort canonical writes, and drains on cron", async () => {
   const b64 = value => Buffer.from(JSON.stringify(value)).toString("base64url");
   const now = Math.floor(Date.now() / 1000);
   const jwt = `${b64({ alg: "RS256" })}.${b64({
@@ -817,13 +829,9 @@ test("pending wake on Orders page_load aborts stalled binding/lookup fetches, pr
   for (const target of ["/v1/existing-binding", "/v1/checkout/lookup"]) {
     stallMode = target;
     const t0 = Date.now();
-    const page = JSON.stringify(await commerceAdmin(
-      { user: { role: 50 }, ui: { surface: "admin-page" }, input: { type: "page_load", page: "/orders" } },
-      ctx,
-      c => handlers.reconcileWakes(c, 5),
-    ));
-    assert.ok(Date.now() - t0 < 1000, `Orders page_load must not hang on stalled ${target}`);
-    assert.doesNotMatch(page, /Orders unavailable/);
+    const res = await handlers.reconcileWakes(ctx, 5);
+    assert.ok(Date.now() - t0 < 1000, `bounded reconcileWakes must not hang on stalled ${target}`);
+    assert.deepEqual(res, { executed: false, reason: "unavailable" });
     assert.equal(ordersStore.snapshot().length, 0);
     assert.equal(ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.carts].snapshot()[0][1].attempts[0].phase, "paying");
     assert.equal(acked.length, 0);
@@ -833,12 +841,8 @@ test("pending wake on Orders page_load aborts stalled binding/lookup fetches, pr
   // 3. Even if a lookup ignores AbortSignal and resolves "paid" after the inline budget aborts,
   // no late canonical cart/order write or wake ack may occur.
   stallMode = "late-lookup";
-  const pageAfterLate = JSON.stringify(await commerceAdmin(
-    { user: { role: 50 }, ui: { surface: "admin-page" }, input: { type: "page_load", page: "/orders" } },
-    ctx,
-    c => handlers.reconcileWakes(c, 5),
-  ));
-  assert.doesNotMatch(pageAfterLate, /Orders unavailable/);
+  const resAfterLate = await handlers.reconcileWakes(ctx, 5);
+  assert.deepEqual(resAfterLate, { executed: false, reason: "unavailable" });
   assert.equal(typeof releaseLateLookup, "function");
   releaseLateLookup();
   await new Promise(resolve => setTimeout(resolve, 30));
@@ -853,6 +857,211 @@ test("pending wake on Orders page_load aborts stalled binding/lookup fetches, pr
   assert.equal(ordersStore.snapshot().length, 1);
   assert.deepEqual(acked, ["evt_pending1"]);
   assert.equal(wakes.length, 0);
+});
+
+test("Orders page_load and paid checkout return stay strictly under Cloudflare's 30-subrequest sandbox limit", async () => {
+  const CLOUDFLARE_SUBREQUEST_LIMIT = 30;
+  const b64 = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  const makeJwt = (scope, aud) => `${b64({ alg: "RS256" })}.${b64({
+    iss: "https://dinkuskit.com/account", aud, sub: "store-pass",
+    site_id: "synthetic-site", scope, iat: now - 5, exp: now + 300,
+  })}.synthetic`;
+  const config = {
+    schema: REGISTRY_CHECKOUT_CONFIG_SCHEMA,
+    enabled: true,
+    siteId: "synthetic-site",
+    commerceOrigin: site,
+    paymentsOrigin: "https://payments.example.test",
+    bindingRef: "stripe-test-binding",
+    providerId: "stripe",
+    stripeAccountId: "acct_synthetic",
+    pricingSchema: "dinkuskit.commerce.checkout-pricing/v1",
+    issuer: "https://dinkuskit.com/account",
+    audience: "synthetic-payments",
+    mode: "test",
+    shipping: { configurationId: "ship-1", revision: 1, mode: "free" },
+    ship: { origin: "https://ship.example.test", audience: "synthetic-ship" },
+  };
+  const delivery = { name: "Fixture Shopper", line1: "1 Example Way", city: "Testville", region: "CA", postalCode: "12345", country: "US" };
+  const contact = { email: "budget-shopper@example.test", delivery, billing: { ...delivery } };
+
+  const baseStorage = storage();
+  await baseStorage[SANDBOX_GUEST_CHECKOUT_STORAGE.catalogItems].put("hat", {
+    recordKind: "catalog-item", itemId: "hat", name: "Hat", sku: "HAT", skuKey: "HAT", fulfillment: "physical",
+    weightOz: 4.5, stockManagement: { mode: "unmanaged" }, state: "draft",
+  });
+  const ordersStore = ordersMemory();
+  const orderNumbers = ordersMemory();
+  const allStorage = { ...baseStorage, [ORDERS_COLLECTION]: ordersStore, [ORDER_NUMBERS_COLLECTION]: orderNumbers };
+
+  let paymentMode = "open";
+  const wakes = [];
+  const acked = [];
+  const shipOrders = [];
+  const fetchPaths = [];
+  let bridgeCalls = { settings: 0, storage: 0, http: 0, cron: 0, total: 0, enforceCap: false };
+  const resetBudget = (enforceCap = true) => {
+    bridgeCalls = { settings: 0, storage: 0, http: 0, cron: 0, total: 0, enforceCap };
+    fetchPaths.length = 0;
+  };
+  const charge = (kind) => {
+    bridgeCalls[kind]++;
+    bridgeCalls.total++;
+    if (bridgeCalls.enforceCap && bridgeCalls.total > CLOUDFLARE_SUBREQUEST_LIMIT) {
+      throw new Error(`Too many subrequests (${bridgeCalls.total} > ${CLOUDFLARE_SUBREQUEST_LIMIT})`);
+    }
+  };
+  const wrapCollection = (col) => new Proxy(col, {
+    get(target, prop, receiver) {
+      const val = Reflect.get(target, prop, receiver);
+      if (typeof val !== "function" || prop === "snapshot") return val;
+      return (...args) => { charge("storage"); return val.apply(target, args); };
+    },
+  });
+  const countedStorage = Object.fromEntries(Object.entries(allStorage).map(([name, col]) => [name, wrapCollection(col)]));
+
+  const rawSettings = {
+    async get(key) {
+      if (key === "connection") return JSON.stringify({ siteId: "synthetic-site", storeKey: "dk_store_" + "s".repeat(43) });
+      return null;
+    },
+    async getVersioned(key) {
+      if (key === REGISTRY_CHECKOUT_SETTINGS_KEY) return { revision: "rev-1", value: JSON.stringify(config) };
+      if (key === "connection") return { revision: "conn-1", value: JSON.stringify({ siteId: "synthetic-site", storeKey: "dk_store_" + "s".repeat(43) }) };
+      if (key === "merchantStoreSettings") {
+        return { revision: "ms-1", value: { recordKind: "merchant-store-settings", storeCountry: "US", sellingCountries: ["US"], shippingCountries: ["US"], requirePhoneNumber: false } };
+      }
+      return null;
+    },
+  };
+  const countedSettings = new Proxy(rawSettings, {
+    get(target, prop, receiver) {
+      const val = Reflect.get(target, prop, receiver);
+      if (typeof val !== "function") return val;
+      return (...args) => { charge("settings"); return val.apply(target, args); };
+    },
+  });
+
+  const countedCron = {
+    async list() { charge("cron"); return [{ name: COMMERCE_CHECKOUT_WAKES_TASK, schedule: "*/5 * * * *" }]; },
+    async schedule() { charge("cron"); },
+  };
+
+  const ctx = {
+    plugin: { id: COMMERCE_REGISTRY_RUNTIME_ID, version: "0.0.0" },
+    storage: countedStorage,
+    settings: countedSettings,
+    cron: countedCron,
+    site: { url: site, name: "Budget Test Store", locale: "en" },
+    log: { warn() {}, info() {}, error() {} },
+    http: {
+      async fetch(url, init = {}) {
+        charge("http");
+        const parsed = new URL(url);
+        fetchPaths.push(`${parsed.origin}${parsed.pathname}`);
+        if (parsed.pathname === "/api/store-passes") {
+          const body = JSON.parse(init.body);
+          return Response.json({ access_token: makeJwt(body.scope, body.audience) });
+        }
+        if (parsed.origin === "https://ship.example.test") {
+          if (parsed.pathname === "/v1/labels") return Response.json([]);
+          if (parsed.pathname === "/v1/orders") {
+            shipOrders.push(JSON.parse(init.body));
+            return Response.json({ ok: true });
+          }
+        }
+        if (parsed.pathname.endsWith("binding")) {
+          return Response.json({ bindingRef: config.bindingRef, providerId: "stripe", stripeAccountId: config.stripeAccountId, mode: "test", ready: true });
+        }
+        if (parsed.pathname === "/v1/checkout/wakes") return Response.json([...wakes]);
+        if (parsed.pathname === "/v1/checkout/wakes/ack") {
+          const body = JSON.parse(init.body);
+          acked.push(body.eventId);
+          const idx = wakes.findIndex(w => w.eventId === body.eventId);
+          if (idx >= 0) wakes.splice(idx, 1);
+          return Response.json({ acknowledged: true });
+        }
+        const body = JSON.parse(init.body);
+        return Response.json({
+          outcome: paymentMode,
+          attemptId: body.attemptId,
+          total: body.total,
+          session: { sessionId: "cs_test_SYNTHETIC", redirectUrl: "https://checkout.stripe.com/test", createdAt: now - 10, expiresAt: now + 1800 },
+          ...(paymentMode === "paid" ? { paymentId: "pi_SYNTHETIC" } : {}),
+        });
+      },
+    },
+  };
+
+  const handlers = createInstalledCheckoutHandlers(
+    resolveRegistryCheckoutServices,
+    c => createPaidOrderReceiver(c.storage[ORDERS_COLLECTION], c.storage[ORDER_NUMBERS_COLLECTION]),
+  );
+
+  // Setup: start checkout (uncapped setup), then mark paid with pending wake(s).
+  resetBudget(false);
+  const prep1 = await handlers.prepare({ input: {}, request: request({}), requestMeta: {} }, ctx);
+  const cap1 = prep1.capability.capability;
+  await saveCart(handlers, ctx, cap1);
+  const start1 = await handlers.start({ input: { contact }, request: request({ contact }, cap1), requestMeta: {} }, ctx);
+  assert.equal(start1.ok, true, JSON.stringify(start1));
+
+  // Also create a second unsettled checkout whose shopper closed the tab (pending wake waits for cron).
+  const prep2 = await handlers.prepare({ input: {}, request: request({}), requestMeta: {} }, ctx);
+  const cap2 = prep2.capability.capability;
+  await saveCart(handlers, ctx, cap2);
+  const start2 = await handlers.start({ input: { contact }, request: request({ contact }, cap2), requestMeta: {} }, ctx);
+  assert.equal(start2.ok, true, JSON.stringify(start2));
+
+  // 1. Paid checkout return with pending wakes (including duplicate deliveries > MAX_INLINE_WAKES) stays strictly < 30 subrequests.
+  paymentMode = "paid";
+  wakes.push(
+    { eventId: "evt_ret1", attemptId: start1.checkout.attemptId, bindingRef: config.bindingRef, deliveryGeneration: 1, wokeAt: now },
+    { eventId: "evt_ret2", attemptId: start1.checkout.attemptId, bindingRef: config.bindingRef, deliveryGeneration: 2, wokeAt: now + 1 },
+    { eventId: "evt_ret3", attemptId: start1.checkout.attemptId, bindingRef: config.bindingRef, deliveryGeneration: 3, wokeAt: now + 2 },
+    { eventId: "evt_closedtab", attemptId: start2.checkout.attemptId, bindingRef: config.bindingRef, deliveryGeneration: 1, wokeAt: now + 3 },
+  );
+  resetBudget(true);
+  const paidReturn = await handlers.cart({ input: {}, request: request({}, cap1), requestMeta: {} }, ctx);
+  assert.equal(paidReturn.ok, true, JSON.stringify(paidReturn));
+  assert.equal(paidReturn.checkout.state, "paid");
+  assert.ok(paidReturn.checkout.order.orderId);
+  assert.deepEqual(acked, ["evt_ret1", "evt_ret2"]);
+  assert.ok(
+    bridgeCalls.total < CLOUDFLARE_SUBREQUEST_LIMIT,
+    `paid checkout return exceeded ${CLOUDFLARE_SUBREQUEST_LIMIT} subrequests: ${JSON.stringify(bridgeCalls)}`,
+  );
+
+  // 2. Orders page_load (via built sandbox admin route) with Ship connected + unsynced order + pending closed-tab wakes stays strictly < 30 subrequests.
+  resetBudget(true);
+  const adminRoute = sandboxPlugin.routes.admin;
+  const firstOrdersLoad = await adminRoute.handler(
+    { user: { role: 50 }, ui: { surface: "admin-page" }, input: { type: "page_load", page: "/orders" } },
+    ctx,
+  );
+  const firstRendered = JSON.stringify(firstOrdersLoad);
+  assert.doesNotMatch(firstRendered, /Orders unavailable/);
+  assert.match(firstRendered, /#1001/);
+  assert.equal(shipOrders.length, 1);
+  assert.equal(fetchPaths.some(p => p.includes("payments.example.test")), false, `Orders page_load must not call Payments: ${JSON.stringify(fetchPaths)}`);
+  assert.ok(
+    bridgeCalls.total < CLOUDFLARE_SUBREQUEST_LIMIT,
+    `Orders page_load (unsynced Ship order) exceeded ${CLOUDFLARE_SUBREQUEST_LIMIT} subrequests: ${JSON.stringify(bridgeCalls)}`,
+  );
+
+  // 3. Subsequent Orders page_load (order already synced to Ship) is even leaner.
+  resetBudget(true);
+  const secondOrdersLoad = await adminRoute.handler(
+    { user: { role: 50 }, ui: { surface: "admin-page" }, input: { type: "page_load", page: "/orders" } },
+    ctx,
+  );
+  assert.doesNotMatch(JSON.stringify(secondOrdersLoad), /Orders unavailable/);
+  assert.match(JSON.stringify(secondOrdersLoad), /#1001/);
+  assert.ok(
+    bridgeCalls.total < CLOUDFLARE_SUBREQUEST_LIMIT,
+    `Orders page_load (synced Ship order) exceeded ${CLOUDFLARE_SUBREQUEST_LIMIT} subrequests: ${JSON.stringify(bridgeCalls)}`,
+  );
 });
 
 test("cron runs reconcileWakes before bounded clearExpiredCarts and still settles paid orders if cleanup throws", async () => {

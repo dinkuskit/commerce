@@ -37,11 +37,7 @@ export async function syncOrdersWithShip(ctx: PluginContext): Promise<void> {
  * route. Each area owns its pages; this shell only routes to them and wires
  * the Checkout to Orders handoff for bringing in missing orders.
  */
-export async function commerceAdmin(
-  route: SandboxedRouteContext,
-  ctx: PluginContext,
-  reconcileWakes?: (ctx: PluginContext) => Promise<unknown>,
-): Promise<BlockResponse> {
+export async function commerceAdmin(route: SandboxedRouteContext, ctx: PluginContext): Promise<BlockResponse> {
   if (merchantStoreSettingsInteraction(route.input)) {
     const merchant = await merchantStoreSettingsBlocks(route, ctx);
     try { return await settings(ctx, route, undefined, merchant); }
@@ -50,7 +46,6 @@ export async function commerceAdmin(
   if (ordersInteraction(route.input)) return ordersBlocks(route, ctx, {
     paidOrders: () => listPaidOrders(ctx.storage["checkout_carts"] as StorageCollection<CheckoutRecord>),
     shippingCountries: async () => (await loadCheckoutContactRequirements(ctx.settings)).shippingCountries,
-    wakes: reconcileWakes && (() => reconcileWakes(ctx)),
     ship: () => syncOrdersWithShip(ctx),
     labelPage: async id => {
       const ship = await resolveRegistryShip(ctx);
