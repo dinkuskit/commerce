@@ -305,6 +305,8 @@ export interface TrustedShippingConfiguration {
 }
 
 export interface TrustedCheckoutPricing {
+  /** Native host schedules, keyed by canonical sellable catalog item ID. */
+  volumePricing?: ReadonlyMap<string, import("./volume-pricing.js").VolumePricing>;
   resolveShippingConfiguration: () => Promise<TrustedShippingConfiguration | null>;
   paymentPricingSchema?: typeof CHECKOUT_PRICING_SCHEMA;
 }

@@ -152,6 +152,8 @@ export interface ResolveManagedStorefrontAvailabilityExecution {
 }
 
 export interface ResolveStorefrontAvailabilityExecution {
+  /** Native quantity check against provider stock, independent of the public display policy. */
+  requestedQuantity?: number;
   resolveProvider?: ResolveManagedStorefrontAvailabilityExecution["resolveProvider"];
 }
 

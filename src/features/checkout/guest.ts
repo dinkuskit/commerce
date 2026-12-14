@@ -3,6 +3,7 @@ import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { catalogItemIdOf, isRecord, jsonBytes, sortedKeys } from "../../shared/record.js";
 import { failGuestCheckout as fail, GuestCheckoutError, guestCheckoutErrorMessage } from "./errors.js";
 import { activeAttemptReviewToken, cartInput, computeReviewedCartToken, currentAttempt, startCheckout, reconcileCheckout, REVIEW_TOKEN_PATTERN } from "./orchestrate.js";
+import { priceVolumeLines } from "./volume-pricing.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
 import { resolveCatalogVariantMember, variantSelections } from "../catalog/kernel/index.js";
 import { authorizeGuestCapability, CART_SECONDS, fenceCartKey, mintGuestCapability, readGuestCapabilityHeader } from "./capability.js";
@@ -120,6 +121,9 @@ export async function cartGuestCheckout(
       writeQuote = await quoteCatalogBasket(runtime.catalog, merged.map(catalogItemIdOf),
         { resolveProvider: runtime.host.resolveAvailabilityProvider });
       if (!writeQuote.ok) fail("PRODUCT_UNAVAILABLE");
+      if (!REGISTRY_BUILD && runtime.pricing?.volumePricing) {
+        priceVolumeLines(writeQuote.lines, merged, runtime.pricing.volumePricing);
+      }
       wroteLines = merged;
       if (!await store.compareAndSet(authorized.cartId, stored?.version ?? null, {
         ...stored?.record, attempts: stored?.record.attempts ?? [], cart: { lines: merged, ...(key ? { key } : {}) }, ...(bag ? { attributes: bag } : {}), cartExpires: String(now + CART_SECONDS),
@@ -146,6 +150,9 @@ export async function cartGuestCheckout(
             : await quoteCatalogBasket(runtime.catalog, live.map(catalogItemIdOf),
                 { resolveProvider: runtime.host.resolveAvailabilityProvider });
           if (quoted.ok) {
+            if (!REGISTRY_BUILD && quoted !== writeQuote && runtime.pricing?.volumePricing) {
+              priceVolumeLines(quoted.lines, live, runtime.pricing.volumePricing);
+            }
             const shipsGoods = quoted.lines.some(line => line.fulfillment === "physical");
             const shipping = shipsGoods && runtime.pricing ? await runtime.pricing.resolveShippingConfiguration() : undefined;
             if (!shipsGoods || !runtime.pricing || shipping) {
