@@ -3,6 +3,7 @@ import { catalogItemIdOf, fieldHasText, isRecord, sortedKeys } from "../../share
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { sha256Hex } from "../../shared/secret.js";
 import { normalizeMoney, parseMinorUnits, type Money } from "../catalog/kernel/index.js";
+import { priceVolumeLines } from "./volume-pricing.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
 import { createCurrentPaymentRequest, providerSessionWindowIsValid } from "./payment-window.js";
 import { composeCheckoutPricing, taxAddress } from "./pricing.js";
@@ -128,6 +129,8 @@ async function freeze(
   }
   const quote = await quoteCatalogBasket(e.catalog, cart.map(catalogItemIdOf), e.availability);
   if (!quote.ok) fail(QUOTE_FAILURES[quote.reason]!);
+  const floors = !REGISTRY_BUILD && e.pricing?.volumePricing
+    ? priceVolumeLines(quote.lines, cart, e.pricing.volumePricing) : undefined;
   const shipsGoods = quote.lines.some(line => line.fulfillment === "physical");
   let resolvedShipping: TrustedShippingConfiguration | undefined;
   let reviewedToken: string | undefined;
@@ -173,6 +176,10 @@ async function freeze(
   }
   const pricing = e.pricing ? await composeCheckoutPricing(lines, e, shipsGoods, addons, taxAddress(delivery ?? billing), resolvedShipping)
     : addons ? fail("Pricing composition is unavailable") : undefined;
+  // Compare whole line amounts after all discounts, before tax and shipping. Never round a per-unit average.
+  if (!REGISTRY_BUILD && floors && pricing?.lines.some((line, i) => BigInt(line.netAmount.minor) < floors[i])) {
+    fail("Discount below unit floor");
+  }
   reviewedToken ??= await computeReviewedCartToken(
     cartVersion ?? null,
     cart,

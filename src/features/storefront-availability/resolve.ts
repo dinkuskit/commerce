@@ -305,6 +305,15 @@ async function resolveManagedItem(
     const result = await provider.readSkuStock(readInput);
     const quantity = foundAvailableQuantity(result, readInput);
     if (!quantity) return unavailable(item.itemId);
+    // Cart quantities are whole units. Compare the provider's whole part without rounding up.
+    const requested = execution.requestedQuantity;
+    if (requested !== undefined) {
+      if (!Number.isSafeInteger(requested) || requested < 1) return unavailable(item.itemId);
+      if (BigInt(quantity.value.split(".")[0]) < BigInt(requested)) {
+        const allowed = backorderPolicy.allowBackorders;
+        return availabilityResult(item.itemId, allowed ? "available-on-backorder" : "out-of-stock", allowed);
+      }
+    }
     return availableResult(
       item,
       backorderPolicy.allowBackorders,

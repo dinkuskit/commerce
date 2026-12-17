@@ -808,3 +808,13 @@
 {"action": "shared_understanding_confirmed", "at": "2026-11-25T15:36:58+00:00", "data": {"summary": "The owner chose on 24 Nov 2026 to put the Product category box inside Commerce and for its PR to carry its own behaviour-preserving trim."}, "event_id": "d937ea73-2bc2-49fa-a0d7-f1860ae6a8de"}
 {"action": "decision_proposed", "at": "2026-11-25T15:36:58+00:00", "data": {"decision_id": "product-category-box-20261125"}, "event_id": "99edd4fd-d222-4e81-bf83-74f154a723f4"}
 {"action": "decision_locked", "at": "2026-11-25T15:36:58+00:00", "data": {"decision_id": "product-category-box-20261125"}, "event_id": "f49e2db1-00ab-45ba-b7eb-42257ba3397c"}
+{"action": "focus_started", "at": "2026-12-14T03:03:27+00:00", "data": {"cadence": "sequential", "domain": "Native volume pricing and repeat orders"}, "event_id": "dde56b08-d391-44e9-a188-384fa26aacf6"}
+{"action": "decision_proposed", "at": "2026-12-14T03:03:27+00:00", "data": {"decision_id": "commerce-volume-pricing-20261213"}, "event_id": "31954a7a-1246-4e51-bd2d-95e1d7c12705"}
+{"action": "decision_locked", "at": "2026-12-14T03:03:27+00:00", "data": {"decision_id": "commerce-volume-pricing-20261213"}, "event_id": "b3a52408-d2b0-41a3-944e-e85cd411a167"}
+{"action": "decision_proposed", "at": "2026-12-14T03:03:27+00:00", "data": {"decision_id": "commerce-repeat-order-20261213"}, "event_id": "6e5d0808-942a-49e1-81d5-20d536ce956c"}
+{"action": "decision_locked", "at": "2026-12-14T03:03:27+00:00", "data": {"decision_id": "commerce-repeat-order-20261213"}, "event_id": "4ab0a276-814a-473f-9033-11a797ea7452"}
+{"action": "shared_understanding_confirmed", "at": "2026-12-14T03:03:28+00:00", "data": {"summary": "The requested native scope covers deterministic volume prices with a hard unit floor and live repeat-order cart building with explicit price and availability differences."}, "event_id": "7cd4be54-3685-4acb-b9c3-beb224932a59"}
+{"action": "decision_implemented", "at": "2026-12-14T03:05:35+00:00", "data": {"decision_id": "commerce-volume-pricing-20261213"}, "event_id": "29eda5eb-d3fd-4f0b-b4ef-a3e79b72078f"}
+{"action": "decision_implemented", "at": "2026-12-14T03:05:35+00:00", "data": {"decision_id": "commerce-repeat-order-20261213"}, "event_id": "1e9058f1-fb3d-48aa-95a4-bd3d2e0e5b28"}
+{"action": "decision_verified", "at": "2026-12-14T03:06:29+00:00", "data": {"decision_id": "commerce-volume-pricing-20261213"}, "event_id": "68cc8bc7-3658-4341-9bd8-1e65cd482490"}
+{"action": "decision_verified", "at": "2026-12-14T03:06:29+00:00", "data": {"decision_id": "commerce-repeat-order-20261213"}, "event_id": "03b66769-202d-46c9-bb48-a0938eee3256"}

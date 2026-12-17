@@ -17,6 +17,7 @@ import {
   GUEST_CHECKOUT_START_ROUTE,
   REVIEW_TOKEN_PATTERN,
   admitGuestCheckoutStartInput,
+  buildReorderCart,
   cartGuestCheckout,
   computeReviewedCartToken,
   prepareGuestCheckout,
@@ -943,4 +944,27 @@ test("catalog price change while unpaid checkout is active: reloaded cart token 
     assert.equal(replayed.checkout.total.minor, "2300");
     assert.equal(f.synth.sessions.size, 1);
   }
+});
+
+test("repeat cart prices bind review on write and read, and a changed tier requires fresh review", async t => {
+  const f = await setupPriced(t, null);
+  const schedule = minor => ({
+    minimumUnitPrice: { currency: "USD", minor: "100" },
+    tiers: [{ minQuantity: 5, unitPrice: { currency: "USD", minor } }],
+  });
+  const volumePricing = new Map([["hat", schedule("150")]]);
+  f.runtime.pricing.volumePricing = volumePricing;
+  const prior = [{ catalogItemId: "hat", quantity: 5, unitPrice: { currency: "USD", minor: "250" } }];
+  const repeat = await buildReorderCart({ catalog: f.runtime.catalog, availability: {}, pricing: f.runtime.pricing }, prior, null);
+  const saved = await f.cart(repeat.cart);
+  assert.equal(saved.reviewToken, await computeReviewedCartToken(saved.cart.version, saved.cart.lines, ["150"]));
+  assert.equal((await f.cart()).reviewToken, saved.reviewToken);
+  volumePricing.set("hat", schedule("180"));
+  const refused = await f.start({ contact, reviewToken: saved.reviewToken });
+  assert.equal(refused.error.code, "REVIEWED_CART_MISMATCH");
+  assert.equal(f.synth.counts().paymentCreates, 0);
+  const fresh = await f.cart();
+  const started = await f.start({ contact, reviewToken: fresh.reviewToken });
+  assert.equal(started.checkout.total.minor, "900");
+  assert.equal(f.synth.counts().paymentCreates, 1);
 });

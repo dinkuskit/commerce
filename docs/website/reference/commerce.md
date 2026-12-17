@@ -311,6 +311,14 @@ EmDash plugins cannot call each other, so Commerce hands news to the store's oth
 
 EmDash sites install Commerce only as the Registry build: from the Registry, or from the npm package's `@dinkuskit/commerce/sandbox` entry with its `@dinkuskit/commerce/descriptor`. The package root, `@dinkuskit/commerce`, is a library for host apps such as storefronts and feed builders: it exports Commerce's catalog, checkout, orders, feeds, structured data, store settings, storefront availability, inventory and fixed-bundle functions and types (shopper accounts live in the DinkusKit Accounts plugin), and the `@dinkuskit/commerce/features/*` entries export the same libraries one feature at a time. It is not an EmDash plugin: the native entry earlier packages carried (`createPlugin`, its default export, and `dinkusCommerce`) is removed, so a site that mounted it installs the Registry build instead. Its camelCase storage is not migrated.
 
+### Volume pricing and repeat orders for host apps
+
+The native checkout library exports `resolveVolumePrice` and `buildReorderCart`. These functions have no Registry settings or routes. On the trusted server, set `pricing.volumePricing` to a map keyed by sellable catalog item ID. Each entry has a `minimumUnitPrice` and `tiers` of `{ minQuantity, unitPrice }`. Use USD amounts with integer cents as strings. Quantities count the item's units. For an item sold by the gram, use 5, 25, 100, 500 and 1000 for breaks up to one kilogram.
+
+`resolveVolumePrice(livePrice, quantity, schedule)` uses the highest qualifying break for every unit and keeps a lower catalog sale price. Breaks must have distinct positive whole quantities and prices that stay flat or decrease. A catalog or tier price below the floor fails validation. Checkout rejects combined discounts that take a line below its floor times its quantity, before tax or shipping. It checks the reviewed price again when starting a new attempt.
+
+After authorizing access to the previous order, call `await buildReorderCart(execution, orderOrLines, cartVersion)` with the same catalog, availability and pricing as checkout. Use the cart's current version, or `null` for a new cart. Review `diffs` in prior line order. Each has the previous and current unit price before add-ons, `priceChanged` (null when no price is available), `outOfStock` and the live status. Duplicate items qualify together. Allowed backorders stay in the cart. Missing and unavailable items drop out. Pass only `cart` to the cart replacement operation, which replaces all existing lines. A null cart means nothing can be reordered. The preview reserves no stock and starts no payment.
+
 ## Next steps
 
 Start with [your first product](/docs/store-owners/first-product), or build the host in [Integrate DinkusKit into a site](/docs/developers/integrate).

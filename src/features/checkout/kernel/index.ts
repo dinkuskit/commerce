@@ -18,6 +18,8 @@ export type {
   WakeReconciliationResult,
 } from "../wake.js";
 export { startCheckout, reconcileCheckout, CheckoutError, REVIEW_TOKEN_PATTERN, computeReviewedCartToken } from "../orchestrate.js";
+export { buildReorderCart, type ReorderDiff, type ReorderLine, type ReorderResult } from "../reorder.js";
+export { resolveVolumePrice, type VolumePricing, type VolumeTier } from "../volume-pricing.js";
 export type { ReviewedCartLine, ReviewedCartShipping } from "../orchestrate.js";
 export { handOffPaidOrder, listPaidOrders, paidOrderOf } from "../paid-orders.js";
 export type { PaidOrderHandoffResult } from "../paid-orders.js";
