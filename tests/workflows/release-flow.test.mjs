@@ -42,6 +42,9 @@ import {
   repositoryRoot,
   runReleaseFlowCli,
   validateBetaPromotionGate,
+  evaluateBetaProofRef,
+  isBetaOfTarget,
+  proofVersionTokens,
   validateEmDashDispatchGate,
   verifyApprovedBetaSourceTree,
   verifyVersionOnlyPackageMetadata,
@@ -455,6 +458,111 @@ test("validateBetaPromotionGate enforces the beta at its release branch tip, not
   assert.equal(valid.ok, true);
   assert.equal(valid.releaseBranch, "release/0.3.1");
   assert.deepEqual(parseBetaProofRecord(valid.trailer), { betaVersion: "0.3.1-beta.1", betaSha, proofRef });
+});
+
+test("evaluateBetaProofRef matches the beta as a whole version token, never as a substring", () => {
+  const url = "https://github.com/dinkuskit/live-journeys/actions/runs/100";
+  assert.deepEqual(proofVersionTokens(`${url} (v0.9.0-beta.8 @running pass). Also 1.2.3.`), ["0.9.0-beta.8", "1.2.3"]);
+  assert.deepEqual(proofVersionTokens("0.9.0-beta.80"), ["0.9.0-beta.80"]);
+
+  // The reported defect: a failed run of beta.80 used to satisfy the gate for beta.8.
+  for (const proofRef of [
+    "FAILED 0.9.0-beta.80",
+    `${url} (0.9.0-beta.80 @running pass)`,
+    `${url} (10.9.0-beta.8 @running pass)`,
+    `${url} (0.9.0-beta.8.1 @running pass)`,
+    `${url} (0.9.0-beta.8-hotfix @running pass)`,
+    `${url} (0.9.0-beta.08 @running pass)`,
+    `${url} (0.9.0 @running pass)`,
+    // A proof naming two betas is not proof of either.
+    `${url} (0.9.0-beta.8 @running pass, after 0.9.0-beta.7)`,
+    "https://example.test/releases/tag/v0.9.0-beta.80 0.9.0-beta.8 @running pass",
+  ]) {
+    const result = evaluateBetaProofRef(proofRef, "0.9.0-beta.8");
+    assert.equal(result.ok, false, proofRef);
+    assert.equal(result.code, "beta_proof_version_mismatch", proofRef);
+  }
+
+  for (const proofRef of ["", "   ", url, `${url} @running pass`, "x0.9.0-beta.8 @running pass"]) {
+    assert.equal(evaluateBetaProofRef(proofRef, "0.9.0-beta.8").code, "missing_beta_proof", proofRef);
+  }
+
+  for (const proofRef of [
+    `${url} (0.9.0-beta.8 @running pass)`,
+    "run-999 0.9.0-beta.8 @running pass",
+    `${url} (v0.9.0-beta.8 @running passed).`,
+    `${url} (0.9.0-beta.8 @running pass, 0 failed, exit 0)`,
+    `${url} (0.9.0-beta.8 @running PASS; failures: 0; exit code: 0)`,
+  ]) {
+    assert.deepEqual(evaluateBetaProofRef(proofRef, "0.9.0-beta.8"), { ok: true, proofRef: proofRef.trim() }, proofRef);
+  }
+});
+
+test("evaluateBetaProofRef refuses failed, unfinished and non-zero-status proofs that name the exact beta", () => {
+  const url = "https://github.com/dinkuskit/live-journeys/actions/runs/100";
+  for (const proofRef of [
+    "FAILED 0.9.0-beta.8",
+    `${url} (0.9.0-beta.8 @running fail)`,
+    `${url} (0.9.0-beta.8 @running pass, 2 failed)`,
+    `${url} (0.9.0-beta.8 @running pass, failures=1)`,
+    `${url} (0.9.0-beta.8 @running pass, exit 1)`,
+    `${url} (0.9.0-beta.8 @running pass) exit code: 2`,
+    `${url} (0.9.0-beta.8 @running pass) status=1`,
+    `${url} (0.9.0-beta.8 @running cancelled)`,
+    `${url} (0.9.0-beta.8 @running timed out)`,
+    `${url} (0.9.0-beta.8 @running in_progress)`,
+    `${url} (0.9.0-beta.8 @running pass, 3 skipped)`,
+    `${url} (0.9.0-beta.8 @running did not pass)`,
+    // Naming the beta and the journeys is not a pass.
+    `${url} (0.9.0-beta.8 @running)`,
+    `${url} (0.9.0-beta.8 @running bypass)`,
+    `${url} (0.9.0-beta.8 @running passing-ish)`,
+  ]) {
+    const result = evaluateBetaProofRef(proofRef, "0.9.0-beta.8");
+    assert.equal(result.ok, false, proofRef);
+    assert.equal(result.code, "beta_proof_not_passing", proofRef);
+  }
+});
+
+test("validateBetaPromotionGate and the tag-time check require the exact beta version and a passing proof", () => {
+  const betaSha = "1234567890abcdef1234567890abcdef12345678";
+  const base = {
+    targetVersion: "0.9.0",
+    betaVersion: "0.9.0-beta.8",
+    betaTagSha: betaSha,
+    branchTipSha: betaSha,
+    registryHasBetaVersion: true,
+    proofRef: "run-1 (0.9.0-beta.8 @running pass)",
+  };
+  assert.equal(validateBetaPromotionGate(base).ok, true);
+
+  const collided = validateBetaPromotionGate({ ...base, proofRef: "FAILED 0.9.0-beta.80" });
+  assert.equal(collided.ok, false);
+  assert.equal(collided.code, "beta_proof_version_mismatch");
+  assert.match(collided.message, /exactly "0\.9\.0-beta\.8"/);
+  assert.equal(validateBetaPromotionGate({ ...base, proofRef: "run-1 (0.9.0-beta.80 @running pass)" }).code, "beta_proof_version_mismatch");
+  assert.equal(validateBetaPromotionGate({ ...base, proofRef: "FAILED 0.9.0-beta.8" }).code, "beta_proof_not_passing");
+  assert.equal(validateBetaPromotionGate({ ...base, proofRef: "run-1 (0.9.0-beta.8 @running pass, exit 1)" }).code, "beta_proof_not_passing");
+
+  // The beta itself must be exactly <target>-beta.<N>; a malformed one is refused, not thrown.
+  assert.equal(isBetaOfTarget("0.9.0-beta.8", "0.9.0"), true);
+  assert.equal(isBetaOfTarget("0.9.0-beta.80", "0.9.0"), true);
+  for (const betaVersion of ["0.9.0-beta.8x", "0.9.0-beta.", "0.9.0-beta.8.1", "0.9.0-beta.08", "0.9.00-beta.8", "10.9.0-beta.8", "0.9.0", ""]) {
+    assert.equal(isBetaOfTarget(betaVersion, "0.9.0"), false, betaVersion);
+    assert.equal(validateBetaPromotionGate({ ...base, betaVersion }).code, "beta_version_mismatch", betaVersion);
+  }
+  assert.equal(isBetaOfTarget("0x9y0-beta.8", "0.9.0"), false);
+
+  // A release commit whose trailer names beta.8 but whose proof text is for beta.80, or failed, is not tagged.
+  const tagCheck = (proofRef) => verifyApprovedBetaSourceTree({
+    version: "0.9.0",
+    proof: { betaVersion: "0.9.0-beta.8", betaSha, proofRef },
+    betaTagSha: betaSha,
+  });
+  assert.equal(tagCheck("FAILED 0.9.0-beta.80").code, "beta_proof_version_mismatch");
+  assert.equal(tagCheck("run-1 (0.9.0-beta.8 @running fail)").code, "beta_proof_not_passing");
+  assert.notEqual(tagCheck("run-1 (0.9.0-beta.8 @running pass)").code, "beta_proof_not_passing");
+  assert.equal(verifyApprovedBetaSourceTree({ version: "0.9.0", proof: { betaVersion: "0.9.0-beta.8x", betaSha }, betaTagSha: betaSha }).code, "beta_version_mismatch");
 });
 
 test("insertChangelogSection puts a version above the newest section once", () => {

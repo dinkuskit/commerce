@@ -101,3 +101,45 @@ test('Orders brings in paid orders automatically the first time it has no copies
     assert.equal((await orders.get(paid.order.orderId)).paidOrder.orderId, paid.order.orderId);
   } finally { await db.destroy(); }
 });
+
+test('an order Orders cannot keep is reported, never hidden, and the rest are still brought in', async () => {
+  const database = new BetterSqlite3(':memory:');
+  database.exec('CREATE TABLE _plugin_storage (plugin_id TEXT, collection TEXT, id TEXT, data TEXT, revision TEXT, created_at TEXT, updated_at TEXT, PRIMARY KEY(plugin_id,collection,id))');
+  const db = new Kysely({ dialect: new SqliteDialect({ database }) });
+  const carts = new PluginStorageRepository(db, 'orders-proof', 'checkout_carts', []);
+  const kept = new PluginStorageRepository(db, 'orders-proof', 'orders', ['emailKey', 'shippedKey', 'paidKey']);
+  try {
+    const f = fixture(createCheckoutStore(carts), false);
+    f.setPayment('paid');
+    const paid = [];
+    for (const cartId of ['cart-a', 'cart-b', 'cart-c']) paid.push(await startCheckout(f.execution, cartId, withSyntheticCheckoutContact(cart)));
+    // Orders' storage refuses one order's write, as a restarted Worker or a busy database would.
+    let refuse = paid[1].order.orderId;
+    const orders = new Proxy(kept, { get(target, key) {
+      if (key === 'compareAndSet') return (id, ...rest) => id === refuse ? Promise.reject(new Error('orders write interrupted')) : target.compareAndSet(id, ...rest);
+      const value = target[key];
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    const load = input => ordersBlocks({ user: { role: 50 }, ui: { surface: 'admin-page' }, input }, { storage: { orders } }, { paidOrders: () => listPaidOrders(carts) });
+    const titles = response => response.blocks.filter(block => block.type === 'banner').map(block => block.title);
+
+    // The first visit brings orders in on its own: it stays quiet about what it kept, but not about what it could not.
+    const first = await load({ type: 'page_load', page: '/orders' });
+    assert.deepEqual(titles(first), ['1 order not brought in']);
+    assert.equal(await kept.get(paid[0].order.orderId) !== null, true);
+    assert.equal(await kept.get(paid[1].order.orderId), null);
+    assert.equal(await kept.get(paid[2].order.orderId) !== null, true);
+
+    // The button reports the same failure beside what it did bring in, instead of "Orders unavailable" or "No missing orders".
+    const again = await load({ type: 'block_action', action_id: 'orders.import' });
+    assert.deepEqual(titles(again), ['No missing orders', '1 order not brought in']);
+    assert.doesNotMatch(JSON.stringify(again), /Orders unavailable/);
+
+    // Once Orders can write again the same press brings the order in, exactly once.
+    refuse = '';
+    assert.deepEqual(titles(await load({ type: 'block_action', action_id: 'orders.import' })), ['Brought in 1 missing order']);
+    assert.deepEqual((await kept.get(paid[1].order.orderId)).paidOrder, { schema: 'dinkuskit.commerce.paid-order/v1', ...paid[1].order });
+    assert.deepEqual(titles(await load({ type: 'block_action', action_id: 'orders.import' })), ['No missing orders']);
+    assert.equal(await kept.count(), 3);
+  } finally { await db.destroy(); }
+});

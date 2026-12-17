@@ -125,7 +125,12 @@ When the newest beta's journeys pass, press **Run workflow** with
 run's address followed by the beta version, for example
 `https://github.com/dinkuskit/live-journeys/actions/runs/<run id> (X.Y.Z-beta.N @running pass)`.
 The address alone has no version in it, and the gate refuses a proof that
-doesn't name the beta.
+doesn't name the beta. The version is matched whole: a proof for
+`X.Y.Z-beta.80` is not a proof for `X.Y.Z-beta.8`, and a proof that names a
+second, different version is refused. It must also say `pass`, and it is refused if it
+reports a failure, an unfinished run or a non-zero exit status (`0 failed` and
+`exit 0` are fine). The same check runs again on the merged release commit's
+`Release-Beta-Proof` record before the stable tag is made.
 
 The gate checks that `vX.Y.Z-beta.N` is the tip of `release/X.Y.Z` (if a
 fix was added since, promote that newer beta once it passes), that `vX.Y.Z`
