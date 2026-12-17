@@ -41,13 +41,9 @@ export async function reconcilePaymentWakes(
 ): Promise<WakeReconciliationResult[]> {
   const results: WakeReconciliationResult[] = [];
   const retain = (wake: CommercePaymentWake, reason: Extract<WakeReconciliationResult, { status: "retained" }>["reason"]) => results.push({ wake, status: "retained", reason });
-  let pending: readonly CommercePaymentWake[];
-  try {
-    if (signal?.aborted) return results;
-    pending = await wakes.list(signal);
-  } catch {
-    return results;
-  }
+  if (signal?.aborted) return results;
+  // A list that fails is a failed pass, never an empty one: it throws, and the caller reports the pass as unavailable.
+  const pending = await wakes.list(signal);
   for (const wake of pending) {
     if (signal?.aborted) break;
     let association;

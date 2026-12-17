@@ -37,15 +37,17 @@ const OUTCOMES: Record<string, [string, string, string, string]> = {
 /** Asks Checkout for its paid orders and keeps a copy of each one Orders lacks. */
 async function bringIn(collection: OrdersCollection, services: OrdersServices, numbers?: OrderNumbers): Promise<Block[]> {
   const receiver = createPaidOrderReceiver(collection, numbers);
-  let stored = 0, conflicts = 0;
+  let stored = 0, conflicts = 0, failed = 0;
   for (const order of await services.paidOrders!()) {
-    const outcome = await receiver.receive(order);
+    // An order Orders cannot keep right now is counted and reported; it never hides the rest or reads as "No missing orders".
+    const outcome = await receiver.receive(order).catch(() => { failed++; });
     if (outcome === 'stored') stored++;
     if (outcome === 'conflict') conflicts++;
   }
   return [
     bannerBlock('default', stored ? 'Brought in ' + stored + ' missing order' + (stored === 1 ? '' : 's') : 'No missing orders'),
     ...(conflicts ? [bannerBlock('error', conflicts + ' order' + (conflicts === 1 ? ' differs' : 's differ') + ' from Checkout', 'Orders kept its first copy.')] : []),
+    ...(failed ? [bannerBlock('error', failed + ' order' + (failed === 1 ? '' : 's') + ' not brought in', 'Try again.')] : []),
   ];
 }
 
@@ -138,7 +140,8 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
     let { orders, total } = await pageOrders(collection, offset);
     // Orders paid before Orders kept its own copies come over the first time the page finds none.
     if (!total && services.paidOrders && !notices.length) {
-      await bringIn(collection, services, numbers);
+      // The first visit brings orders in quietly, but says so when one differs or could not be kept.
+      notices = (await bringIn(collection, services, numbers)).slice(1);
       ({ orders, total } = await pageOrders(collection, offset));
     } else if (notices.length) ({ orders, total } = await pageOrders(collection, offset));
     // Orders kept before numbering get their numbers here, oldest payment first across all of them, whichever page

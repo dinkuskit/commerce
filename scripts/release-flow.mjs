@@ -458,12 +458,25 @@ export function verifyApprovedBetaSourceTree({
     };
   }
 
-  if (!String(proof.betaVersion).startsWith(`${version}-beta.`) || parseSemver(proof.betaVersion).beta === null) {
+  if (!isBetaOfTarget(proof.betaVersion, version)) {
     return {
       ok: false,
       code: "beta_version_mismatch",
       message: `Refusing to tag v${version}: ${BETA_PROOF_TRAILER} beta "${proof.betaVersion}" does not match target "${version}-beta.<N>".`,
     };
+  }
+
+  // The trailer's proof is read again at tag time, so a hand-written release commit cannot carry a
+  // failed or differently-versioned proof past the promote gate.
+  if (proof.proofRef !== undefined) {
+    const recorded = evaluateBetaProofRef(proof.proofRef, proof.betaVersion);
+    if (!recorded.ok) {
+      return {
+        ok: false,
+        code: recorded.code,
+        message: `Refusing to tag v${version}: ${BETA_PROOF_TRAILER} proof ${recorded.reason}.`,
+      };
+    }
   }
 
   const normalizedProofSha = String(proof.betaSha).trim().toLowerCase();
@@ -614,6 +627,59 @@ export function parseBetaProofRecord(text) {
   };
 }
 
+// True only when `betaVersion` is exactly `<targetVersion>-beta.<N>`. A malformed version is a
+// mismatch, never a thrown parse error.
+export function isBetaOfTarget(betaVersion, targetVersion) {
+  return new RegExp(`^${String(targetVersion).replace(/\./g, "\\.")}-beta\\.(?:0|[1-9]\\d*)$`).test(String(betaVersion));
+}
+
+// Every version-shaped run of characters in a proof, taken whole: "0.9.0-beta.80" is one token and
+// never also "0.9.0-beta.8". A leading "v" and sentence punctuation after the version are dropped.
+const PROOF_VERSION_TOKEN = /(?<![0-9A-Za-z.+-])v?(\d+\.\d+\.\d+(?:[.+-][0-9A-Za-z.+-]*)?)/g;
+const PROOF_FAILURE_WORD =
+  "(?:fail|error|cancel|abort|timed[ _-]?out|timeout|skipp|incomplete|pending|queued|in[ _-]?progress|flak|broke)[a-z]*";
+const PROOF_EXIT_WORD = "(?:exit(?:[ _-]?(?:code|status))?|status|rc)";
+
+export function proofVersionTokens(proofRef) {
+  return [...String(proofRef).matchAll(PROOF_VERSION_TOKEN)].map((match) => match[1].replace(/[.+-]+$/, ""));
+}
+
+// Reads the proof_ref an owner types for Promote: `<run address> (X.Y.Z-beta.N @running pass)`.
+// The proof must name the beta as a whole version token and no other version, say the journeys
+// passed, and state no failure, unfinished run or non-zero exit status. A zero count such as
+// "0 failed" or "exit 0" is not a failure.
+export function evaluateBetaProofRef(proofRef, betaVersion) {
+  const proof = String(proofRef ?? "").trim();
+  const versions = proofVersionTokens(proof);
+  if (!proof || versions.length === 0) {
+    return { ok: false, code: "missing_beta_proof", reason: `does not name "${betaVersion}"` };
+  }
+  const other = versions.find((version) => version !== betaVersion);
+  if (other !== undefined) {
+    return { ok: false, code: "beta_proof_version_mismatch", reason: `names "${other}", not exactly "${betaVersion}"` };
+  }
+
+  // The status is read from what is left once the versions are removed, so a version never reads as a count.
+  const status = proof.replace(PROOF_VERSION_TOKEN, " ").toLowerCase();
+  const exit = new RegExp(`\\b${PROOF_EXIT_WORD}\\s*(?:[=:]|is|was|of)?\\s*(-?\\d+)\\b`, "g");
+  for (const match of status.matchAll(exit)) {
+    if (Number(match[1]) !== 0) {
+      return { ok: false, code: "beta_proof_not_passing", reason: `reports a non-zero status ("${match[0].trim()}")` };
+    }
+  }
+  const settled = status
+    .replace(new RegExp(`\\b(?:0|no|zero)\\s+${PROOF_FAILURE_WORD}`, "g"), " ")
+    .replace(new RegExp(`\\b${PROOF_FAILURE_WORD}\\s*[=:]\\s*0\\b`, "g"), " ");
+  const failure = new RegExp(`\\b${PROOF_FAILURE_WORD}`).exec(settled);
+  if (failure) {
+    return { ok: false, code: "beta_proof_not_passing", reason: `reports "${failure[0]}"` };
+  }
+  if (/\b(?:not|never|didn'?t|did not|without)\s+(?:a\s+)?pass/.test(settled) || !/(?<![\w-])pass(?:ed)?(?![\w-])/.test(settled)) {
+    return { ok: false, code: "beta_proof_not_passing", reason: 'does not say the journeys passed ("@running pass")' };
+  }
+  return { ok: true, proofRef: proof };
+}
+
 export function validateBetaPromotionGate({
   targetVersion,
   betaVersion,
@@ -631,8 +697,7 @@ export function validateBetaPromotionGate({
     };
   }
 
-  const expectedPrefix = `${targetVersion}-beta.`;
-  if (!String(betaVersion).startsWith(expectedPrefix) || parseSemver(betaVersion).beta === null) {
+  if (!isBetaOfTarget(betaVersion, targetVersion)) {
     return {
       ok: false,
       code: "beta_version_mismatch",
@@ -681,14 +746,15 @@ export function validateBetaPromotionGate({
     };
   }
 
-  const trimmedProof = String(proofRef).trim();
-  if (!trimmedProof || !trimmedProof.includes(betaVersion)) {
+  const proof = evaluateBetaProofRef(proofRef, betaVersion);
+  if (!proof.ok) {
     return {
       ok: false,
-      code: "missing_beta_proof",
-      message: `Promotion requires a recorded beta-store @running journey pass proof naming "${betaVersion}".`,
+      code: proof.code,
+      message: `Promotion requires a recorded beta-store @running journey pass proof naming exactly "${betaVersion}": proof_ref ${proof.reason}.`,
     };
   }
+  const trimmedProof = proof.proofRef;
 
   return {
     ok: true,

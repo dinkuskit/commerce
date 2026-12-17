@@ -111,9 +111,12 @@ export function projectGuestCheckout(
     paid !== null || isTerminalOrReleased || isExpired
       ? null
       : attempt.session?.redirectUrl ?? null;
+  // Past its local deadline an open session cannot be paid, and only Payments can say how it ended. Every read
+  // reports that the way the status check does, as a recoverable failure, never as a healthy pending checkout.
+  const view = isExpired && attempt.phase === "paying" ? { ...attempt, session: undefined } : attempt;
   return {
     schema: GUEST_CHECKOUT_PROJECTION_SCHEMA,
-    state: stateOf(attempt),
+    state: stateOf(view),
     attemptId: attempt.attemptId,
     ...projectedOptions(attempt),
     lines,
@@ -122,6 +125,6 @@ export function projectGuestCheckout(
     redirectUrl,
     order: paid,
     retryAfter: attempt.phase === "released" ? attempt.attemptId : null,
-    unavailable: unavailableOf(attempt),
+    unavailable: unavailableOf(view),
   };
 }

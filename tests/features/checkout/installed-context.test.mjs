@@ -474,8 +474,12 @@ test("paid checkout return reconciles its own wakes immediately and stays resili
   assert.equal(listDown.ok, true);
   assert.equal(listDown.checkout.state, "paid");
   assert.equal(listDown.checkout.order.orderId, paidRead.checkout.order.orderId);
+  // The background pass reports the same outage as unavailable, never as a pass that found nothing waiting.
+  assert.deepEqual(await handlers.reconcileWakes(ctx), { executed: false, reason: "unavailable" });
+  assert.deepEqual(await handlers.reconcileWakes(ctx, 2), { executed: false, reason: "unavailable" });
 
   failList = false;
+  assert.equal((await handlers.reconcileWakes(ctx)).executed, true);
   failAck = true;
   wakes.push({ eventId: "wake-ack-fail", attemptId: started.checkout.attemptId, bindingRef: "stripe-test-binding", deliveryGeneration: 3, wokeAt: 1002 });
   const ackDown = await handlers.cart({ input: {}, request: request({}, capability), requestMeta: {} }, ctx);
