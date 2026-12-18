@@ -3,4 +3,4 @@
  * "2027-02-31" is refused: the date it parses to is a different day.
  */
 export const isCalendarDay = (value: unknown): value is string =>
-  typeof value === "string" && value.length === 10 && !!new Date(value).toJSON()?.startsWith(value);
+  typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !!new Date(value).toJSON()?.startsWith(value);

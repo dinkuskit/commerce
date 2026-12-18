@@ -9,8 +9,23 @@ import type {
 } from "./types.js";
 import { CHECKOUT_PRICING_SCHEMA } from "./types.js";
 
+const MAX_SAFE_RATE = BigInt(Number.MAX_SAFE_INTEGER);
+
 function fail(message: string): never {
   throw new Error(message);
+}
+
+function parseRate(value: unknown): bigint {
+  if (value === undefined) return 0n;
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value < 0) fail("Invalid add-on answer");
+    return BigInt(value);
+  }
+  if (typeof value === "string" && /^\d+$/.test(value)) {
+    const rate = BigInt(value);
+    if (rate <= MAX_SAFE_RATE) return rate;
+  }
+  fail("Invalid add-on answer");
 }
 
 /** An amount times a rate in millionths, to the cent, halves up. */
@@ -74,18 +89,34 @@ export async function composeCheckoutPricing(
   const config = shipsGoods ? (resolvedShipping ?? await pricing.resolveShippingConfiguration()) : NOT_SHIPPED;
   if (!config) fail("Pricing configuration unavailable");
   const taxed = addons.some(answer => answer.to !== undefined);
+  let shipRate = 0n;
+  for (const answer of addons) {
+    if (!answer || !Array.isArray(answer.lines) || answer.lines.length !== lines.length ||
+        answer.to !== undefined && answer.to !== to) {
+      fail("Checkout contention; retry");
+    }
+    if (answer.to === undefined && answer.shipRate !== undefined) {
+      fail("Invalid add-on answer");
+    }
+    shipRate += parseRate(answer.shipRate);
+  }
   const pricingLines: CheckoutPricingLine[] = lines.map((line, index) => {
+    if (!Number.isSafeInteger(line.quantity) || line.quantity < 1) {
+      fail("Invalid quantity");
+    }
     const unit = normalizeMoney(line.unitPrice);
     const subtotal = parseMinorUnits(unit.minor) * BigInt(line.quantity);
     let off = 0n, rate = 0n;
     for (const answer of addons) {
       const said = answer.lines[index];
-      if (answer.lines.length !== lines.length || said.item !== line.catalogItemId || said.price !== unit.minor || said.qty !== line.quantity ||
-        answer.to !== undefined && answer.to !== to) {
+      if (!said || said.item !== line.catalogItemId || said.price !== unit.minor || said.qty !== line.quantity) {
         fail("Checkout contention; retry");
       }
+      if (answer.to === undefined && said.rate !== undefined) {
+        fail("Invalid add-on answer");
+      }
       off += parseMinorUnits(said.off);
-      rate += BigInt(said.rate ?? 0);
+      rate += parseRate(said.rate);
     }
     if (off > subtotal) fail("Invalid add-on answer");
     return {
@@ -102,7 +133,7 @@ export async function composeCheckoutPricing(
   let charge = shippingCharge(config, BigInt(netMerchandise.minor));
   if (free) charge = usd(0n);
   const tax = pricingLines.reduce((total, line) => total + BigInt(line.tax?.minor ?? 0),
-    cents(BigInt(charge.minor), addons.reduce((total, answer) => total + BigInt(answer.shipRate ?? 0), 0n)));
+    cents(BigInt(charge.minor), shipRate));
   return Object.freeze({
     schema: CHECKOUT_PRICING_SCHEMA,
     merchandiseSubtotal,
