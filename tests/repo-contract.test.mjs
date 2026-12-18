@@ -4,7 +4,20 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { auditRepository, repositoryRoot } from "../scripts/repo-contract.mjs";
+import { auditRepository, checkWorkerBundle, repositoryRoot } from "../scripts/repo-contract.mjs";
+
+test("Workers budget rejects missing, empty and oversized output and accepts the exact byte limit", async t => {
+  const root = await mkdtemp(join(tmpdir(), "commerce-worker-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "plugin.mjs");
+  await assert.rejects(checkWorkerBundle(path), { code: "ENOENT" });
+  await writeFile(path, "");
+  await assert.rejects(checkWorkerBundle(path), /bundle 0 bytes/);
+  await writeFile(path, "é".repeat(65536));
+  assert.equal((await checkWorkerBundle(path)).length, 131072);
+  await writeFile(path, Buffer.alloc(131073));
+  await assert.rejects(checkWorkerBundle(path), /bundle 131073 bytes/);
+});
 
 const requiredPublicFiles = [
   ".gitattributes",
@@ -36,13 +49,13 @@ const requiredPublicManifest = {
   },
   files: ["dist", "emdash-plugin.jsonc", "cli"],
   peerDependencies: {
-    emdash: "1.6.0",
+    emdash: "1.7.1",
   },
   dinkuskit: {
     emdashCompatibility: {
-      apiPeer: "1.6.0",
+      apiPeer: "1.7.1",
       nodeEngine: ">=24.15.0 <25",
-      packageIntegrity: "sha512-AbHLzp8gbH9H7oJAjeDB3ULth3/BjC04tFuB70EjuF7KXgFI7IF93UeyCvkojlHO/0I8tqgbjH+35Fg/9zYNeQ==",
+      packageIntegrity: "sha512-mZsJTsXtInYTr6o/7RZ9J+DrHbQKzc3ukHoSxREYBqQzzItF9eUfOLkjwhRzRkBBq0fZmbI0RhTSvHtVFA6jsQ==",
       mountedSitePilot: "private",
       requiredSourceVisibility: "public",
       requiredSourceRepository: "https://github.com/emdash-cms/emdash",

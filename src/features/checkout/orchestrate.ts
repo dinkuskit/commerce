@@ -2,14 +2,14 @@ import { epochSeconds } from "../../shared/clock.js";
 import { catalogItemIdOf, fieldHasText, isRecord, sortedKeys } from "../../shared/record.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { sha256Hex } from "../../shared/secret.js";
-import { normalizeMoney, parseMinorUnits } from "../catalog/kernel/index.js";
+import { normalizeMoney, parseMinorUnits, type Money } from "../catalog/kernel/index.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
 import { createCurrentPaymentRequest, providerSessionWindowIsValid } from "./payment-window.js";
 import { composeCheckoutPricing, taxAddress } from "./pricing.js";
 import { handOffPaidOrder, type PaidOrderHandoffResult } from "./paid-orders.js";
 import { cut, lineOptions } from "../../shared/line-text.js";
 import { CHECKOUT_PRICING_SCHEMA, CHECKOUT_VARIANT_SELECTION_SCHEMA } from "./types.js";
-import type { AddonAnswer, AddonUse, CartLine, CheckoutAttempt, CheckoutExecution, CheckoutPaymentAssociation, CheckoutRecord, CheckoutLine, CheckoutVariantSelectionSnapshot, PaymentOutcome, PaymentSession, StockRequest } from "./types.js";
+import type { AddonAnswer, AddonUse, CartLine, CheckoutAttempt, CheckoutExecution, CheckoutPaymentAssociation, CheckoutRecord, CheckoutLine, CheckoutVariantSelectionSnapshot, PaymentOutcome, PaymentSession, StockRequest, TrustedShippingConfiguration } from "./types.js";
 import {
   captureCheckoutContact,
   CheckoutContactError,
@@ -27,10 +27,27 @@ export interface ReviewedCartLine {
   quantity: number;
 }
 
+export type ReviewedCartShipping = Pick<TrustedShippingConfiguration, "mode" | "amount" | "freeOver"> & {
+  configurationId?: string;
+  revision?: number;
+};
+
+const moneyMinor = (money: Money | undefined) =>
+  money?.currency === "USD" && typeof money.minor === "string" && UNIT_MINOR_PATTERN.test(money.minor) ? money.minor : "invalid";
+
+function canonicalShipping(shipping: ReviewedCartShipping): string {
+  const id = typeof shipping.configurationId === "string" && shipping.configurationId.trim() ? shipping.configurationId.trim() : null;
+  const rev = typeof shipping.revision === "number" && Number.isSafeInteger(shipping.revision) ? shipping.revision : null;
+  const amount = shipping.amount === undefined ? (shipping.mode === "free" ? "0" : null) : moneyMinor(shipping.amount);
+  const freeOver = shipping.freeOver === undefined ? null : moneyMinor(shipping.freeOver);
+  return JSON.stringify([id, rev, shipping.mode, amount, freeOver]);
+}
+
 export async function computeReviewedCartToken(
   version: string | number | null,
   lines: readonly ReviewedCartLine[],
   unitMinors: readonly (string | undefined)[],
+  shipping?: ReviewedCartShipping | null,
 ): Promise<string> {
   const sorted = lines
     .map((line, index) => ({ line, unit: unitMinors[index] }))
@@ -44,8 +61,31 @@ export async function computeReviewedCartToken(
     else subtotal += BigInt(unit) * BigInt(line.quantity);
     parts.push(`${line.catalogItemId}:${line.quantity}:${unit}`);
   }
-  const canonical = `v2|${version ?? "null"}|USD|${parts.join("|")}|${priced ? subtotal.toString() : "unpriced"}`;
+  const body = `${version ?? "null"}|USD|${parts.join("|")}|${priced ? subtotal.toString() : "unpriced"}`;
+  const canonical = shipping ? `v3|${body}|ship:${canonicalShipping(shipping)}` : `v2|${body}`;
   return `review:${await sha256Hex(canonical)}:${lines.length}`;
+}
+
+/** Reviewed-cart token matching an active unpaid attempt's frozen terms at the current cart version. */
+export async function activeAttemptReviewToken(
+  version: string | number | null,
+  attempt: CheckoutAttempt,
+  pricing?: CheckoutExecution["pricing"],
+): Promise<string> {
+  const frozenShip = attempt.payment.pricing?.shipping;
+  let shipping: ReviewedCartShipping | undefined;
+  if (frozenShip && frozenShip.configurationId !== "not-shipped") {
+    const currentShip = pricing ? await pricing.resolveShippingConfiguration() : null;
+    shipping = currentShip &&
+      currentShip.configurationId.trim() === frozenShip.configurationId &&
+      currentShip.revision === frozenShip.revision &&
+      (currentShip.mode === frozenShip.mode
+        ? frozenShip.mode !== "flat" || frozenShip.charge.minor === currentShip.amount?.minor
+        : frozenShip.mode === "free" && frozenShip.charge.minor === "0" && Boolean(currentShip.freeOver || attempt.addons?.length))
+      ? currentShip
+      : { configurationId: frozenShip.configurationId, revision: frozenShip.revision, mode: frozenShip.mode, ...(frozenShip.mode === "flat" ? { amount: frozenShip.charge } : {}) };
+  }
+  return computeReviewedCartToken(version, attempt.payment.lines, attempt.payment.lines.map(line => line.unitPrice.minor), shipping);
 }
 
 const QUOTE_FAILURES = {
@@ -88,11 +128,23 @@ async function freeze(
   }
   const quote = await quoteCatalogBasket(e.catalog, cart.map(catalogItemIdOf), e.availability);
   if (!quote.ok) fail(QUOTE_FAILURES[quote.reason]!);
-  if (reviewToken !== undefined) {
-    const computed = await computeReviewedCartToken(cartVersion ?? null, cart, quote.lines.map(quoted => quoted.unitPrice?.minor));
-    if (reviewToken !== computed) fail("Reviewed cart mismatch");
-  }
   const shipsGoods = quote.lines.some(line => line.fulfillment === "physical");
+  let resolvedShipping: TrustedShippingConfiguration | undefined;
+  let reviewedToken: string | undefined;
+  if (reviewToken !== undefined) {
+    if (shipsGoods && e.pricing) {
+      const config = await e.pricing.resolveShippingConfiguration();
+      if (!config) fail("Pricing configuration unavailable");
+      resolvedShipping = structuredClone(config);
+    }
+    reviewedToken = await computeReviewedCartToken(
+      cartVersion ?? null,
+      cart,
+      quote.lines.map(quoted => quoted.unitPrice?.minor),
+      resolvedShipping,
+    );
+    if (reviewToken !== reviewedToken) fail("Reviewed cart mismatch");
+  }
   const contactSnapshot = await captureCheckoutContact(rawContact, e.loadCheckoutContactRequirements, shipsGoods);
   for (const [index, quoted] of quote.lines.entries()) {
     const line = cart[index];
@@ -114,14 +166,26 @@ async function freeze(
     }
   }
   const { delivery, billing } = contactSnapshot.contact;
-  const pricing = e.pricing ? await composeCheckoutPricing(lines, e, shipsGoods, addons, taxAddress(delivery ?? billing))
+  if (!resolvedShipping && shipsGoods && e.pricing) {
+    const config = await e.pricing.resolveShippingConfiguration();
+    if (!config) fail("Pricing configuration unavailable");
+    resolvedShipping = structuredClone(config);
+  }
+  const pricing = e.pricing ? await composeCheckoutPricing(lines, e, shipsGoods, addons, taxAddress(delivery ?? billing), resolvedShipping)
     : addons ? fail("Pricing composition is unavailable") : undefined;
+  reviewedToken ??= await computeReviewedCartToken(
+    cartVersion ?? null,
+    cart,
+    quote.lines.map(quoted => quoted.unitPrice?.minor),
+    resolvedShipping,
+  );
   const minor = lines.reduce((sum, line) => sum + parseMinorUnits(line.unitPrice.minor) * BigInt(line.quantity), 0n).toString();
   const total = pricing?.finalTotal ?? normalizeMoney({ currency: "USD", minor });
   return {
     attemptId,
     cart,
     contactSnapshot,
+    reviewToken: reviewedToken,
     ...(e.paymentMode ? { paymentMode: e.paymentMode } : {}),
     ...(selections.length ? { variantSelections: selections } : {}),
     payment: createCurrentPaymentRequest({
@@ -161,8 +225,8 @@ function addonAnswers(list: AddonAnswer[]): AddonAnswer[] {
   return list;
 }
 const chosen = (addons?: readonly AddonUse[]) => JSON.stringify(addons?.map(({ from, codes }) => [from, codes]) ?? []);
-/** Prefer a paid attempt over later ones (a late payment wake can revive an earlier expired attempt). */
-export const currentAttempt = (attempts?: readonly CheckoutAttempt[]) => attempts?.filter(a => a.phase === "paid").at(-1) ?? attempts?.at(-1);
+/** Prefer the earliest paid attempt over later ones (a late payment wake can revive an earlier expired attempt). */
+export const currentAttempt = (attempts?: readonly CheckoutAttempt[]) => attempts?.find(a => a.phase === "paid") ?? attempts?.at(-1);
 
 /** cartId is a server-owned, tenant-scoped guest capability; never accept arbitrary browser IDs. */
 /** `saved`: the lines were read from the saved cart, which must still hold them (the guest route). */
@@ -179,6 +243,11 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
     fence?.(stored?.record);
     const previous = currentAttempt(stored?.record.attempts);
     if (previous && previous.phase !== "released") {
+      if (reviewToken !== undefined && previous.phase !== "paid" &&
+        reviewToken !== previous.reviewToken &&
+        reviewToken !== await activeAttemptReviewToken(stored!.version, previous, e.pricing)) {
+        fail("Reviewed cart mismatch");
+      }
       // Its cart and its add-ons' codes are both frozen.
       if (JSON.stringify(previous.cart) + chosen(previous.addons) !== JSON.stringify(cart) + chosen(requested)) fail("Active checkout cart is frozen");
       return drive(e, cartId, previous.attemptId, true);
@@ -381,10 +450,12 @@ async function drive(
     if (!attempt) fail("Checkout not found");
     if (wake?.signal?.aborted) return attempt;
     if (attempt.phase === "paid") return finishPaid(e, cartId, attempt, wake);
-    const paidSibling = create ? stored.record.attempts.find(a => a.phase === "paid" && a.attemptId !== attemptId) : undefined;
+    const isZero = attempt.payment.total.currency === "USD" && attempt.payment.total.minor === "0";
+    const paidSibling = stored.record.attempts.find(a => (a.phase === "paid" || !!a.order) && a.attemptId !== attemptId);
+    const supersededBy = create || isZero ? paidSibling : undefined;
     // Only a payment wake asks again about a checkout that ended unpaid (commerce-late-payment-makes-order-20261123).
     if (attempt.phase === "released" && !(wake && attempt.paymentReleaseReason === "expired-unpaid")) {
-      return paidSibling ? finishPaid(e, cartId, paidSibling, wake) : attempt;
+      return supersededBy ? finishPaid(e, cartId, supersededBy, wake) : attempt;
     }
     const next = structuredClone(attempt);
     if (attempt.contactSnapshot) {
@@ -423,42 +494,46 @@ async function drive(
       next.phase = "released";
     } else {
       // A sibling attempt already paid (a late payment can revive an earlier one):
-      // never initiate another payment; retain paying retries until Payments
-      // authoritatively fences creation or confirms expiry.
-      if (paidSibling) return finishPaid(e, cartId, paidSibling, wake);
-      // Resuming an appended attempt opens a payment session only after the same claim.
-      if (create && e.paymentAssociations) {
-        if (!await claimedForDrive(e, cartId, attempt)) continue;
-        if (!attempt.session && (await e.store.read(cartId))?.version !== stored.version) continue;
-      }
-      if (attempt.payment.total.currency === "USD" && attempt.payment.total.minor === "0") {
-        completeOrder(e, next, attempt, attemptId);
+      // never initiate another payment or complete a $0 retry; retain non-zero
+      // paying retries until Payments authoritatively fences creation or confirms expiry.
+      if (supersededBy) {
+        if (!isZero) return finishPaid(e, cartId, supersededBy, wake);
+        release(next, "never-started");
       } else {
-        // Current host support is not an authoritative provider creation fence.
-        if (attempt.payment.pricing && e.pricing?.paymentPricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
-        // Started in the other mode: wait until the store is back in it, so a test payment never becomes a live order or the reverse.
-        if ((attempt.paymentMode ?? "test") !== (e.paymentMode ?? "test")) return attempt;
-        let outcome: PaymentOutcome;
-        try {
-          const payments = await e.resolvePayments(attempt.payment.bindingRef);
-          if (!payments || attempt.payment.pricing && payments.pricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
-          outcome = await (create ? payments.ensureSession(structuredClone(attempt.payment)) : payments.lookup(structuredClone(attempt.payment), wake?.signal));
-        } catch { return attempt; }
-        validateOutcome(outcome, attempt);
-        if (attempt.phase === "released" && outcome.outcome !== "paid") {
-          if (outcome.outcome === "expired-unpaid") wake!.unpaid = true;
-          return attempt;
+        // Resuming an appended attempt opens a payment session only after the same claim.
+        if (create && e.paymentAssociations) {
+          if (!await claimedForDrive(e, cartId, attempt)) continue;
+          if (!attempt.session && (await e.store.read(cartId))?.version !== stored.version) continue;
         }
-        if (outcome.outcome === "unknown") return attempt;
-        if (outcome.outcome === "not-created") {
-          release(next, "not-created");
-        }
-        else {
-          next.session = outcome.session;
-          if (outcome.outcome === "paid") {
-            completeOrder(e, next, attempt, attemptId, outcome.paymentId);
-          } else if (outcome.outcome === "expired-unpaid") {
-            release(next, "expired-unpaid");
+        if (isZero) {
+          completeOrder(e, next, attempt, attemptId);
+        } else {
+          // Current host support is not an authoritative provider creation fence.
+          if (attempt.payment.pricing && e.pricing?.paymentPricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
+          // Started in the other mode: wait until the store is back in it, so a test payment never becomes a live order or the reverse.
+          if ((attempt.paymentMode ?? "test") !== (e.paymentMode ?? "test")) return attempt;
+          let outcome: PaymentOutcome;
+          try {
+            const payments = await e.resolvePayments(attempt.payment.bindingRef);
+            if (!payments || attempt.payment.pricing && payments.pricingSchema !== CHECKOUT_PRICING_SCHEMA) return attempt;
+            outcome = await (create ? payments.ensureSession(structuredClone(attempt.payment)) : payments.lookup(structuredClone(attempt.payment), wake?.signal));
+          } catch { return attempt; }
+          validateOutcome(outcome, attempt);
+          if (attempt.phase === "released" && outcome.outcome !== "paid") {
+            if (outcome.outcome === "expired-unpaid") wake!.unpaid = true;
+            return attempt;
+          }
+          if (outcome.outcome === "unknown") return attempt;
+          if (outcome.outcome === "not-created") {
+            release(next, "not-created");
+          }
+          else {
+            next.session = outcome.session;
+            if (outcome.outcome === "paid") {
+              completeOrder(e, next, attempt, attemptId, outcome.paymentId);
+            } else if (outcome.outcome === "expired-unpaid") {
+              release(next, "expired-unpaid");
+            }
           }
         }
       }
@@ -491,7 +566,7 @@ async function drive(
         return next;
       }
       if (next.phase === "paid") return finishPaid(e, cartId, next, wake);
-      if (next.phase === "released") return paidSibling ? finishPaid(e, cartId, paidSibling, wake) : next;
+      if (next.phase === "released") return supersededBy ? finishPaid(e, cartId, supersededBy, wake) : next;
     }
   }
   return fail("Checkout contention; retry");

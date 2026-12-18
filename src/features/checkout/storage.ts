@@ -42,29 +42,36 @@ export function createCheckoutStore(collection: CheckoutAggregateCollection): Ch
   return store;
 }
 
+export const EXPIRED_CART_CLEANUP_LIMIT = 3;
+
 /**
- * The background check's cleanup, WooCommerce-style (commerce-cart-expiry-20261113): up to 100 carts past
- * their 30 days per run. A cart with no checkout, or only released ones, is deleted. A paid cart keeps its
- * order record and loses only the cart. A cart mid-checkout loses its lines and is looked at again a day on.
- * Then up to 100 cart keys past their date (commerce-cart-key-expiry-20261125): a key whose cart still lives
- * moves to the cart's date, and the rest are deleted, so keys never pile up after their carts.
+ * The background check's cleanup, WooCommerce-style (commerce-cart-expiry-20261113): a small bounded batch
+ * of carts past their 30 days per run (default 3, keeping total storage calls within the sandbox subrequest
+ * budget while draining backlogs across 5-minute ticks). A cart with no checkout, or only released ones, is
+ * deleted. A paid cart keeps its order record and loses only the cart. A cart mid-checkout loses its lines
+ * and is looked at again a day on. Then up to the same batch of cart keys past their date
+ * (commerce-cart-key-expiry-20261125): a key whose cart still lives moves to the cart's date, and the rest
+ * are deleted, so keys never pile up after their carts.
  */
 export async function clearExpiredCarts(
   carts: Pick<StorageCollection<CheckoutRecord>, "query" | "get" | "getVersioned" | "compareAndSet" | "compareAndDelete">,
   now: number,
   keys: Pick<StorageCollection<GuestCapabilityRecord>, "query" | "put" | "delete">,
+  limit = EXPIRED_CART_CLEANUP_LIMIT,
 ): Promise<void> {
-  for (const { id } of (await carts.query({ where: { cartExpires: { lt: String(now) } }, limit: 100 })).items) {
+  const batch = Number.isFinite(limit) ? Math.max(0, Math.min(100, Math.trunc(limit))) : EXPIRED_CART_CLEANUP_LIMIT;
+  if (!batch) return;
+  for (const { id } of (await carts.query({ where: { cartExpires: { lt: String(now) } }, limit: batch })).items) {
     const found = await carts.getVersioned(id);
     const record = found?.value;
     if (!found || !record || !(+record.cartExpires! <= now)) continue;
     const phases = record.attempts.map(attempt => attempt.phase);
     if (phases.every(phase => phase === "released")) await carts.compareAndDelete(id, found.revision);
     // Past its 30 days the cart's lines are gone either way. A cart mid-checkout keeps its attempts and is
-    // looked at again a day on, so it never holds the page and starves carts behind it.
+    // looked at again a day on, so it never holds the batch and starves carts behind it.
     else await carts.compareAndSet(id, found.revision, { attempts: record.attempts, ...phases.includes("paid") ? {} : { cartExpires: String(now + 86400) } });
   }
-  for (const { id, data } of (await keys.query({ where: { expiresAt: { lt: String(now) } }, limit: 100 })).items) {
+  for (const { id, data } of (await keys.query({ where: { expiresAt: { lt: String(now) } }, limit: batch })).items) {
     const cart = await carts.get(data.cartId), until = cart?.cart && cart.cartExpires;
     await (now < +until! ? keys.put(id, { ...data, expiresAt: until }) : keys.delete(id));
   }

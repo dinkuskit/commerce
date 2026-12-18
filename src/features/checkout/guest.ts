@@ -2,7 +2,7 @@ import { wholeEpochSeconds } from "../../shared/clock.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { catalogItemIdOf, isRecord, jsonBytes, sortedKeys } from "../../shared/record.js";
 import { failGuestCheckout as fail, GuestCheckoutError, guestCheckoutErrorMessage } from "./errors.js";
-import { cartInput, currentAttempt, startCheckout, reconcileCheckout, REVIEW_TOKEN_PATTERN } from "./orchestrate.js";
+import { activeAttemptReviewToken, cartInput, computeReviewedCartToken, currentAttempt, startCheckout, reconcileCheckout, REVIEW_TOKEN_PATTERN } from "./orchestrate.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
 import { resolveCatalogVariantMember, variantSelections } from "../catalog/kernel/index.js";
 import { authorizeGuestCapability, CART_SECONDS, fenceCartKey, mintGuestCapability, readGuestCapabilityHeader } from "./capability.js";
@@ -99,6 +99,8 @@ export async function cartGuestCheckout(
     // The cart email's key answers and writes only for the record read here; its writes are conditional on it.
     fenceCartKey(authorized, stored?.record, now);
     const { lines, version, key, attributes } = raw as { lines: unknown; version: unknown; key?: unknown; attributes?: unknown };
+    let writeQuote: Awaited<ReturnType<typeof quoteCatalogBasket>> | undefined;
+    let wroteLines: CartLine[] | undefined;
     if (!keys) {
       // A read is also the status check: it runs Commerce's payment check on the newest attempt.
       const newest = stored?.record.attempts.at(-1);
@@ -115,8 +117,10 @@ export async function cartGuestCheckout(
       if (version !== (stored?.version ?? null)) fail("CONTENTION");
       const merged = lines.length ? cartInput(await Promise.all(lines.map(line => cartLine(runtime, line)))) : [];
       // Stock is checked again when checkout starts; any refusal here reads as unavailable.
-      if (!(await quoteCatalogBasket(runtime.catalog, merged.map(catalogItemIdOf),
-        { resolveProvider: runtime.host.resolveAvailabilityProvider })).ok) fail("PRODUCT_UNAVAILABLE");
+      writeQuote = await quoteCatalogBasket(runtime.catalog, merged.map(catalogItemIdOf),
+        { resolveProvider: runtime.host.resolveAvailabilityProvider });
+      if (!writeQuote.ok) fail("PRODUCT_UNAVAILABLE");
+      wroteLines = merged;
       if (!await store.compareAndSet(authorized.cartId, stored?.version ?? null, {
         ...stored?.record, attempts: stored?.record.attempts ?? [], cart: { lines: merged, ...(key ? { key } : {}) }, ...(bag ? { attributes: bag } : {}), cartExpires: String(now + CART_SECONDS),
       })) fail("CONTENTION");
@@ -130,9 +134,36 @@ export async function cartGuestCheckout(
     // The cart key's holder also sees where Orders has the order now (commerce-guest-order-status-20261115).
     const kept = checkout.order && await runtime.paidOrders?.status?.(checkout.order.orderId).catch(() => null);
     if (kept) Object.assign(checkout.order!, kept);
+    const live = cartLines(saved?.record, now);
+    let reviewToken: string | undefined;
+    if (keys !== "stop") {
+      try {
+        if (keptAttempt && keptAttempt.phase !== "released" && keptAttempt.phase !== "paid") {
+          reviewToken = keptAttempt.reviewToken ?? await activeAttemptReviewToken(saved?.version ?? null, keptAttempt, runtime.pricing);
+        } else if (live.length) {
+          const quoted = writeQuote?.ok && wroteLines && JSON.stringify(live) === JSON.stringify(wroteLines)
+            ? writeQuote
+            : await quoteCatalogBasket(runtime.catalog, live.map(catalogItemIdOf),
+                { resolveProvider: runtime.host.resolveAvailabilityProvider });
+          if (quoted.ok) {
+            const shipsGoods = quoted.lines.some(line => line.fulfillment === "physical");
+            const shipping = shipsGoods && runtime.pricing ? await runtime.pricing.resolveShippingConfiguration() : undefined;
+            if (!shipsGoods || !runtime.pricing || shipping) {
+              reviewToken = await computeReviewedCartToken(
+                saved?.version ?? null,
+                live,
+                quoted.lines.map(q => q.unitPrice?.minor),
+                shipping ?? undefined,
+              );
+            }
+          }
+        }
+      } catch { /* best-effort review fingerprint; cart read stays available */ }
+    }
     return {
       ok: true, capabilityId: authorized.capabilityId, checkout,
-      cart: { lines: cartLines(saved?.record, now), ...(saved?.record.attributes ? { attributes: saved.record.attributes } : {}), version: saved?.version ?? null, expiresAt: +(saved?.record.cartExpires ?? now + CART_SECONDS) },
+      cart: { lines: live, ...(saved?.record.attributes ? { attributes: saved.record.attributes } : {}), version: saved?.version ?? null, expiresAt: +(saved?.record.cartExpires ?? now + CART_SECONDS) },
+      ...(reviewToken ? { reviewToken } : {}),
     };
   } catch (error) {
     return guestSafeResult(error);

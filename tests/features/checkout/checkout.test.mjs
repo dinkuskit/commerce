@@ -605,6 +605,211 @@ test('a paying retry whose ensureSession loses CAS to a late-paid sibling is not
   assert.deepEqual(acknowledged, ['evt-retry-paid']);
 });
 
+test('a cart or status check never settles a pending $0 retry into a duplicate order after an earlier $30 attempt pays late', async t => {
+  const { cartGuestCheckout, reconcileGuestPaymentWakes, startGuestCheckout, statusGuestCheckout, carts, payByAttempt, runtime, headers, clock: now } = await lateAttemptCart(t);
+  const clock = now();
+  const receivedOrders = [];
+  runtime.paidOrders = {
+    async receive(order) {
+      if (!receivedOrders.some(existing => existing.orderId === order.orderId)) receivedOrders.push(structuredClone(order));
+      return 'stored';
+    },
+  };
+  // Price item "one" at $30 (3000 minor units).
+  runtime.catalog.prices.records.set('one', { recordKind: 'catalog-price', recordId: 'one', catalogItemId: 'one', regular: { currency: 'USD', minor: '3000' } });
+
+  // Attempt 1 starts at $30 and expires unpaid.
+  const first = await startGuestCheckout(runtime, withSyntheticCheckoutContact({}), headers);
+  assert.equal(first.ok, true);
+  assert.equal(first.checkout.attemptId, 'att_1');
+  assert.equal(first.checkout.total.minor, '3000');
+  payByAttempt.set('att_1', 'expired-unpaid');
+  assert.equal((await statusGuestCheckout(runtime, {}, headers)).checkout.state, 'released-retry');
+
+  // Inject a pending $0 retry (att_2, phase: 'paying') alongside released att_1 before att_1's late payment wake arrives.
+  const [cartId, entry] = [...carts.map.entries()][0];
+  const zeroRetry = {
+    attemptId: 'att_2',
+    cart: [{ catalogItemId: 'one', quantity: 1 }],
+    phase: 'paying',
+    payment: {
+      attemptId: 'att_2',
+      bindingRef: 'stripe-test-binding',
+      lines: [{ catalogItemId: 'one', quantity: 1, name: 'one', unitPrice: { currency: 'USD', minor: '0' } }],
+      total: { currency: 'USD', minor: '0' },
+      paymentWindow: { minSeconds: 1800, maxSeconds: 1860 },
+      paymentMethods: ['card'],
+    },
+  };
+  entry.value.attempts.push(zeroRetry);
+
+  // Late payment wake revives Attempt 1 as paid ($30).
+  payByAttempt.set('att_1', 'paid');
+  const wakes = [{ eventId: 'evt_late_30', attemptId: 'att_1', bindingRef: 'stripe-test-binding', deliveryGeneration: 1, wokeAt: clock }];
+  const wakeRes = await reconcileGuestPaymentWakes(runtime, {
+    async list() { return [...wakes]; },
+    async acknowledge() { wakes.length = 0; return true; },
+  });
+  assert.equal(wakeRes[0].status, 'acknowledged');
+  assert.equal(wakeRes[0].attempt.phase, 'paid');
+  assert.equal(wakeRes[0].attempt.order.total.minor, '3000');
+  assert.equal(receivedOrders.length, 1);
+
+  // Cart read (which runs read-only reconcileCheckout on newest attempt att_2) must NOT complete att_2 as a duplicate $0 order.
+  const cartRead = await cartGuestCheckout(runtime, {}, headers);
+  assert.equal(cartRead.ok, true);
+  assert.equal(cartRead.checkout.state, 'paid');
+  assert.equal(cartRead.checkout.attemptId, 'att_1');
+  assert.equal(cartRead.checkout.order.orderId, 'order:att_1');
+  assert.equal(cartRead.checkout.order.total.minor, '3000');
+  assert.deepEqual(cartRead.cart.lines, []);
+
+  // Status checks (default and hinted to att_2) must also surface Attempt 1's $30 receipt with zero duplicate orders.
+  for (const input of [{}, { attemptId: 'att_2' }]) {
+    const status = await statusGuestCheckout(runtime, input, headers);
+    assert.equal(status.ok, true);
+    assert.equal(status.checkout.state, 'paid');
+    assert.equal(status.checkout.attemptId, 'att_1');
+    assert.equal(status.checkout.order.orderId, 'order:att_1');
+    assert.equal(status.checkout.order.total.minor, '3000');
+  }
+
+  // Exactly one order exists; Attempt 2 was cleanly released without an order.
+  const storedAttempts = carts.map.get(cartId).value.attempts;
+  assert.equal(storedAttempts.filter(a => a.phase === 'paid' || a.order).length, 1);
+  const att2 = storedAttempts.find(a => a.attemptId === 'att_2');
+  assert.equal(att2.phase, 'released');
+  assert.equal(att2.paymentReleaseReason, 'never-started');
+  assert.equal(att2.order, undefined);
+  assert.equal(receivedOrders.length, 1);
+  assert.equal(receivedOrders[0].orderId, 'order:att_1');
+  assert.equal(receivedOrders[0].total.minor, '3000');
+});
+
+test('a pending $0 retry in reserving or paying releases its stock hold and creates no second order when a sibling is already paid', async t => {
+  const f = setup(t);
+  const receivedOrders = [];
+  f.execution.paidOrders = {
+    async receive(order) {
+      if (!receivedOrders.some(existing => existing.orderId === order.orderId)) receivedOrders.push(structuredClone(order));
+      return 'stored';
+    },
+  };
+  const associations = new Map();
+  let firstId;
+  let siblingPaid = false;
+  let retryGets = 0;
+  f.execution.catalog.prices.records.set('one', { recordKind: 'catalog-price', recordId: 'one', catalogItemId: 'one', regular: { currency: 'USD', minor: '3000' } });
+  const singleCart = [{ catalogItemId: 'one', quantity: 1 }];
+
+  // Attempt 1 starts at $30 and expires unpaid.
+  const first = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(singleCart));
+  firstId = first.attemptId;
+  f.setPayment('expired-unpaid');
+  assert.equal((await reconcileCheckout(f.execution, 'guest-cart', firstId)).phase, 'released');
+
+  // Price drops to $0 before retry; during Attempt 2's paying-phase association check, Attempt 1 pays late.
+  f.execution.catalog.prices.records.set('one', { recordKind: 'catalog-price', recordId: 'one', catalogItemId: 'one', regular: { currency: 'USD', minor: '0' } });
+  f.execution.paymentAssociations = {
+    async claim(rec) { if (!associations.has(rec.attemptId)) associations.set(rec.attemptId, structuredClone(rec)); return true; },
+    async get(id) {
+      const existing = associations.get(id) ?? null;
+      if (id !== firstId && existing) {
+        retryGets++;
+        if (retryGets === 2 && !siblingPaid) {
+          siblingPaid = true;
+          f.setPayment('paid');
+          assert.equal((await reconcileCheckout(f.execution, 'guest-cart', firstId, { handoff: 'stored' })).phase, 'paid');
+        }
+      }
+      return structuredClone(existing);
+    },
+  };
+
+  const result = await startCheckout(f.execution, 'guest-cart', withSyntheticCheckoutContact(singleCart), firstId);
+  assert.equal(siblingPaid, true);
+  assert.equal(result.attemptId, firstId);
+  assert.equal(result.phase, 'paid');
+  assert.equal(result.order.total.minor, '3000');
+
+  const stored = (await f.execution.store.read('guest-cart')).record.attempts;
+  const retry = stored.find(a => a.attemptId !== firstId);
+  assert.equal(retry.phase, 'released');
+  assert.equal(retry.paymentReleaseReason, 'never-started');
+  assert.equal(retry.order, undefined);
+  assert.equal(f.holds.get(retry.attemptId)?.state, 'released');
+  assert.equal(stored.filter(a => a.phase === 'paid' || a.order).length, 1);
+  assert.equal(receivedOrders.length, 1);
+  assert.equal(receivedOrders[0].orderId, `order:${firstId}`);
+
+  // A read-only reconcileCheckout on a $0 attempt still in reserving also releases it without reserving stock or creating a second order.
+  const reservingRetry = {
+    attemptId: 'att-zero-reserving',
+    cart: singleCart,
+    phase: 'reserving',
+    stock: structuredClone(retry.stock),
+    payment: {
+      attemptId: 'att-zero-reserving',
+      bindingRef: 'stripe-test-binding',
+      lines: [{ catalogItemId: 'one', quantity: 1, name: 'one', unitPrice: { currency: 'USD', minor: '0' } }],
+      total: { currency: 'USD', minor: '0' },
+      paymentWindow: { minSeconds: 1800, maxSeconds: 1860 },
+      paymentMethods: ['card'],
+    },
+  };
+  const beforeReserving = await f.execution.store.read('guest-cart');
+  const reserveCallsBefore = f.counts().reserveCalls;
+  assert.equal(await f.execution.store.compareAndSet('guest-cart', beforeReserving.version, { ...beforeReserving.record, attempts: [...beforeReserving.record.attempts, reservingRetry] }), true);
+  const reconciled = await reconcileCheckout(f.execution, 'guest-cart', 'att-zero-reserving');
+  assert.equal(reconciled.attemptId, firstId);
+  assert.equal(reconciled.phase, 'paid');
+  assert.equal(reconciled.order.total.minor, '3000');
+  assert.equal(f.counts().reserveCalls, reserveCallsBefore);
+  const finalAttempts = (await f.execution.store.read('guest-cart')).record.attempts;
+  assert.equal(finalAttempts.find(a => a.attemptId === 'att-zero-reserving').phase, 'released');
+  assert.equal(finalAttempts.find(a => a.attemptId === 'att-zero-reserving').order, undefined);
+  assert.equal(finalAttempts.filter(a => a.phase === 'paid' || a.order).length, 1);
+  assert.equal(receivedOrders.length, 1);
+});
+
+test('currentAttempt prefers the canonical first paid attempt over a later duplicate paid attempt', async () => {
+  const { currentAttempt } = await import('../../../dist/features/checkout/orchestrate.js');
+  const paidFirst = { attemptId: 'att_1', phase: 'paid', order: { orderId: 'order:att_1', total: { currency: 'USD', minor: '3000' } } };
+  const paidSecond = { attemptId: 'att_2', phase: 'paid', order: { orderId: 'order:att_2', total: { currency: 'USD', minor: '0' } } };
+  assert.equal(currentAttempt([paidFirst, paidSecond]).attemptId, 'att_1');
+  assert.equal(currentAttempt([paidFirst, paidSecond]).order.total.minor, '3000');
+});
+
+test('a normal single $0 checkout with no paid sibling completes cleanly on start and reconcile', async t => {
+  const f = setup(t);
+  f.execution.catalog.prices.records.set('one', { recordKind: 'catalog-price', recordId: 'one', catalogItemId: 'one', regular: { currency: 'USD', minor: '0' } });
+  const singleCart = [{ catalogItemId: 'one', quantity: 1 }];
+  const paid = await startCheckout(f.execution, 'free-start-cart', withSyntheticCheckoutContact(singleCart));
+  assert.equal(paid.phase, 'paid');
+  assert.equal(paid.order.total.minor, '0');
+  assert.equal(f.sessions.size, 0);
+
+  // Also verify read-only reconcileCheckout still completes a lone pending $0 attempt when no paid sibling exists.
+  const lonePending = {
+    attemptId: 'att-lone-zero',
+    cart: singleCart,
+    phase: 'paying',
+    payment: {
+      attemptId: 'att-lone-zero',
+      bindingRef: 'stripe-test-binding',
+      lines: [{ catalogItemId: 'one', quantity: 1, name: 'one', unitPrice: { currency: 'USD', minor: '0' } }],
+      total: { currency: 'USD', minor: '0' },
+      paymentWindow: { minSeconds: 1800, maxSeconds: 1860 },
+      paymentMethods: ['card'],
+    },
+  };
+  assert.equal(await f.execution.store.compareAndSet('free-reconcile-cart', null, { attempts: [lonePending] }), true);
+  const completed = await reconcileCheckout(f.execution, 'free-reconcile-cart', 'att-lone-zero');
+  assert.equal(completed.phase, 'paid');
+  assert.equal(completed.order.orderId, 'order:att-lone-zero');
+  assert.equal(completed.order.total.minor, '0');
+});
+
 test('a lost attempt append leaves no payment association claim for the unpersisted attempt', async t => {
   const f = setup(t);
   let seq = 0;

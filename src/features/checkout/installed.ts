@@ -42,7 +42,8 @@ const READINESS_RECORD_KEY = "readiness";
 const READINESS_SUPPORTED_TTL = 900;
 const READINESS_UNAVAILABLE_TTL = 60;
 const READINESS_INVALIDATED_GENERATION = "invalidated";
-const MAX_INLINE_WAKES = 5;
+// Paid checkout return stays strictly inside the sandbox's 30-subrequest budget; cron drains remaining wakes.
+const MAX_INLINE_WAKES = 2;
 export const INLINE_WAKE_BUDGET_MS = 1_500;
 
 function boundedWakes(wakes: CommercePaymentWakePort, limit: number, attemptId?: string | null): CommercePaymentWakePort {
@@ -334,10 +335,10 @@ export function createInstalledCheckoutHandlers(
     reconcileWakes,
     cron: async (event, ctx) => {
       if (event.name !== COMMERCE_CHECKOUT_WAKES_TASK) return;
-      await clearExpiredCarts(ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.carts] as never, wholeEpochSeconds(),
-        ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.capabilities] as never).catch(() => {});
       await reconcileWakes(ctx);
       await remindCarts(ctx, wholeEpochSeconds()).catch(() => {});
+      await clearExpiredCarts(ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.carts] as never, wholeEpochSeconds(),
+        ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.capabilities] as never).catch(() => {});
     },
   };
 }

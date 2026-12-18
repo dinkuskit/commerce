@@ -1,0 +1,33 @@
+{
+  "seed": 361,
+  "events": {
+    "capture": { "kind": "capture" },
+    "secondCapture": { "kind": "capture" },
+    "refundA": { "kind": "refund", "amount": 25 },
+    "refundB": { "kind": "refund", "amount": 50 },
+    "excess": { "kind": "refund", "amount": 76 },
+    "void": { "kind": "void" }
+  },
+  "traces": [
+    {
+      "style": "Stripe",
+      "ids": ["refundA", "refundA", "capture", "capture", "refundB", "excess"],
+      "expected": { "captured": 75, "refunded": 75, "inventory": 0 }
+    },
+    {
+      "style": "Authorize.Net",
+      "ids": ["void", "void", "capture", "refundA", "capture"],
+      "expected": { "captured": 0, "refunded": 0, "inventory": 1 }
+    },
+    {
+      "style": "Square",
+      "ids": ["capture", "secondCapture", "refundA", "void", "refundA", "excess"],
+      "expected": { "captured": 75, "refunded": 25, "inventory": 0 }
+    },
+    {
+      "style": "NMI",
+      "ids": ["excess", "refundB", "capture", "refundB", "capture", "void"],
+      "expected": { "captured": 75, "refunded": 50, "inventory": 0 }
+    }
+  ]
+}

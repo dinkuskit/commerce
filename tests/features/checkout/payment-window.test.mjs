@@ -90,7 +90,7 @@ test('public checkout entry exports the discriminated payment-window contract', 
     assert.ok(contract.includes(required), `timing contract must document ${required}`);
   }
   assert.equal(contract.includes('sk_live'), false);
-  assert.equal(contract.includes('/Users/bobbybones/Developer/dinkus/payments'), false);
+  assert.doesNotMatch(contract, /\/(?:Users|home)\/[^/]+\/|[A-Z]:\\Users\\/i);
 });
 
 test('handoff discriminates current bounded shape from frozen exact-1800 originals', () => {

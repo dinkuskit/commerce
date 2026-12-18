@@ -100,6 +100,7 @@ Reviewers, ClawSweeper included, record every PR's docs as one of:
 
 ## Working rules
 
+- **Narrow WHAT / Unconstrained HOW:** Default NO to added UI, API, CLI, or config surface; run unconstrained `HOW` behind frozen contracts and read-only oracles ([docs/CHARTER.md](docs/CHARTER.md#narrow-what--unconstrained-how)).
 - Product decisions flow through GrillTrack before implementation.
 - Changes use focused branches and pull requests with tests and proof.
 - An assigned source task, including implementation of locked or approved
@@ -112,8 +113,7 @@ Reviewers, ClawSweeper included, record every PR's docs as one of:
   before changes are routed.
 - Publishing, deployment, production mutation, secrets or permissions changes,
   and merges require explicit human approval.
-- `api-oracle` ([saari-co/api-oracle](https://github.com/saari-co/api-oracle)) runs
-  delegated background audits, CI triage, and architecture checkpoints on API
-  credits. Prefer `oracle ask <lane>` for work a brief can carry, and read and
-  rate the briefs it announces. It gates nothing and does not replace
-  ClawSweeper review.
+- For delegated background audits, CI triage and architecture checkpoints,
+  prefer `oracle ask <lane>` for work a brief can carry, and read and rate
+  the briefs it announces. It gates nothing and does not replace ClawSweeper
+  review.
