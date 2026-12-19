@@ -164,7 +164,8 @@ test('compiled Registry runtime ships no coupon code, and the public start refus
 });
 
 test('the add-ons door prices checkout with an add-on answer, and the order and its paid news keep the codes', async t => {
-  const state = await runtimeFixture();
+  let paymentTime;
+  const state = await runtimeFixture({ paymentSessionNow: () => paymentTime ??= Math.floor(Date.now() / 1000) });
   t.after(() => state.close());
   const prepared = await state.invoke(PREPARE);
   const token = prepared.capability.capability;
@@ -198,7 +199,16 @@ test('the add-ons door prices checkout with an add-on answer, and the order and 
   // While its payment is open, the checkout keeps its add-ons: other codes are refused, the same codes replay it.
   assert.equal((await state.invoke(ADDONS, { contact, addons: [{ ...answer(), codes: ['OTHER'] }] }, token)).error.code, 'CHECKOUT_FROZEN');
   assert.equal((await state.invoke(START, { contact }, token)).error.code, 'CHECKOUT_FROZEN');
-  assert.equal((await state.invoke(ADDONS, { contact, addons: [answer('100')] }, token)).checkout.attemptId, started.checkout.attemptId);
+  // Replaying the same add-ons after the first second must not change the Payments session.
+  const [initial] = (await state.cartRecords())[0].attempts;
+  paymentTime = initial.session.createdAt + 1;
+  const replayed = await state.invoke(ADDONS, { contact, addons: [answer('100')] }, token);
+  assert.equal(replayed.ok, true, replayed.error?.code);
+  assert.equal(replayed.checkout.attemptId, started.checkout.attemptId);
+  assert.equal(replayed.checkout.redirectUrl, started.checkout.redirectUrl);
+  assert.equal(state.requests.length, 2);
+  assert.deepEqual(state.requests[1], state.requests[0]);
+  assert.deepEqual((await state.cartRecords())[0].attempts, [initial]);
   state.setPaid();
   const paid = await state.invoke(STATUS, {}, token);
   assert.equal(paid.checkout.state, 'paid');
