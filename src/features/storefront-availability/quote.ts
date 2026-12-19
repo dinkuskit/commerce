@@ -73,13 +73,17 @@ export async function quoteCatalogBasket(
   catalogItemIds: readonly string[],
   execution: ResolveStorefrontAvailabilityExecution,
 ): Promise<CatalogQuote> {
+  if (!catalogItemIds.length) return { ok: true, lines: [] };
   // Request-scoped singleflight memos (never module-scope, never reused across writes).
   const queryMemo = new Map<string, ReturnType<typeof storage.configurations.query>>();
   const memoed: StorefrontAvailabilityResolverStorage = {
     ...storage,
     catalog: { ...storage.catalog, get: memoGet((k: string) => storage.catalog.get(k)) },
     prices: { ...storage.prices, get: memoGet((k: string) => storage.prices.get(k)) },
+    ...(storage.manualAvailability ? { manualAvailability: { ...storage.manualAvailability, get: memoGet((k: string) => storage.manualAvailability.get(k)) } } : {}),
+    ...(storage.listing ? { listing: { ...storage.listing, get: memoGet((k: string) => storage.listing!.get(k)) } } : {}),
     ...(REGISTRY_BUILD ? {} : {
+      ...(storage.backorderPolicies ? { backorderPolicies: { ...storage.backorderPolicies, get: memoGet((k: string) => storage.backorderPolicies.get(k)) } } : {}),
       settings: { ...storage.settings, get: memoGet((k: string) => storage.settings.get(k)) },
       configurations: {
         ...storage.configurations,
@@ -92,12 +96,26 @@ export async function quoteCatalogBasket(
       },
     }),
   };
+  let memoedExecution = execution;
+  if (!REGISTRY_BUILD && typeof execution.resolveProvider === "function") {
+    const resolve = execution.resolveProvider;
+    const providerMemo = new Map<string, ReturnType<typeof resolve>>();
+    memoedExecution = {
+      ...execution,
+      resolveProvider(config) {
+        const key = JSON.stringify(config.binding);
+        let p = providerMemo.get(key);
+        if (!p) { p = resolve(config); providerMemo.set(key, p); }
+        return p;
+      },
+    };
+  }
 
   const lines: CatalogQuoteLine[] = [];
   let inventory: InventoryProviderBinding | undefined;
   for (let i = 0; i < catalogItemIds.length; i += CONCURRENCY_LIMIT) {
     const batch = catalogItemIds.slice(i, i + CONCURRENCY_LIMIT);
-    const settled = await Promise.allSettled(batch.map((id) => resolveQuoteLine(memoed, id, execution)));
+    const settled = await Promise.allSettled(batch.map((id) => resolveQuoteLine(memoed, id, memoedExecution)));
     for (const result of settled) {
       if (result.status === "rejected") throw result.reason;
       const v = result.value;

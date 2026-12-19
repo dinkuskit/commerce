@@ -99,9 +99,9 @@ export function createCheckoutPaymentAssociationPort(
         existing.cartId === record.cartId &&
         existing.bindingRef === record.bindingRef;
       for (let tries = 0; tries < 2; tries++) {
+        if ((await collection.compareAndSet(record.attemptId, null, record)).applied) return true;
         const existing = await collection.get(record.attemptId);
         if (existing) return matches(existing);
-        if ((await collection.compareAndSet(record.attemptId, null, record)).applied) return true;
       }
       return matches(await collection.get(record.attemptId));
     },
