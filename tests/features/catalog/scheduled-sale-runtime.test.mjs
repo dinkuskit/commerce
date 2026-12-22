@@ -132,7 +132,7 @@ test('a scheduled sale the store could not save is saved by the background check
     assert.equal((await shop.runtime.handleContentGet('products', page)).data.item.status, 'published');
     assert.equal(await shop.sold('MUG'), false, 'the sale was not saved');
     await sql`DROP TRIGGER busy`.execute(shop.runtime.db);
-    // EmDash runs Commerce's five-minute background check.
+    // EmDash runs Commerce's one-minute background check.
     await shop.runtime.hooks.invokeCronHook(ID, { name: 'commerce-checkout-wakes', scheduledAt: new Date().toISOString() });
     assert.equal(await shop.sold('MUG'), true, 'the background check saved it');
     assert.equal(await shop.sold('WAIT0'), false);
@@ -192,7 +192,7 @@ test('a permanent delete that stopped halfway is finished by the background chec
     await sql`DROP TRIGGER stopped`.execute(shop.runtime.db);
     const held = await shop.catalog.get('GONE');
     assert.deepEqual([held?.pageId, held?.offSale, held?.deleting], [page, true, true], 'held off the shop by the deleted page');
-    // Nothing else would ever send that delete again. EmDash runs Commerce's five-minute background check.
+    // Nothing else would ever send that delete again. EmDash runs Commerce's one-minute background check.
     await shop.runtime.hooks.invokeCronHook(ID, { name: 'commerce-checkout-wakes', scheduledAt: new Date().toISOString() });
     assert.equal(await shop.catalog.get('GONE'), null, 'the background check finished the delete');
     await createCatalogItem(shop.catalog, { commandId: 'create-GONE-again', name: 'GONE', sku: 'GONE', fulfillment: 'physical' }, { createId: () => 'GONE-2', collection: 'catalog_items' });

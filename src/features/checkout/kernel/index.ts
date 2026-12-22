@@ -129,6 +129,9 @@ export type {
   CommerceOrder,
   CurrentPaymentRequest,
   CurrentPaymentWindow,
+  FinancialEffect,
+  FinancialState,
+  FinancialSummary,
   GuestCapabilityPresentation,
   GuestCapabilityRecord,
   GuestCheckoutErrorCode,
@@ -172,5 +175,6 @@ export {
   resolveHostCheckoutServices,
 } from "../host-services.js";
 export type { CheckoutHostBinding, CheckoutLock } from "../host-services.js";
+export { CHECKOUT_FINANCIAL_ROUTE, applyFinancialEvent, drainOutbox, financialSummary } from "../financial.js";
 export { SHIPPING_RATE_SETTING, loadShippingRate, saveShippingRate } from "../shipping-rate.js";
 export type { ShippingRate } from "../shipping-rate.js";

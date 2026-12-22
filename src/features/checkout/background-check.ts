@@ -1,7 +1,7 @@
 import type { PluginContext } from "emdash";
 import { COMMERCE_CHECKOUT_WAKES_TASK } from "./installed.js";
 
-export const BACKGROUND_CHECK_SCHEDULE = "*/5 * * * *";
+export const BACKGROUND_CHECK_SCHEDULE = "* * * * *";
 // Below EmDash's 5-second default hook limit: a hook that outruns it counts as failed.
 export const BACKGROUND_CHECK_REGISTER_BUDGET_MS = 3_000;
 // After a failed or stalled attempt, requests leave the scheduler alone this long.
@@ -16,7 +16,7 @@ let retryAt = 0;
 let generation = 0;
 
 /**
- * Registers the 5-minute background check with the site scheduler, never throwing and
+ * Registers the one-minute background check with the site scheduler, never throwing and
  * never waiting longer than the budget. Switching Commerce on always writes the task,
  * since EmDash disables a switched-off plugin's tasks; a request only reads the
  * scheduler's list and writes when the task is missing. A late answer still counts:

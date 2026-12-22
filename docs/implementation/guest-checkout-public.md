@@ -189,7 +189,7 @@ read (`null` for a cart never saved):
 - While a checkout attempt is open or paid, writes answer `CHECKOUT_FROZEN`.
   After a paid order, start a new cart with a fresh `prepare`.
 - A cart untouched for 30 days reads as empty; each write restarts the clock.
-  The 5-minute background check then deletes it, up to 100 carts a run
+  The one-minute background check then deletes it, up to 100 carts a run
   (WooCommerce-style); a paid cart keeps its attempts for Orders and loses only
   the cart
   (`commerce-cart-expiry-20261113`). A paid cart also reads as empty.
@@ -229,7 +229,7 @@ sends no lines. The body is `{}` or `{ "contact": { ... } }` (plus
 ticked "Email me with news and offers". An empty cart answers `INVALID_CART`.
 
 The start saves `remindAt` (10 hours on, indexed) and the tick on the cart
-record. The 5-minute background check reads up to 5 carts past `remindAt` a
+record. The one-minute background check reads up to 5 carts past `remindAt` a
 run: a checkout still open is put back an hour; otherwise `remindAt` is
 removed and, when the owner's setting, the tick, an unpaid ended checkout, a
 non-empty cart and no stop for the email all allow it, the cart is marked

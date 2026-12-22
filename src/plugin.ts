@@ -17,6 +17,7 @@ import {
   GUEST_CHECKOUT_START_ROUTE,
   GUEST_CHECKOUT_CART_ROUTE,
   CHECKOUT_ADDONS_ROUTE,
+  CHECKOUT_FINANCIAL_ROUTE,
   CHECKOUT_HOST_ROUTE,
   CHECKOUT_SESSION_ROUTE,
   bindCheckoutHost,
@@ -26,6 +27,8 @@ import {
   withBackgroundCheck,
 } from "./features/checkout/kernel/index.js";
 import { COURIER_OUTBOX_ROUTE, courierOutbox, FULFILLMENT_ROUTE, fulfillment, refuse, ORDER_LOOKUP_ROUTE, ORDER_NUMBERS_COLLECTION, ORDERS_API_ROUTE, ORDERS_COLLECTION, clearOldLookupGuesses, createPaidOrderReceiver, lookUpOrder, ordersApi, type OrderNumbers, type OrdersCollection } from "./features/orders/index.js";
+
+import { metered, RUN_CALLS } from "./shared/metered.js";
 
 const guestRequest = {
   body: "json" as const,
@@ -93,7 +96,7 @@ const storeOnly = (handler: PrivateRoute["handler"]): PrivateRoute["handler"] =>
 };
 
 /**
- * Finishes one permanent delete that stopped halfway each run, after checkout's own work: its product is still held,
+ * Finishes one permanent delete that stopped halfway each run: its product is still held,
  * off the shop, by the page that is gone for good. It goes through the page, as the delete itself does, so a panel pick
  * the page held is finished too. Shopify likewise finishes a product delete in the background, and WooCommerce leaves
  * the owner a tool to clear what a stopped delete left (catalog-permanent-delete-20261122).
@@ -140,7 +143,7 @@ const plugin: SandboxedPlugin = {
     // (cart-email-stop-at-send-20261123, commerce-abandoned-cart-email-20261122). Throwing, not returning false,
     // lets the sender see it was not sent.
     "email:beforeSend": refuseStoppedCartEmail,
-    // Switched on: the site's EmDash scheduler runs the background check every 5 minutes. If the
+    // Switched on: the site's EmDash scheduler runs the background check every minute. If the
     // scheduler fails or stalls here, the next request registers it instead (see routes below).
     "plugin:activate": async (_event, ctx) => {
       await ensureBackgroundCheck(ctx, true);
@@ -149,12 +152,16 @@ const plugin: SandboxedPlugin = {
     // default 5-second hook limit on a slow database, so it gets 25 seconds (inside the sandbox's 30-second limit).
     cron: {
       timeout: 25_000,
-      handler: async (event, ctx) => {
+      // Money goes first. All of it shares one run's calls: a job that runs out stops, and carries on in a later minute.
+      handler: async (event, full) => {
         if (event.name !== COMMERCE_CHECKOUT_WAKES_TASK) return;
+        const ctx = metered(full);
+        await installedCheckout.drain(ctx).catch(() => {});
         await retryScheduledSales(ctx).catch(() => {});
+        // Two products deleted with their page take nearly a whole run, so this comes before what can be done in parts.
+        await finishDeletes(ctx).catch(() => {});
         await installedCheckout.cron(event, ctx);
         await clearOldLookupGuesses(ctx).catch(() => {});
-        await finishDeletes(ctx).catch(() => {});
       },
     },
   },
@@ -185,6 +192,8 @@ const plugin: SandboxedPlugin = {
     // The store's own code names the payment account, then attaches the session Payments opened (host-services.ts).
     [CHECKOUT_HOST_ROUTE]: privatePost("plugins:manage", storeOnly((route, ctx) => bindCheckoutHost(route.input, ctx))),
     [CHECKOUT_SESSION_ROUTE]: privatePost("plugins:manage", storeOnly((route, ctx) => installedCheckout.session(route.input, ctx))),
+    // Each payment operation Payments signed: the only way an order becomes paid (financial.ts). Two calls stay back for the scheduler.
+    [CHECKOUT_FINANCIAL_ROUTE]: privatePost("plugins:manage", storeOnly((route, ctx) => installedCheckout.financial(route.input, metered(ctx, RUN_CALLS - 2)))),
     // The store's own code carries waiting orders to Ship's plugin and brings back the labels it bought.
     [FULFILLMENT_ROUTE]: privatePost("plugins:manage", storeOnly((route, ctx) => fulfillment(route, ctx, shipCatalogLookup(ctx.storage["catalog_items"] as never)))),
     [GUEST_CHECKOUT_READINESS_ROUTE]: publicRead((route, ctx) => installedCheckout.readiness(route, ctx), ["origin"]),

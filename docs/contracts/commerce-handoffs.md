@@ -103,9 +103,16 @@ GrillTrack decision `commerce-paid-order-handoff-001`.
   move it back to Processing, which removes `completed`; cancelling a Ship
   label never does that on its own. Both are owner changes and raise the
   revision. A Completed order's delivery address is locked.
+- **The order's money:** with the record, and again after every later payment
+  operation, Checkout sends what the money adds up to (`OrderFinance`): `state`,
+  `captured`, `refunded`, `lost`, the `review` codes of every checkout of that
+  cart, and `seq`, the number of operations recorded, which only grows. Orders
+  keeps it beside the copy as `finance` and never replaces a newer one with an
+  older. It does not raise the revision, so an open owner form still saves.
 - **Delivery:** Checkout hands the record over when it records the payment and
   again on every later check of that paid checkout, so a failed hand-off is retried and never changes the shopper's
-  outcome. Orders paid before this handoff, and any missed one, come over when
+  outcome. The background check retries each minute what a stopped payment event
+  left ([host seam](host-seam.md)). Orders paid before this handoff, and any missed one, come over when
   the Orders page opens with no copies and from its Bring in missing orders
   button, which asks Checkout for every paid order (`listPaidOrders`).
 - **Under a split:** Checkout posts the same record; Orders' receiver applies
@@ -156,7 +163,10 @@ order so it can be labeled.
   delivery address, and again with every new version: an address fix, Complete
   order, Move back to Processing, or a label completing it. Ship is told of a
   completed order too, because until it is it still offers a label for it.
-  Orders kept by an earlier release join a few at a time.
+  Orders kept by an earlier release join a few at a time. A Processing order
+  whose money went back in full, or is disputed, leaves the line, and joins again
+  if the dispute is won. Ship is not told about an order it already has: check
+  the Orders page before buying its label.
 
   **Settling.**
   - `labels: [{ eventId, orderId, version, carrier, tracking }]`: a label

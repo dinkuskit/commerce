@@ -217,7 +217,7 @@ test('anyone signed in, the store\'s administrator included, and a request that 
     const asPerson = await shop.call('courier/outbox', { courier: 1, op: 'since', topic: 'order.shipped', after: null, limit: 50 }, admin);
     assert.equal(asPerson.success, false);
     assert.match(`${asPerson.error.code} ${asPerson.error.message}`, /COURIER_ONLY/);
-    const topic = await shop.since(null, 50, { topic: 'order.refunded' });
+    const topic = await shop.since(null, 50, { topic: 'order.cancelled' });
     assert.match(`${topic.error.code} ${topic.error.message}`, /UNKNOWN_TOPIC/);
     const notCourier = await shop.call('courier/outbox', { op: 'since', topic: 'order.shipped' });
     assert.match(`${notCourier.error.code} ${notCourier.error.message}`, /BAD_COURIER_REQUEST/);
@@ -231,4 +231,19 @@ test('anyone signed in, the store\'s administrator included, and a request that 
   } finally {
     await shop.stop();
   }
+});
+
+// EmDash's index cannot serve a numeric range, so every line Commerce reads by time is text. This asks SQLite itself.
+test('the rows waiting for Orders and the refund news are read through their indexes', async () => {
+  const shop = await store();
+  try {
+    for (const [collection, key] of [['checkout_carts', 'outboxKey'], ['orders', 'refundedKey']]) {
+      let query;
+      const watched = shop.runtime.db.withPlugin({ transformQuery({ node, queryId }) { query = { node, queryId }; return node; }, async transformResult({ result }) { return result; } });
+      await new PluginStorageRepository(watched, ID, collection, descriptor.storage[collection].indexes).query({ where: { [key]: { gt: '' } }, orderBy: { [key]: 'asc' }, limit: 2 });
+      const compiled = shop.runtime.db.getExecutor().compileQuery(query.node, query.queryId);
+      const plan = (await shop.runtime.db.executeQuery({ ...compiled, sql: 'EXPLAIN QUERY PLAN ' + compiled.sql })).rows.map(row => row.detail).join('; ');
+      assert.match(plan, new RegExp(`USING INDEX \\S*${key}\\S* .*>`), plan);
+    }
+  } finally { await shop.stop(); }
 });

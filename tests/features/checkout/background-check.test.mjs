@@ -43,7 +43,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 test.beforeEach(() => resetBackgroundCheckForTest());
 
-test("switching on registers the 5-minute check every time; requests then leave the scheduler alone", async () => {
+test("switching on registers the one-minute check every time; requests then leave the scheduler alone", async () => {
   const site = scheduler();
   assert.equal(await ensureBackgroundCheck(site.ctx, true), true);
   assert.equal(await ensureBackgroundCheck(site.ctx, true), true);

@@ -1,5 +1,6 @@
 import type { StorageCollection } from "emdash";
 import type { PaidOrderReceiver, PaidOrderStatus } from "../../handoffs/paid-order.js";
+import type { FinancialEventEvidence } from "./host-proof.js";
 import type { CatalogFulfillment, Money } from "../catalog/kernel/index.js";
 import type { InventoryProviderBinding } from "../inventory-provider/kernel/index.js";
 import type { StorefrontAvailabilityResolverStorage, ResolveStorefrontAvailabilityExecution } from "../storefront-availability/kernel/index.js";
@@ -217,6 +218,11 @@ interface CommerceOrderBase {
 export type CommerceOrder =
   | (CommerceOrderBase & { paymentId: string })
   | (CommerceOrderBase & { paymentId?: never });
+export type FinancialState = "pending" | "authorized" | "paid" | "partially_refunded" | "refunded" | "voided" | "disputed" | "dispute_lost";
+/** What an attempt's money adds up to, in minor units: taken, given back, and lost to disputes. `review` holds the codes an owner has to look at; empty is the normal case. */
+export interface FinancialSummary { state: FinancialState; captured: number; refunded: number; lost: number; review: string[] }
+/** One proven operation as it was recorded. `review` says why it does not match the lock; such an operation never counts. */
+export type FinancialEffect = FinancialEventEvidence & { review?: string };
 export interface CheckoutAttempt {
   attemptId: string;
   cart: CartLine[];
@@ -236,9 +242,11 @@ export interface CheckoutAttempt {
   /** The store's mode when this attempt started. Payments is asked about it only while the store is in that mode, and its order records it. Absent means test. */
   paymentMode?: PaymentMode;
   /** Durable canonical reason for releasing; host support or elapsed time is never a reason. */
-  paymentReleaseReason?: "never-started" | "not-created" | "expired-unpaid";
+  paymentReleaseReason?: "never-started" | "not-created" | "expired-unpaid" | "refunded";
   /** The add-ons whose answers priced this checkout (commerce-addons-door-20261124), copied onto its order. */
   addons?: readonly AddonUse[];
+  /** Every proven payment operation, keyed by its type, provider ID and amount, and what they add up to (financial.ts). */
+  finance?: FinancialSummary & { effects: Readonly<Record<string, FinancialEffect>> };
 }
 /** One durable aggregate per trusted cart. Preserve past attempts and paid receipts. */
 /**
@@ -256,6 +264,8 @@ export interface CheckoutRecord {
    * `emailed` was set by 0.9.0 betas that sent the email themselves; like `leftKey`, it keeps a cart from being left twice.
    */
   remindAt?: string; news?: true; emailed?: true; leftKey?: string; leftLink?: string; leftAttempt?: string;
+  /** `<time> <cartId>`, indexed: this cart's order or its money changed and Orders has yet to hear of it (financial.ts). */
+  outboxKey?: string;
 }
 export interface CheckoutPaymentAssociation {
   recordKind: "checkout-payment-association";

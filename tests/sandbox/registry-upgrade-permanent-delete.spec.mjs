@@ -10,7 +10,7 @@ import { BLOCK_FORM, ok, openPanel, openProductPage, setOnSale } from "./product
 // "new" phase restarts on this build against the same database and deletes the first page for good: its product
 // and the product's own rows go, freeing its SKU (catalog-permanent-delete-20261122), while the other product, the
 // order and the settings stay exactly as 0.8.0 stored them. Then a delete of the other product stops partway, and
-// this build's 5-minute check finishes it through the new catalog_items "deleting" index.
+// this build's one-minute check finishes it through the new catalog_items "deleting" index.
 const phase = process.env.COMMERCE_UPGRADE_PHASE;
 const headers = { "X-EmDash-Request": "1" };
 const endpoint = "/_emdash/api/plugins/dinkus-commerce/admin";
@@ -158,7 +158,7 @@ test("this build deletes an upgraded store's product for good and keeps the rest
   expect(items(rows("catalog_items")).filter((row) => row.sku === "DELETE-CAP")).toHaveLength(1);
 
   // 7. A permanent delete of the scarf, as 0.8.0 stored it, stops partway: the Worker stops while deleting its price.
-  //    The product stays off the shop, held by the deleted page, and this build's 5-minute check finishes it through
+  //    The product stays off the shop, held by the deleted page, and this build's one-minute check finishes it through
   //    the catalog_items "deleting" index this build adds to the upgraded store.
   const index = database.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE ?").get("%catalog_items%deleting%")?.name ?? null;
   expect(index).toBeTruthy();

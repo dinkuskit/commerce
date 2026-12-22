@@ -229,9 +229,11 @@ The Registry build asks for no network access and names no hosts. It takes payme
 
 Each item in the locked request the store takes to Payments carries the shopper's choices as the order page shows them, such as "Size: M", so Stripe's payment page shows them under the item name; items without options send none.
 
-Commerce runs a background check every five minutes while it is switched on. It notes left carts, deletes expired ones and finishes work an earlier request could not. If the site's scheduler fails or stalls when Commerce is switched on, the next request to Commerce registers the check instead, so the plugin does not need switching off and on.
+Commerce runs a background check every minute while it is switched on. It brings Orders any payment an earlier request could not, notes left carts, deletes expired ones and finishes work an earlier request could not. If the site's scheduler fails or stalls when Commerce is switched on, the next request to Commerce registers the check instead, so the plugin does not need switching off and on.
 
 A browser return cannot establish payment success, and neither can the payment page the store attaches to a checkout. Use the [test-order checks](/docs/store-owners/test-order) and confirm the order in Commerce's Orders screen.
+
+Only a payment event that DinkusKit Payments signed makes an order paid. The store's own code carries each one (a capture, refund, void or dispute) to Commerce's private `checkout/financial-event` route, which refuses anyone signed in and anything whose signature does not hold. Events may arrive twice or out of order and always add up to the same result. A payment that does not match the locked order, or a second payment for a cart that already has its order, makes no order and goes to payment review. When the cart has an order, its page shows **Check this payment** with the reason. If the run stops right after recording a payment, the order appears in Orders within about a minute.
 
 A shopper can finish paying after their checkout ended unpaid, for example when a Stripe payment page was left open past its time. When Payments confirms that payment, Commerce makes the order anyway, with the same items and total, and the order page shows **Paid after checkout ended**. Check you can still fill it, or refund it by hand. WooCommerce does the same: a late payment moves a cancelled unpaid order to Processing. The shopper's status check is not proof of payment. Once Commerce records the paid order, the next cart response that sees it shows its receipt, not a link to pay a newer retry. If the order is still unpaid and the shopper starts a new retry in another tab, the cart uses that retry's payment link instead of the expired one.
 
@@ -291,6 +293,13 @@ and are marked **TEST**; do not use them for real fulfillment or postage.
   shopper gets its shipping confirmation, with the carrier and tracking number.
   Shoppers can also see the status, carrier and tracking number on the order
   lookup page when the storefront provides it.
+- When money goes back, the order shows **Partially refunded**, **Refunded** or
+  **Voided** in place of **Paid**, and a **Refunded** row with the total given
+  back. A disputed order shows **Disputed**, then **Dispute lost** if the shopper
+  wins. Its status stays Processing or Completed: a refund never completes,
+  reopens or restocks an order. A Processing order that was refunded in full or
+  is disputed is no longer offered to Ship, but Ship may already have it, so
+  check here before you buy a label.
 - A Completed order's address is locked. To correct a mistake, choose **Move back
   to Processing** and confirm. This clears the completion time, carrier and
   tracking number, but keeps any corrected delivery address. It does not cancel
@@ -307,10 +316,12 @@ EmDash plugins cannot call each other, so Commerce hands news to the store's oth
 | --- | --- | --- | --- |
 | `order.paid` | Commerce stored a paid order | Store emails, for the order confirmation | `<order id>:paid` |
 | `order.shipped` | An order was marked Completed, by **Complete order** or by a Ship label | Reviews, and Store emails for the shipping confirmation | `<order id>:shipped` |
+| `order.refunded` | More of an order's money went back, in part or in full | Plugins that act on refunds | `<order id>:refunded:<total given back>` |
 | `cart.left` | A cart was noted as left (see [Abandoned carts](#abandoned-carts)) | Store emails, for the abandoned cart email | `<cart id>:left` |
 
 - `order.paid` carries the order number, the checkout email, the name and delivery address, each item's name, chosen options (such as "Size: M"), quantity and price, the subtotal, discount, shipping and total, and `addons`: each add-on whose answer priced the order, with its reference and the codes the shopper used, so the Coupons plugin can count each use. It also carries `attributes`: the cart's attributes as checkout start froze them, or `null` when the cart had none. A plugin that credits an account or grants access reads them here, once the order is stored as paid, and uses the item id to do it only once. An order paid before the version of Commerce that added it is not news, so upgrading sends no confirmations for old orders.
 - `order.shipped` carries the order number, the time it was marked Completed, the checkout email, the name on the delivery address (or the billing address), the carrier and tracking number when the owner gave them, and each product's catalog ID, name and quantity. Moving an order back to Processing and completing it again sends the same id again, which a receiving plugin already has. An order Completed before the version of Commerce that added this is not news.
+- `order.refunded` carries the order number, the checkout email, the name, `refunded` (everything given back so far, not only the last refund), the order total, and each item's catalog ID, name, options and quantity. It does not say which items came back. Two refunds in quick succession can arrive as one item with their total. A dispute is not a refund.
 - `cart.left` carries the checkout email, whether the shopper ticked the box, the cart link and its stop link, and the items when the cart still holds what went to checkout. All of these come from the checkout the cart was noted for. A later checkout of the same cart under another email changes neither the address in the news nor the address its stop link stops.
 - An item of any topic lists at most 50 items, and drops items from the end while the whole item is over 7,500 bytes, so it stays under the courier's 8 KB; `moreLines` counts the ones left out.
 

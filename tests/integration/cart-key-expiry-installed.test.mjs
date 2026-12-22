@@ -1,5 +1,5 @@
 // commerce-cart-key-expiry-20261125 through the installed plugin: the compiled Registry backend in workerd, EmDash's
-// real storage bridge, its routes as the store's pages call them, and its 5-minute background check.
+// real storage bridge, its routes as the store's pages call them, and its one-minute background check.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runtimeFixture } from '../features/checkout/registry-runtime.mjs';

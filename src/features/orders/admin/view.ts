@@ -26,7 +26,9 @@ function lines(a: CheckoutDeliveryAddress): Block[] {
 function text(value: string): Block {
   return { type: 'section', text: value };
 }
-function payment(order: PaidOrder): string {
+/** The money's state in words once some of it went back or is disputed. */
+function payment({ paidOrder: order, finance }: OrderRecord): string {
+  if (finance && !['pending', 'authorized', 'paid'].includes(finance.state)) return finance.state[0]!.toUpperCase() + finance.state.slice(1).replace('_', ' ');
   if (order.paymentId) return 'Paid';
   return normalizeMoney(order.total).minor === '0' ? 'Nothing to pay' : 'Payment not recorded';
 }
@@ -81,7 +83,7 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string): B
     if (selectedOrderId === undefined) {
       if (!input.orders.length) blocks.push({ type: 'section', text: 'No orders recorded yet.' });
       for (const record of input.orders) blocks.push(
-        fields('Order', label(record), 'Total', amount(record.paidOrder.total), 'Payment', payment(record.paidOrder), 'Status', status(record)),
+        fields('Order', label(record), 'Total', amount(record.paidOrder.total), 'Payment', payment(record), 'Status', status(record)),
         action('Inspect ' + label(record), 'orders.open:' + encodeURIComponent(record.paidOrder.orderId)),
         { type: 'divider' },
       );
@@ -102,6 +104,7 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string): B
     blocks.push(header('Order ' + label(record)), note([order.paidAt ? 'Paid ' + when(order.paidAt) : 'Paid', status(record)].join(' · ')),
     ...(order.mode === 'live' ? [] : [bannerBlock('alert', 'Test order', 'No money moved. Postage is never bought for a test order.')]),
     ...(order.paidAfterEnd ? [bannerBlock('alert', 'Paid after checkout ended', 'Check you can still fill it, or refund it by hand.')] : []),
+    ...(record.finance?.review.length ? [bannerBlock('error', 'Check this payment', 'Look at it with your payment provider before you ship: ' + record.finance.review.join(', ').toLowerCase().replace(/_/g, ' ') + '.')] : []),
     // Two columns, not three: EmDash's columns never stack, and three crush addresses on a phone.
     { type: 'columns', columns: [shipToColumn,
       [header('Customer'), text(contact?.email ?? 'No email'), text(contact?.phone ?? 'No phone'),
@@ -121,12 +124,12 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string): B
     rows: order.lines.map(line => ({ item: line.name, price: amount(line.unitPrice), quantity: '× ' + line.quantity,
       options: lineOptions(order, line.catalogItemId),
       total: amount(BigInt(normalizeMoney(line.unitPrice).minor) * BigInt(line.quantity)) })) } as Block,
-    { type: 'table', page_action_id: 'orders.items', columns: [{ key: 'name', label: payment(order) }, { key: 'value', label: 'Amount' }],
+    { type: 'table', page_action_id: 'orders.items', columns: [{ key: 'name', label: payment(record) }, { key: 'value', label: 'Amount' }],
       rows: [...(pricing ? [['Items subtotal', amount(pricing.merchandiseSubtotal)],
         ...(+pricing.couponDiscount.minor ? [[('Discount ' + codes(0).join(', ')).trim(), '−' + amount(pricing.couponDiscount)]] : []),
         // Tax's notes follow the row: "Sales tax · by ZIP, check address" or "· rate typed by owner" (dinkuskit/tax ledger
         // address-fallback-flag-order, owner-typed-rate-uncovered-states). A taxed order shows the row even at $0.
-        ['Shipping', amount(pricing.shipping.charge)], ...(pricing.tax ? [[['Sales tax', ...codes(1)].join(' · ').replace(/-/g, ' '), amount(pricing.tax)]] : [])] : []), ['Order total', amount(order.total)]].map(([name, value]) => ({ name, value })) } as Block,
+        ['Shipping', amount(pricing.shipping.charge)], ...(pricing.tax ? [[['Sales tax', ...codes(1)].join(' · ').replace(/-/g, ' '), amount(pricing.tax)]] : [])] : []), ['Order total', amount(order.total)], ...(record.finance?.refunded ? [['Refunded', '−' + amount(BigInt(record.finance.refunded))]] : [])].map(([name, value]) => ({ name, value })) } as Block,
     { type: 'accordion', label: 'Order record', blocks: [
       text('Order ID: ' + order.orderId), text('Version: ' + (record.revision ?? 1)), text('Receipt: ' + order.receiptId),
       text('Checkout attempt: ' + order.attemptId), text('Provider payment: ' + (order.paymentId ?? notRecorded)),

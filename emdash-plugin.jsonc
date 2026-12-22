@@ -94,7 +94,7 @@
       "uniqueIndexes": []
     },
     "checkout_carts": {
-      "indexes": ["cartExpires", "remindAt", "leftKey"],
+      "indexes": ["cartExpires", "remindAt", "leftKey", "outboxKey"],
       "uniqueIndexes": []
     },
     "checkout_guest_capabilities": {
@@ -114,7 +114,8 @@
         "emailKey",
         "shippedKey",
         "paidKey",
-        "shipKey"
+        "shipKey",
+        "refundedKey"
       ],
       "uniqueIndexes": []
     },

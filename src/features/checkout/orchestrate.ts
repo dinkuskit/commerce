@@ -394,11 +394,11 @@ function validateOutcome(value: PaymentOutcome, attempt: CheckoutAttempt): void 
 
 async function finishPaid(
   e: CheckoutExecution,
-  cartId: string,
+  attempts: readonly CheckoutAttempt[],
   attempt: CheckoutAttempt,
   settling?: SettlementProbe,
 ): Promise<CheckoutAttempt> {
-  const handoff = await handOffPaidOrder(e, attempt);
+  const handoff = await handOffPaidOrder(e, attempt, attempts);
   if (settling) settling.handoff = handoff;
   return attempt;
 }
@@ -415,11 +415,11 @@ function reserveTicketIds(result: unknown, lines: number): readonly string[] | n
   for (const id of ids) if (typeof id !== "string" || !id.trim() || id !== id.trim()) fail("Invalid reservation outcome");
   return ids;
 }
-function release(next: CheckoutAttempt, reason: NonNullable<CheckoutAttempt["paymentReleaseReason"]>): void {
+export function release(next: CheckoutAttempt, reason: NonNullable<CheckoutAttempt["paymentReleaseReason"]>): void {
   next.phase = !REGISTRY_BUILD && next.stock ? "releasing" : "released";
   next.paymentReleaseReason = reason;
 }
-function completeOrder(e: CheckoutExecution, next: CheckoutAttempt, attempt: CheckoutAttempt, attemptId: string, paymentId?: string): void {
+export function completeOrder(e: Pick<CheckoutExecution, "now">, next: CheckoutAttempt, attempt: CheckoutAttempt, attemptId: string, paymentId?: string): void {
   next.phase = "paid";
   next.order = {
     orderId: "order:" + attemptId, receiptId: "receipt:" + attemptId, attemptId,
@@ -454,13 +454,13 @@ async function drive(
     const index = stored.record.attempts.findIndex(a => a.attemptId === attemptId);
     const attempt = stored.record.attempts[index];
     if (!attempt) fail("Checkout not found");
-    if (attempt.phase === "paid") return finishPaid(e, cartId, attempt, settling);
+    if (attempt.phase === "paid") return finishPaid(e, stored.record.attempts, attempt, settling);
     const isZero = attempt.payment.total.currency === "USD" && attempt.payment.total.minor === "0";
     const paidSibling = stored.record.attempts.find(a => (a.phase === "paid" || !!a.order) && a.attemptId !== attemptId);
     const supersededBy = create || isZero ? paidSibling : undefined;
     // Only a settling caller asks again about a checkout that ended unpaid (commerce-late-payment-makes-order-20261123).
     if (attempt.phase === "released" && !(settling && attempt.paymentReleaseReason === "expired-unpaid")) {
-      return supersededBy ? finishPaid(e, cartId, supersededBy, settling) : attempt;
+      return supersededBy ? finishPaid(e, stored.record.attempts, supersededBy, settling) : attempt;
     }
     const next = structuredClone(attempt);
     if (attempt.contactSnapshot) {
@@ -504,7 +504,7 @@ async function drive(
       // never initiate another payment or complete a $0 retry; retain non-zero
       // paying retries until Payments authoritatively fences creation or confirms expiry.
       if (supersededBy) {
-        if (!isZero) return finishPaid(e, cartId, supersededBy, settling);
+        if (!isZero) return finishPaid(e, stored.record.attempts, supersededBy, settling);
         release(next, "never-started");
       } else {
         if (enteringPaying) next.phase = "paying";
@@ -570,8 +570,8 @@ async function drive(
         return next;
       }
       if (paymentsFailed) return next;
-      if (next.phase === "paid") return finishPaid(e, cartId, next, settling);
-      if (next.phase === "released") return supersededBy ? finishPaid(e, cartId, supersededBy, settling) : next;
+      if (next.phase === "paid") return finishPaid(e, attempts, next, settling);
+      if (next.phase === "released") return supersededBy ? finishPaid(e, stored.record.attempts, supersededBy, settling) : next;
     }
   }
   return fail("Checkout contention; retry");

@@ -191,7 +191,7 @@ test('no message to the session door can mark an order paid', async () => {
     { outcome: 'not-created', session: session() }, { outcome: 'open', session: session(), total: usd('1') }, {}]) {
     await assert.rejects(send(input), error => error.code === 'BAD_SESSION' && error.status === 400, JSON.stringify(input));
   }
-  for (const bad of [{ redirectUrl: 'http://pay.example.test' }, { redirectUrl: 'javascript:1' }, { redirectUrl: 'https://user:pass@pay.example.test' }, { expiresAt: session().createdAt + 60 }, { createdAt: '1000' }]) {
+  for (const bad of [{ redirectUrl: 'http://pay.example.test' }, { redirectUrl: 'javascript:1' }, { redirectUrl: Object.assign(new URL('https://pay.example.test'), { username: 'someone' }).href }, { redirectUrl: Object.assign(new URL('https://pay.example.test'), { password: 'x' }).href }, { expiresAt: session().createdAt + 60 }, { createdAt: '1000' }]) {
     await assert.rejects(send({ outcome: 'open', session: session(bad) }), /SESSION_REFUSED/, JSON.stringify(bad));
   }
   for (const wrong of [{ orderId: 'order:other' }, { orderId: orderId.slice(6) }, { orderId: null }, { lockVersion: 2 }, { lockVersion: '1' }, { lockVersion: undefined }]) {

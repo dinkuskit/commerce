@@ -1,16 +1,14 @@
 // The actual compiled default entrypoint in EmDash's real workerd sandbox: its storage, settings and compare-and-set calls all
 // come from the real bridge. The store's own server code and Payments are synthetic and live here, on the other side of it.
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import BetterSqlite3 from 'better-sqlite3';
 import { Kysely, SqliteDialect } from 'kysely';
 import { CronAccessImpl, PluginStorageRepository, createSettingsAccess } from 'emdash';
 import { OptionsRepository } from 'emdash/internal/plugins/host';
 import { WorkerdSandboxRunner } from '@emdash-cms/sandbox-workerd/sandbox';
-import { COMMERCE_REGISTRY_RUNTIME_ID, createCheckoutStore } from '../../../dist/features/checkout/index.js';
-import { ORDER_NUMBERS_COLLECTION, ORDERS_COLLECTION, createPaidOrderReceiver } from '../../../dist/features/orders/index.js';
-import { settlePayment } from './fixture.mjs';
+import { COMMERCE_REGISTRY_RUNTIME_ID } from '../../../dist/features/checkout/index.js';
 
 // A fresh key exists only in this isolated test process. No operator key is read.
 process.env.EMDASH_ENCRYPTION_KEY = 'emdash_enc_v1_' + randomBytes(32).toString('base64url');
@@ -27,12 +25,24 @@ for (const method of ['schedule', 'list']) {
   };
 }
 export const SITE = 'https://shop.example.test';
-export const ADDONS_DOOR = 'checkout/addons/start', HOST_DOOR = 'checkout/host', SESSION_DOOR = 'checkout/session';
+export const ADDONS_DOOR = 'checkout/addons/start', HOST_DOOR = 'checkout/host', SESSION_DOOR = 'checkout/session', MONEY_DOOR = 'checkout/financial-event';
 /** The payment account the synthetic store is bound to. */
 export const HOST_BINDING = { provider: 'stripe', mode: 'test', merchantAccountId: 'acct_synthetic', storeId: 'store_synthetic' };
 export const BINDING_REF = 'stripe:test:acct_synthetic:store_synthetic';
 /** A key ring made for this process only. */
 export const KEY_RING = JSON.stringify({ activeKid: 'v1', keys: { v1: randomBytes(32).toString('hex') } });
+export const PROOF_PURPOSE = 'dinkuskit.financial_event.v1';
+/**
+ * Signs one operation as Payments does: HMAC-SHA256 over the purpose, a newline and the ten fields in key order. Written
+ * from the contract with Node's own crypto, never with Commerce's code, so the two sides check each other.
+ */
+export function signedEvent(evidence, { purpose = PROOF_PURPOSE, ring = KEY_RING, kid = JSON.parse(ring).activeKid, key = JSON.parse(ring).keys[kid] } = {}) {
+  const fields = Object.fromEntries(Object.keys(evidence).sort().map(name => [name, evidence[name]]));
+  return { evidence, proof: { kid, signature: createHmac('sha256', Buffer.from(key, 'hex')).update(purpose + '\n' + JSON.stringify(fields)).digest('hex') } };
+}
+/** What Payments knows of one operation on a locked order: the lock's own account and version, and the operation. */
+export const operation = ({ orderId, lockVersion, provider, mode, merchantAccountId, storeId, payment }, operationType, providerOpId, amountMinor = Number(payment.total.minor), extra = {}) =>
+  ({ amountMinor, currency: payment.total.currency, lockVersion, merchantAccountId, mode, operationType, orderId, provider, providerOpId, storeId, ...extra });
 export const FREE_RATE = { configurationId: 'store-rate', revision: 1, mode: 'free', name: 'Shipping' };
 export const flatRate = (minor, extra = {}) => ({ ...FREE_RATE, mode: 'flat', amount: { currency: 'USD', minor }, ...extra });
 
@@ -131,15 +141,15 @@ export async function runtimeFixture({
     if (sessionFault) await sessionFault(lock);
     return door(SESSION_DOOR, { orderId: lock.orderId, lockVersion: lock.lockVersion, outcome: 'open', session: sessions.get(lock.orderId) });
   }
-  /** Stands in for a proven payment, which has no door yet: Commerce's own payment check over the same storage, told "paid". */
+  /** The store's own code brings one signed operation to Commerce's real door. */
+  const pay = (lock, operationType, providerOpId, amountMinor, extra, proof) => door(MONEY_DOOR, signedEvent(operation(lock, operationType, providerOpId, amountMinor, extra), proof));
+  /** Payments confirms every session the shopper was sent to: a capture for each, signed and carried to the real door. */
   async function settle() {
-    const execution = { store: createCheckoutStore(collections.checkout_carts), pricing: { paymentPricingSchema: 'dinkuskit.commerce.checkout-pricing/v1' },
-      paidOrders: createPaidOrderReceiver(collections[ORDERS_COLLECTION], collections[ORDER_NUMBERS_COLLECTION]) };
-    for (const { id, data } of (await collections.checkout_carts.query()).items) for (const attempt of data.attempts) {
-      if (attempt.phase !== 'paying' || !attempt.session) continue;
-      const answer = async () => ({ outcome: 'paid', attemptId: attempt.attemptId, total: attempt.payment.total, session: attempt.session, paymentId: 'pi_synthetic' });
-      await settlePayment({ ...execution, paymentMode: attempt.paymentMode,
-        resolvePayments: async () => ({ pricingSchema: 'dinkuskit.commerce.checkout-pricing/v1', ensureSession: answer, lookup: answer }) }, id, attempt.attemptId);
+    for (const { data } of (await collections.checkout_carts.query()).items) for (const [index, { attemptId, phase, session, payment }] of data.attempts.entries()) {
+      if (phase !== 'paying' || !session) continue;
+      const [provider, mode, merchantAccountId, storeId] = payment.bindingRef.split(':');
+      const answer = await pay({ orderId: 'order:' + attemptId, lockVersion: index + 1, provider, mode, merchantAccountId, storeId, payment }, 'capture', 'pi_synthetic');
+      assert.deepEqual([answer.result, answer.state], ['applied', 'paid'], JSON.stringify(answer));
     }
   }
   /** A start as the store runs it: lock the checkout, open its session at Payments, attach it, and read the checkout back. */
@@ -178,7 +188,13 @@ export async function runtimeFixture({
     method: 'GET',
     headers: options.headers !== undefined ? options.headers : { origin: SITE },
   });
-  return { manifest, artifact, runner, plugin, call, invoke, door, settle, invokeReadiness, settings, collections, counts, requests, sessions,
+  /** Every bridge call the plugin makes while `run` lasts, as workerd really sent them: each is one of the sandbox's 30. */
+  async function bridgeCalls(run) {
+    const made = [], note = request => made.push(request.url.slice(1));
+    runner.backingServer.on('request', note);
+    try { return { answer: await run(), calls: made }; } finally { runner.backingServer.off('request', note); }
+  }
+  return { manifest, artifact, runner, plugin, call, invoke, door, pay, settle, bridgeCalls, invokeReadiness, settings, collections, counts, requests, sessions,
     setPaid() { paid = true; },
     /** Run after Payments opened a session and before Commerce hears of it; it may throw, as a crash there would. */
     setSessionFault(fn) { sessionFault = fn; },
@@ -190,6 +206,8 @@ export async function runtimeFixture({
       sqlite.prepare("INSERT INTO ec_products (id, status, title) VALUES (?, 'draft', ?)").run(id, title);
     },
     async cartRecords() { return (await collections.checkout_carts.query()).items.map(item => item.data); },
+    /** Every stored row with its revision, so a test can say that nothing was written. */
+    rows() { return sqlite.prepare('SELECT collection, id, data, revision FROM _plugin_storage ORDER BY collection, id').all().map(row => ({ ...row })); },
     /** The site scheduler's tasks, as EmDash's cron table holds them. */
     cronTasks() { return sqlite.prepare('SELECT plugin_id, task_name, schedule, enabled FROM _emdash_cron_tasks').all(); },
     async close() { schedulerFault = null; await runner.terminateAll(); await db.destroy(); },

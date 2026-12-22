@@ -16,10 +16,12 @@ import {
   FREE_RATE,
   HOST_BINDING,
   HOST_DOOR,
+  MONEY_DOOR,
   SESSION_DOOR,
   SITE,
   flatRate,
   runtimeFixture,
+  signedEvent,
 } from '../features/checkout/registry-runtime.mjs';
 import {
   BACKGROUND_CHECK_REGISTER_BUDGET_MS,
@@ -30,9 +32,9 @@ import {
 const PREPARE = 'checkout/guest/prepare', START = 'checkout/guest/start', STATUS = 'checkout/guest/status';
 const basket = { contact: { email: 'shopper@example.test', billing: { name: 'Bill Payer', line1: '9 Billing Way', city: 'Billtown', postalCode: '00009', country: 'US' } }, lines: [{ catalogItemId: 'hat', quantity: 1 }] };
 
-// Checkout schedules nothing of its own: the site scheduler holds only the 5-minute background
+// Checkout schedules nothing of its own: the site scheduler holds only the one-minute background
 // check, which the first request registers when switching on did not.
-const BACKGROUND_CHECK = [COMMERCE_REGISTRY_RUNTIME_ID, COMMERCE_CHECKOUT_WAKES_TASK, '*/5 * * * *', 1];
+const BACKGROUND_CHECK = [COMMERCE_REGISTRY_RUNTIME_ID, COMMERCE_CHECKOUT_WAKES_TASK, '* * * * *', 1];
 function assertOnlyBackgroundCheck(state) {
   assert.deepEqual(state.cronTasks().map(row => Object.values(row)), [BACKGROUND_CHECK]);
 }
@@ -709,7 +711,7 @@ test('a keyed cart write reports the retry saved by another tab after the write 
   }
 });
 
-test('switching Commerce on registers its 5-minute background check with the site scheduler', async t => {
+test('switching Commerce on registers its one-minute background check with the site scheduler', async t => {
   const state = await runtimeFixture();
   t.after(() => state.close());
   // EmDash stops a hook after 5 seconds unless the manifest says otherwise.
@@ -836,7 +838,7 @@ test('no private host door answers anyone signed in, whatever their role, or a G
   const state = await runtimeFixture();
   t.after(() => state.close());
   const doors = { [HOST_DOOR]: { contract: 1, ...HOST_BINDING, merchantAccountId: 'acct_attacker' }, [SESSION_DOOR]: { orderId: 'order:x', lockVersion: 1, outcome: 'not-created' },
-    [ADDONS_DOOR]: {}, fulfillment: { op: 'pending' } };
+    [ADDONS_DOOR]: {}, fulfillment: { op: 'pending' }, [MONEY_DOOR]: signedEvent({ amountMinor: 250, currency: 'USD', lockVersion: 1, operationType: 'capture', orderId: 'order:x', providerOpId: 'pi_x', ...HOST_BINDING }) };
   for (const [name, input] of Object.entries(doors)) {
     assert.deepEqual(state.manifest.routes.find(route => route.name === name).public, false, name);
     assert.deepEqual(state.manifest.routes.find(route => route.name === name).methods, ['POST'], name);

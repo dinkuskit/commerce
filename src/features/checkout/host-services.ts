@@ -13,7 +13,7 @@ import { CHECKOUT_PRICING_SCHEMA, type CheckoutAttempt, type CheckoutPaymentPort
  * The host seam. Commerce calls nobody: the store's own server code carries each message between Commerce and Payments
  * over private routes that refuse anyone signed in. It binds the store's payment account (`checkout/host`), takes the
  * locked payment request from the add-ons door, and hands back the session Payments opened (`checkout/session`).
- * Nothing here can mark an order paid: that takes a financial event proven with the store's key (host-proof.ts).
+ * Nothing here can mark an order paid: that takes a financial event proven with the store's key (financial.ts).
  */
 export const CHECKOUT_HOST_ROUTE = "checkout/host";
 export const CHECKOUT_SESSION_ROUTE = "checkout/session";
@@ -66,12 +66,12 @@ export async function resolveHostCheckoutServices(ctx: PluginContext): Promise<I
 /** What the store's own code hands Payments: the order's frozen request, its account and its lock version. */
 export interface CheckoutLock extends CheckoutHostBinding { orderId: string; lockVersion: number; payment: PaymentRequest }
 
-interface Found { cartId: string; stored: { version: string; record: CheckoutRecord }; attempt: CheckoutAttempt; lockVersion: number }
+export interface Found { cartId: string; stored: { version: string; record: CheckoutRecord }; attempt: CheckoutAttempt; lockVersion: number }
 /**
  * The attempt an order ID names, through the association claimed when it was locked. Its lock version is its place among
  * the cart's attempts: attempts are only ever added after one has ended, so an order's never changes.
  */
-async function findLocked(runtime: GuestCheckoutRuntime, orderId: unknown): Promise<Found | null> {
+export async function findLocked(runtime: Pick<GuestCheckoutRuntime, "carts" | "paymentAssociations">, orderId: unknown): Promise<Found | null> {
   const attemptId = typeof orderId === "string" && orderId.startsWith("order:") ? orderId.slice(6) : "";
   const held = await runtime.paymentAssociations?.get(attemptId);
   const stored = held && await createCheckoutStore(runtime.carts).read(held.cartId);
@@ -79,13 +79,18 @@ async function findLocked(runtime: GuestCheckoutRuntime, orderId: unknown): Prom
   return index < 0 ? null : { cartId: held!.cartId, stored: stored!, attempt: stored!.record.attempts[index]!, lockVersion: index + 1 };
 }
 
+/** The payment account an attempt was locked to; none for one started before the host seam. */
+export function accountOf(bindingRef: string): CheckoutHostBinding | undefined {
+  const [provider, mode, merchantAccountId, ...store] = bindingRef.split(":"), account = { provider, mode, merchantAccountId, storeId: store.join(":") };
+  return binding(account) ? account : undefined;
+}
+
 /** The lock of a checkout waiting for payment; none once it ended, was paid, or was started before the host seam. */
 export async function lockedCheckout(runtime: GuestCheckoutRuntime, attemptId: string): Promise<CheckoutLock | undefined> {
   const orderId = "order:" + attemptId, found = await findLocked(runtime, orderId);
   if (found?.attempt.phase !== "paying") return;
-  const { payment } = found.attempt, [provider, mode, merchantAccountId, ...store] = payment.bindingRef.split(":");
-  const account = { provider, mode, merchantAccountId, storeId: store.join(":") };
-  return binding(account) ? { orderId, lockVersion: found.lockVersion, ...account, payment } : undefined;
+  const { payment } = found.attempt, account = accountOf(payment.bindingRef);
+  return account ? { orderId, lockVersion: found.lockVersion, ...account, payment } : undefined;
 }
 
 const invalidSession = (words: string) => refuse("BAD_SESSION", words, 400);

@@ -26,6 +26,7 @@ import {
   type GuestCheckoutHostOptions,
   type GuestCheckoutResult,
 } from "./types.js";
+import { applyFinancialEvent, drainOutbox } from "./financial.js";
 import { attachCheckoutSession, lockedCheckout } from "./host-services.js";
 import type { PaidOrderReceiver } from "../../handoffs/paid-order.js";
 
@@ -58,6 +59,10 @@ export interface InstalledCheckoutHandlers {
   readiness(route: InstalledGuestCheckoutRequest, ctx: PluginContext): Promise<CheckoutReadinessResponse>;
   /** The host seam's session door: attaches what Payments opened, or its unpaid end. Refusals throw. */
   session(input: unknown, ctx: PluginContext): ReturnType<typeof attachCheckoutSession>;
+  /** The financial-event door: the only one that makes an order paid. Refusals throw. */
+  financial(input: unknown, ctx: PluginContext): ReturnType<typeof applyFinancialEvent>;
+  /** The background check's first job: tells Orders what a stopped financial event could not. */
+  drain(ctx: PluginContext): Promise<void>;
   cron(event: CronEvent, ctx: PluginContext): Promise<void>;
 }
 
@@ -178,6 +183,11 @@ export function createInstalledCheckoutHandlers(
     cart: (route, ctx) => guest(route, ctx, runtime => cartGuestCheckout(runtime, route.input, route.request.headers, ctx.storage[CART_EMAIL_STOPS] as never)),
     readiness,
     session: async (input, ctx) => attachCheckoutSession(runtimeFor(ctx, await resolveServices(ctx), paidOrders), input),
+    financial: (input, ctx) => {
+      installedStorage(ctx);
+      return applyFinancialEvent(ctx, input, paidOrders?.(ctx));
+    },
+    drain: ctx => drainOutbox(ctx, paidOrders?.(ctx)),
     cron: async (event, ctx) => {
       if (event.name !== COMMERCE_CHECKOUT_WAKES_TASK) return;
       await remindCarts(ctx, wholeEpochSeconds()).catch(() => {});

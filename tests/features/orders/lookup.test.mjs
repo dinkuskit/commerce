@@ -105,7 +105,7 @@ test('requests from another site, or with bad input, are refused before any orde
   assert.equal((await ask(good)).error.code, 'UNAVAILABLE');
 });
 
-test('the 5-minute background check clears guess counts whose hour is over, and only those', async () => {
+test('the one-minute background check clears guess counts whose hour is over, and only those', async () => {
   const { ask, guesses, ctx } = await shop();
   await ask({ orderNumber: '1999', email: 'pat@example.test' }, { now: 1_800_000_000 });
   await ask({ orderNumber: '1998', email: 'sam@example.test' }, { now: 1_800_001_000 });

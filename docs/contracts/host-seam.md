@@ -12,17 +12,14 @@ checkout Commerce  checkout/addons/start  -> lock: the frozen payment request
          Payments                          opens a session for exactly that lock
          Commerce  checkout/session       <- the session, or that it ended unpaid
 paid     Payments                          signs a financial event (D10)
-         Commerce                          the only step that marks an order paid (not built yet)
+         Commerce  checkout/financial-event  <- the event: the only step that marks an order paid
 minute   Commerce  fulfillment            <-> Ship's own plugin (commerce-handoffs.md)
 ```
 
-**Until the financial event route exists, Commerce can lock an order but cannot
-be told it was paid.** Do not release a build in that state.
-
 ## Who may call
 
-`checkout/host`, `checkout/session`, `checkout/addons/start` and `fulfillment`
-are private (`public: false`, `plugins:manage`), take POST only, and refuse every
+`checkout/host`, `checkout/session`, `checkout/financial-event`,
+`checkout/addons/start` and `fulfillment` are private (`public: false`, `plugins:manage`), take POST only, and refuse every
 call that carries a signed-in person, an Administrator or an API token included,
 with `STORE_ONLY`. Over HTTP EmDash lets only a signed-in person reach a private
 route, so a call with nobody is the store's own code.
@@ -110,19 +107,70 @@ The answer is `{ orderId, phase, redirectUrl }`. Send the shopper on only when
 
 A checkout opened by an earlier release, through the hosted relay, has no lock.
 Its page link keeps working until it expires, and `expired-unpaid` with its
-session frees the cart. Commerce cannot learn that it was paid; settle those
+session frees the cart. A payment for
+it goes to review as `MERCHANT_MISMATCH` and makes no order; settle those
 outside Commerce before switching.
 
-## Proof of payment (D10)
+## Money: `checkout/financial-event`
 
-`src/features/checkout/host-proof.ts` checks a financial event: HMAC-SHA256, hex,
-by `keys[kid]`, over `dinkuskit.financial_event.v1`, a newline, and the JSON of
-exactly these ten fields in this order: `amountMinor`, `currency`, `lockVersion`,
-`merchantAccountId`, `mode`, `operationType`, `orderId`, `provider`,
-`providerOpId`, `storeId`. Payments holds the same test vector. No route uses it yet.
+The only door that makes an order paid. Send one signed operation at a time, exactly these two fields:
+
+```json
+{ "evidence": { "amountMinor": 2500, "currency": "USD", "lockVersion": 1, "merchantAccountId": "…", "mode": "test",
+                "operationType": "capture", "orderId": "order:…", "provider": "stripe", "providerOpId": "…", "storeId": "…" },
+  "proof": { "kid": "v1", "signature": "<64 lowercase hex characters>" } }
+```
+
+**The proof (D10).** HMAC-SHA256, hex, by `keys[kid]`, over `dinkuskit.financial_event.v1`, a newline, and the JSON of
+those ten evidence fields in that order. Commerce checks it before it looks anything up. Payments holds the same test
+vector. A retired key keeps proving older events for as long as it stays in the ring.
+
+`operationType` is `authorization`, `capture`, `partial_refund`, `full_refund`, `void`, `dispute_opened`, `dispute_won`
+or `dispute_lost`. `amountMinor` is what that one operation moved, more than 0; an authorization, a capture and a void are
+always for the whole order. `providerOpId` is the operation's own ID, and **every event of one dispute carries that
+dispute's ID**, or the dispute stays open here.
+
+| Answer | Meaning |
+| --- | --- |
+| `{ orderId, result, state, captured, refunded, lost, review }` | The event is recorded. **Payments may acknowledge it**, whatever `result` says. |
+| `BAD_PROOF` (403) | Not proven: altered, signed by another key or for another purpose, a field missing or added, or Commerce holds no usable key ring. Nothing was read or written. |
+| `LOCK_NOT_FOUND` (404) | No locked order has this ID. Nothing was written. |
+| `BUSY` (503), or any other failure | Not known to be recorded. Send the same event again. |
+
+- `result` is `applied`, `duplicate` (this exact event was recorded before) or `review` (recorded, and `review` is not empty).
+- `state` is what the money did: `pending`, `authorized`, `paid`, `partially_refunded`, `refunded`, `voided`, `disputed`
+  or `dispute_lost`. `captured`, `refunded` and `lost` are totals in minor units. **An order exists only for the checkout
+  Commerce made it from**, so read the order, not `state`, to learn whether the shopper's order was made.
+- **Arrival order never matters.** `state`, the totals and `review` depend only on which events were recorded
+  (`SECOND_PAYMENT` also on which checkout of the cart made its order).
+- An order is made the first time money is held: captured, and not all given back or lost already. A capture whose full
+  refund was recorded first makes no order and frees the cart. A capture for a checkout that ended unpaid still makes the
+  order, marked **Paid after checkout ended**.
+
+**Payment review.** These need a person. Show them to the owner: when an order exists its page lists them, but a payment
+that never became an order is visible only in this answer.
+
+| `review` code | Meaning |
+| --- | --- |
+| `LOCK_MISMATCH`, `MERCHANT_MISMATCH`, `MODE_MISMATCH`, `STORE_MISMATCH`, `CURRENCY_MISMATCH`, `AMOUNT_MISMATCH` | The event is authentic but is not for what was locked. It is kept and never counted, so it never pays an order. |
+| `SECOND_PAYMENT` | Another checkout of the same cart already made the order. No second order is made. Give this payment back; the code then goes away. |
+| `EXCESS_CAPTURE` | One order was captured more than once. |
+| `REFUND_BEFORE_CAPTURE` | A refund arrived first. It goes away when the capture arrives. |
+| `REFUND_MISMATCH`, `OVER_REFUND` | A full refund did not cover the payment, or refunds add up to more than it. |
+| `CONFLICTING_REPLAY` | One operation ID was sent with two amounts. The smaller counts. |
+| `VOID_AND_CAPTURE` | An authorization, a capture and a void: nothing says which was voided, so the capture stands. |
+| `DISPUTE_MISMATCH` | A dispute was closed that never opened (it goes away when the opening arrives), or was both won and lost. |
+| `ORDER_CONFLICT` | On the order only: Orders holds a different first copy, which it keeps. |
+
+**One write.** The event, its effect, the paid order and the cart's `outboxKey` (`<time> <cartId>`, indexed text) are one
+compare-and-set of the cart's row, tried at most five times. Commerce then tells Orders and clears `outboxKey`. If the run
+dies in between, the background check, now every minute, tells Orders of the two rows waiting longest. A row Orders cannot
+take goes to the back of the line. A cart with any payment recorded is never deleted.
 
 ## Limits
 
 EmDash's sandbox allows 30 calls per invocation. Every call here stays under it,
 the scheduler registration on an isolate's first call included; the tests count
-them.
+the real bridge calls (a first capture makes 9, a refund 8, a repeat 3). A
+financial event and the background check also count their own calls and stop at
+the limit, so the money is recorded first and unfinished work waits a minute.
