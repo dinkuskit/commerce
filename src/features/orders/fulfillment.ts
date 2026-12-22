@@ -1,6 +1,7 @@
 import type { PluginContext, StorageCollection } from "emdash";
 import { utcTimestamp } from "../../shared/clock.js";
 import { cut, lineOptions, oneLine } from "../../shared/line-text.js";
+import { readMany } from "../../shared/read-many.js";
 import { isRecord, sortedKeys } from "../../shared/record.js";
 import { refuse } from "../../shared/refuse.js";
 import { checkOrder, completeOrder, orderFacts, shipKeyOf, ORDERS_COLLECTION, type OrderRecord, type OrdersCollection } from "./store.js";
@@ -43,10 +44,11 @@ async function waiting(orders: Orders): Promise<OrderRecord[]> {
   const due = (await orders.query({ where: { shipKey: { gt: "" } }, orderBy: { shipKey: "asc" }, limit: FULFILLMENT_PENDING_LIMIT })).items;
   for (const { id, data } of due) if (readable(id, data)) found.push(data); else await mark(id);
   // Orders kept by an older release have no key. Each read marks a few, those still Processing first, until none are left.
-  let room = Math.min(MARKED, FULFILLMENT_PENDING_LIMIT - due.length);
-  for (const where of [{ shipKey: null, shippedKey: null }, { shipKey: null }] as Record<string, null>[]) {
-    if (room > 0) for (const { id } of (await orders.query({ where, limit: room })).items) { room--; await mark(id); }
-  }
+  // The first look goes in `shipKey` order, or D1 would read every order the store has each minute to find none.
+  const room = Math.min(MARKED, FULFILLMENT_PENDING_LIMIT - due.length);
+  const unmarked = async (more: object) => (await orders.query({ where: { shipKey: null }, limit: room, ...more })).items.map(({ id }) => id);
+  const left = room > 0 ? await unmarked({ orderBy: { shipKey: "asc" } }) : [];
+  if (left.length) for (const id of [...new Set([...await unmarked({ where: { shipKey: null, shippedKey: null } }), ...left])].slice(0, room)) await mark(id);
   return found;
 }
 
@@ -96,7 +98,7 @@ const label = (value: unknown): value is Label => taken(value) && typeof (value 
  */
 async function settle(orders: Orders, labels: unknown[], took: unknown[]): Promise<string[]> {
   const bought = labels.filter(label), sent = took.filter(taken), done: string[] = [];
-  const kept = await orders.getMany([...new Set([...bought, ...sent].map(({ orderId }) => orderId))]);
+  const kept = await readMany(ids => orders.getMany(ids), [...bought, ...sent].map(({ orderId }) => orderId));
   const current = ({ orderId, version }: Taken) => { const record = kept.get(orderId); return record && (record.revision ?? 1) === version ? record : undefined; };
   let room = SETTLED;
   for (const { eventId, ...entry } of bought) {

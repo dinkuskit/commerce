@@ -128,16 +128,22 @@ test('a label completes its order only at the exact version it was bought for, a
 });
 
 test('a label and a changed address racing for one order never complete the wrong version', async () => {
-  for (let round = 0; round < 10; round++) {
-    const s = shop();
+  for (const when of ['before the read', 'between its last read and its write', 'after the write']) {
+    const s = shop(), { getMany, compareAndSet } = s.orders;
     await s.receive(order('o1'));
-    const [done, change] = await Promise.all([s.settle([label('o1', 1)], [{ orderId: 'o1', version: 1 }]), correctDelivery(s.orders, 'o1', 1, { ...delivery, line1: '2 Corrected Road' }, ['US'])]);
+    let change;
+    const correct = async () => { change = await correctDelivery(s.orders, 'o1', 1, { ...delivery, line1: '2 Corrected Road' }, ['US']); };
+    if (when === 'before the read') s.orders.getMany = async ids => { await correct(); return getMany(ids); };
+    if (when === 'between its last read and its write') s.orders.compareAndSet = async (...write) => { s.orders.compareAndSet = compareAndSet; await correct(); return compareAndSet(...write); };
+    const done = await s.settle([label('o1', 1)], [{ orderId: 'o1', version: 1 }]);
+    s.orders.getMany = getMany;
+    if (when === 'after the write') await correct();
     // Beaten to the write, the label is left for the next minute, which finds it out of date.
-    assert.deepEqual(done, change === 'saved' ? [] : ['lbl-o1-1']);
-    if (change === 'saved') assert.deepEqual(await s.settle([label('o1', 1)]), ['lbl-o1-1']);
+    assert.deepEqual(done, when === 'between its last read and its write' ? [] : ['lbl-o1-1'], when);
+    assert.deepEqual(await s.settle([label('o1', 1)]), ['lbl-o1-1']);
     const row = s.row('o1');
     assert.equal(row.revision, 2);
-    if (change === 'saved') assert.deepEqual([row.completed, row.delivery.line1, row.shipKey !== ''], [undefined, '2 Corrected Road', true]);
+    if (when !== 'after the write') assert.deepEqual([change, row.completed, row.delivery.line1, row.shipKey !== ''], ['saved', undefined, '2 Corrected Road', true], when);
     else assert.deepEqual([change, row.completed.tracking, row.delivery], ['outdated', '9400 SYNTHETIC', undefined]);
   }
 });
@@ -194,7 +200,7 @@ test('orders kept by an older release join the line a few at a time, then cost n
   // Marking an order is not a change the owner made.
   assert.deepEqual(['taken', 'waiting-1'].map(id => s.row(id).revision), [2, 2]);
   assert.deepEqual(await s.pending(), []);
-  assert.equal(s.calls(), 3);
+  assert.equal(s.calls(), 2);
   // An order an older release pinned away from Ship never completes from it either.
   assert.deepEqual(await s.settle([label('pinned', 2)]), ['lbl-pinned-2']);
   assert.equal(s.row('pinned').completed, undefined);
@@ -281,4 +287,34 @@ test('the largest orders and the busiest minute stay within a sandboxed call\'s 
   }
   assert.ok(minutes <= 5, String(minutes));
   assert.ok(labels.every(one => many.row(one.orderId).completed) && took.every(one => many.row(one.orderId).shipKey === '' && !many.row(one.orderId).completed));
+});
+
+test('the largest settle, 100 labels and 100 taken orders all different, reads at most 80 orders at a time within 30 storage calls', async () => {
+  const s = shop(), names = (kind, count) => Array.from({ length: count }, (_, i) => `${kind}-${String(i).padStart(3, '0')}`);
+  const labeled = names('label', 100), took = names('taken', 100), reads = [];
+  await s.receive(...[...labeled, ...took].map(id => order(id)));
+  const getMany = s.orders.getMany;
+  s.orders.getMany = async ids => { reads.push(ids); return getMany(ids); };
+  let labels = labeled.map(id => label(id, 1)), sent = took.map(orderId => ({ orderId, version: 1 })), minutes = 0, most = 0;
+  while (labels.length || sent.length) {
+    assert.ok(++minutes <= 17, 'twelve orders a minute, whatever the size of the batch');
+    reads.length = 0;
+    const done = await s.settle(labels, sent);
+    if (minutes === 1) assert.deepEqual(reads.map(ids => ids.length), [80, 80, 40]);
+    assert.ok(reads.every(ids => ids.length <= 80));
+    assert.equal(new Set(reads.flat()).size, labels.length + sent.length, 'every order is read, and read once');
+    assert.equal(reads.flat().length, labels.length + sent.length);
+    most = Math.max(most, s.calls());
+    labels = labels.filter(one => !done.includes(one.eventId));
+    sent = sent.filter(one => s.row(one.orderId).shipKey);
+  }
+  assert.equal(most, 27, 'three reads and twelve orders of two calls each');
+  assert.ok(most + 2 <= 30);
+  assert.ok(labeled.every(id => s.row(id).completed?.tracking === '9400 SYNTHETIC' && s.row(id).revision === 2));
+  assert.ok(took.every(id => s.row(id).shipKey === '' && !s.row(id).completed));
+  // Labels and taken entries for one order name it once.
+  reads.length = 0;
+  await s.settle(labeled.map(id => label(id, 1)), labeled.map(orderId => ({ orderId, version: 1 })));
+  assert.deepEqual(reads.map(ids => ids.length), [80, 20]);
+  console.log(`largest settle: reads 80+80+40, storage calls ${most}, minutes ${minutes}`);
 });

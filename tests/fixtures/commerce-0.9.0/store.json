@@ -1,0 +1,553 @@
+{
+ "version": "0.9.0",
+ "capturedAt": "2026-12-22T16:25:35.875Z",
+ "pluginId": "r_gshdrqaldna3r7sn",
+ "storage": {
+  "catalog_items": {
+   "indexes": [
+    "deleting"
+   ],
+   "uniqueIndexes": [
+    "commandId",
+    "skuKey"
+   ]
+  },
+  "catalog_backorder_policies": {
+   "indexes": [],
+   "uniqueIndexes": []
+  },
+  "catalog_manual_availability": {
+   "indexes": [],
+   "uniqueIndexes": []
+  },
+  "catalog_prices": {
+   "indexes": [],
+   "uniqueIndexes": []
+  },
+  "product_feed_eligibility": {
+   "indexes": [],
+   "uniqueIndexes": []
+  },
+  "catalog_media": {
+   "indexes": [],
+   "uniqueIndexes": []
+  },
+  "managed_sku_claims": {
+   "indexes": [
+    "catalogItemId"
+   ],
+   "uniqueIndexes": [
+    "claimKey",
+    "operationId"
+   ]
+  },
+  "store_inventory_configurations": {
+   "indexes": [],
+   "uniqueIndexes": [
+    "configurationKey"
+   ]
+  },
+  "storefront_availability_settings": {
+   "indexes": [],
+   "uniqueIndexes": []
+  },
+  "storefront_out_of_stock_listing": {
+   "indexes": [],
+   "uniqueIndexes": []
+  },
+  "storefront_placeholder_image": {
+   "indexes": [],
+   "uniqueIndexes": []
+  },
+  "checkout_carts": {
+   "indexes": [
+    "cartExpires",
+    "remindAt",
+    "leftKey"
+   ],
+   "uniqueIndexes": []
+  },
+  "checkout_guest_capabilities": {
+   "indexes": [
+    "expiresAt"
+   ],
+   "uniqueIndexes": []
+  },
+  "checkout_payment_associations": {
+   "indexes": [],
+   "uniqueIndexes": []
+  },
+  "cart_email_stops": {
+   "indexes": [],
+   "uniqueIndexes": []
+  },
+  "checkout_readiness": {
+   "indexes": [],
+   "uniqueIndexes": []
+  },
+  "orders": {
+   "indexes": [
+    "emailKey",
+    "shippedKey",
+    "paidKey"
+   ],
+   "uniqueIndexes": []
+  },
+  "order_numbers": {
+   "indexes": [],
+   "uniqueIndexes": []
+  },
+  "order_lookup_guesses": {
+   "indexes": [
+    "expiresAt"
+   ],
+   "uniqueIndexes": []
+  },
+  "scheduled_sales": {
+   "indexes": [
+    "page",
+    "go"
+   ],
+   "uniqueIndexes": []
+  },
+  "product_pages": {
+   "indexes": [
+    "entryId"
+   ],
+   "uniqueIndexes": []
+  }
+ },
+ "shoppers": {
+  "browsing": "c1943b18-5921-4e7c-9b0e-eda8ef2ad07e.cac398baa86fba66bb1ca843bd2b5da6092506bc77190e31e408eacf7b0ccf18",
+  "paying": "973b8e21-a954-4dcc-8fa1-a0d179ecf967.80ef397e63a6c523a0ff817b707708d6ae6ae0b7f46d6eebcbf74adec2a056f2",
+  "processing": "ffe3165e-499f-40fc-8da0-3e99e6906aef.e8cf6a21d1402cc21eee37e9edc2c7aba02d5c70526e43c091c74177424a56c8"
+ },
+ "carts": {
+  "browsing": "46677a3c-f336-4ba2-8c61-5a2d899d69a1",
+  "expired": "f9367953-fea4-45c7-8719-cad54650d264",
+  "paying": "4124dcaf-d93b-44de-b168-0e416144e0ed",
+  "expired-paying": "f7ce165d-96b1-4640-99ab-0294b55a45a8",
+  "sent": "0b1dd312-293a-487d-afe6-02dd76d5b8bf",
+  "labeled": "f161c877-fe20-4880-9ac6-cbb8026281be",
+  "completed-unsent": "b40ee814-b3ad-4c74-9110-ea460d50d3b8",
+  "processing": "fdb94923-c0b4-466b-8125-a460e67ca4cb",
+  "digital": "fa1bde23-e196-440a-bae7-5d2628e97795",
+  "completed": "4fde29c2-da7f-4331-a48f-4f8f7e012f36"
+ },
+ "orders": {
+  "sent": "order:3e34861a-fa73-4002-92b1-59971126c530",
+  "labeled": "order:26ec28d1-8903-4266-b43d-2f61deca278d",
+  "completed-unsent": "order:cafaac1a-364b-4f30-91fe-be89bc75caf7",
+  "processing": "order:18e615f9-f2df-44b9-9f32-6220227af7a1",
+  "digital": "order:e95104c1-9a17-4312-ac8f-b8974fbf8fdd",
+  "completed": "order:f119beab-728a-4de3-b13d-cb9a4b8927b4"
+ },
+ "options": [
+  {
+   "name": "plugin:r_gshdrqaldna3r7sn:settings:installedCheckout",
+   "value": "\"{\\\"schema\\\":\\\"dinkuskit.commerce.registry-checkout/v1\\\",\\\"enabled\\\":true,\\\"commerceOrigin\\\":\\\"https://shop.example.test\\\",\\\"siteId\\\":\\\"synthetic-site\\\",\\\"paymentsOrigin\\\":\\\"https://8.8.8.8\\\",\\\"bindingRef\\\":\\\"synthetic-binding\\\",\\\"providerId\\\":\\\"stripe\\\",\\\"mode\\\":\\\"test\\\",\\\"stripeAccountId\\\":\\\"acct_synthetic\\\",\\\"pricingSchema\\\":\\\"dinkuskit.commerce.checkout-pricing/v1\\\",\\\"issuer\\\":\\\"https://dinkuskit.com/account\\\",\\\"audience\\\":\\\"synthetic-payments\\\",\\\"shipping\\\":{\\\"configurationId\\\":\\\"shipping-synthetic\\\",\\\"revision\\\":1,\\\"mode\\\":\\\"free\\\"},\\\"ship\\\":{\\\"origin\\\":\\\"https://1.1.1.1\\\",\\\"audience\\\":\\\"synthetic-ship\\\"}}\"",
+   "revision": "3df9b8d1-6c3c-4ba6-b507-d4b14cc9d1ca"
+  },
+  {
+   "name": "plugin:r_gshdrqaldna3r7sn:settings:merchantStoreSettings",
+   "value": "{\"recordKind\":\"merchant-store-settings\",\"storeCountry\":\"US\",\"sellingCountries\":[\"US\"],\"shippingCountries\":[\"US\"],\"requirePhoneNumber\":false}",
+   "revision": "b3a538a0-e184-41d2-bcc4-66747b02a137"
+  }
+ ],
+ "rows": [
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "catalog_items",
+   "id": "ebook",
+   "data": "{\"recordKind\":\"catalog-item\",\"itemId\":\"ebook\",\"commandId\":\"synthetic-create-ebook\",\"sku\":\"EBOOK\",\"skuKey\":\"EBOOK\",\"fulfillment\":\"digital\",\"creationIntent\":{\"manageStock\":false},\"kind\":\"simple-product\",\"name\":\"Ebook\",\"state\":\"draft\",\"stockManagement\":{\"mode\":\"unmanaged\"},\"createdAt\":\"2026-12-22T16:25:34.747Z\"}",
+   "revision": "e50153e6-5788-41e3-b75a-4fe7e4c1a40e",
+   "created_at": "2026-12-22T16:25:34.924Z",
+   "updated_at": "2026-12-22T16:25:34.924Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "catalog_items",
+   "id": "hat",
+   "data": "{\"recordKind\":\"catalog-item\",\"itemId\":\"hat\",\"commandId\":\"synthetic-create-hat\",\"sku\":\"HAT\",\"skuKey\":\"HAT\",\"fulfillment\":\"physical\",\"creationIntent\":{\"manageStock\":false},\"kind\":\"simple-product\",\"name\":\"Hat\",\"state\":\"draft\",\"stockManagement\":{\"mode\":\"unmanaged\"},\"createdAt\":\"2026-12-22T16:25:34.747Z\",\"weightOz\":4.5}",
+   "revision": "5b6a1b84-7a3e-4ced-9e5e-adc75505a3f7",
+   "created_at": "2026-12-22T16:25:34.750Z",
+   "updated_at": "2026-12-22T16:25:34.928Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "catalog_manual_availability",
+   "id": "ebook",
+   "data": "{\"recordKind\":\"catalog-manual-availability\",\"recordId\":\"ebook\",\"catalogItemId\":\"ebook\",\"status\":\"in-stock\"}",
+   "revision": "38cd8b59-5280-48ca-984f-1c86bcbe3d91",
+   "created_at": "2026-12-22T16:25:34.927Z",
+   "updated_at": "2026-12-22T16:25:34.927Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "catalog_manual_availability",
+   "id": "hat",
+   "data": "{\"recordKind\":\"catalog-manual-availability\",\"recordId\":\"hat\",\"catalogItemId\":\"hat\",\"status\":\"in-stock\"}",
+   "revision": "90ebf61d-5153-452e-900c-dabfc0f400eb",
+   "created_at": "2026-12-22T16:25:34.756Z",
+   "updated_at": "2026-12-22T16:25:34.756Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "catalog_prices",
+   "id": "ebook",
+   "data": "{\"recordKind\":\"catalog-price\",\"recordId\":\"ebook\",\"catalogItemId\":\"ebook\",\"regular\":{\"currency\":\"USD\",\"minor\":\"250\"}}",
+   "revision": "a021e1ca-dcca-48fd-af9f-4b823d80e3ba",
+   "created_at": "2026-12-22T16:25:34.926Z",
+   "updated_at": "2026-12-22T16:25:34.926Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "catalog_prices",
+   "id": "hat",
+   "data": "{\"recordKind\":\"catalog-price\",\"recordId\":\"hat\",\"catalogItemId\":\"hat\",\"regular\":{\"currency\":\"USD\",\"minor\":\"250\"}}",
+   "revision": "e8462e22-74b5-42f0-bef0-8a495d9cbbf8",
+   "created_at": "2026-12-22T16:25:34.754Z",
+   "updated_at": "2026-12-22T16:25:34.754Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_carts",
+   "id": "0b1dd312-293a-487d-afe6-02dd76d5b8bf",
+   "data": "{\"attempts\":[{\"attemptId\":\"3e34861a-fa73-4002-92b1-59971126c530\",\"cart\":[{\"catalogItemId\":\"hat\",\"quantity\":2}],\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"sent@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"},\"reviewToken\":\"review:f7f9aeb372601306996e461da4c8d382d673ec06f7ff177332a5ef302b48f7ab:1\",\"paymentMode\":\"test\",\"payment\":{\"attemptId\":\"3e34861a-fa73-4002-92b1-59971126c530\",\"bindingRef\":\"synthetic-binding\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"paymentWindow\":{\"minSeconds\":1800,\"maxSeconds\":1860},\"paymentMethods\":[\"card\"]},\"phase\":\"paid\",\"session\":{\"sessionId\":\"cs_synthetic_3e34861a-fa73-4002-92b1-59971126c530\",\"redirectUrl\":\"https://pay.example.test/synthetic\",\"createdAt\":1797956735,\"expiresAt\":1797958565},\"order\":{\"orderId\":\"order:3e34861a-fa73-4002-92b1-59971126c530\",\"receiptId\":\"receipt:3e34861a-fa73-4002-92b1-59971126c530\",\"attemptId\":\"3e34861a-fa73-4002-92b1-59971126c530\",\"paymentId\":\"pi_synthetic\",\"mode\":\"test\",\"paidAt\":\"2026-12-22T16:25:35.251Z\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"sent@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"}}}],\"cart\":{\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2}]},\"cartExpires\":\"1800548735\",\"remindAt\":\"1797992735\"}",
+   "revision": "88350661-672b-48bb-b869-cfb3300c45bf",
+   "created_at": "2026-12-22T16:25:35.207Z",
+   "updated_at": "2026-12-22T16:25:35.252Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_carts",
+   "id": "4124dcaf-d93b-44de-b168-0e416144e0ed",
+   "data": "{\"attempts\":[{\"attemptId\":\"5f8e1814-2813-48ac-9371-f4f149bf9569\",\"cart\":[{\"catalogItemId\":\"hat\",\"quantity\":2}],\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"paying@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"},\"reviewToken\":\"review:cda042123706fa72e033fe4664783f779034dc5a9775db0241b93c8cae31f49e:1\",\"paymentMode\":\"test\",\"payment\":{\"attemptId\":\"5f8e1814-2813-48ac-9371-f4f149bf9569\",\"bindingRef\":\"synthetic-binding\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"paymentWindow\":{\"minSeconds\":1800,\"maxSeconds\":1860},\"paymentMethods\":[\"card\"]},\"phase\":\"paying\",\"session\":{\"sessionId\":\"cs_synthetic_5f8e1814-2813-48ac-9371-f4f149bf9569\",\"redirectUrl\":\"https://pay.example.test/synthetic\",\"createdAt\":1797956735,\"expiresAt\":1797958565}}],\"cart\":{\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2}]},\"cartExpires\":\"1800548735\",\"remindAt\":\"1797992735\"}",
+   "revision": "531d5789-624d-4a1a-a975-f5db14d4633a",
+   "created_at": "2026-12-22T16:25:35.026Z",
+   "updated_at": "2026-12-22T16:25:35.105Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_carts",
+   "id": "46677a3c-f336-4ba2-8c61-5a2d899d69a1",
+   "data": "{\"attempts\":[],\"cart\":{\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2}]},\"cartExpires\":\"1800548734\"}",
+   "revision": "2e739a55-7487-49cd-8751-a1b6c9db855c",
+   "created_at": "2026-12-22T16:25:34.955Z",
+   "updated_at": "2026-12-22T16:25:34.955Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_carts",
+   "id": "4fde29c2-da7f-4331-a48f-4f8f7e012f36",
+   "data": "{\"attempts\":[{\"attemptId\":\"f119beab-728a-4de3-b13d-cb9a4b8927b4\",\"cart\":[{\"catalogItemId\":\"hat\",\"quantity\":2}],\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"completed@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"},\"reviewToken\":\"review:a7e3534d15cf5d0ea286cc092a0c44b64b660a2a5e9af3f3001e8f0c31108aff:1\",\"paymentMode\":\"test\",\"payment\":{\"attemptId\":\"f119beab-728a-4de3-b13d-cb9a4b8927b4\",\"bindingRef\":\"synthetic-binding\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"paymentWindow\":{\"minSeconds\":1800,\"maxSeconds\":1860},\"paymentMethods\":[\"card\"]},\"phase\":\"paid\",\"session\":{\"sessionId\":\"cs_synthetic_f119beab-728a-4de3-b13d-cb9a4b8927b4\",\"redirectUrl\":\"https://pay.example.test/synthetic\",\"createdAt\":1797956735,\"expiresAt\":1797958565},\"order\":{\"orderId\":\"order:f119beab-728a-4de3-b13d-cb9a4b8927b4\",\"receiptId\":\"receipt:f119beab-728a-4de3-b13d-cb9a4b8927b4\",\"attemptId\":\"f119beab-728a-4de3-b13d-cb9a4b8927b4\",\"paymentId\":\"pi_synthetic\",\"mode\":\"test\",\"paidAt\":\"2026-12-22T16:25:35.805Z\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"completed@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"}}}],\"cart\":{\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2}]},\"cartExpires\":\"1800548735\",\"remindAt\":\"1797992735\"}",
+   "revision": "7db7634e-1a7a-4e0d-8737-d385fc27e776",
+   "created_at": "2026-12-22T16:25:35.775Z",
+   "updated_at": "2026-12-22T16:25:35.806Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_carts",
+   "id": "b40ee814-b3ad-4c74-9110-ea460d50d3b8",
+   "data": "{\"attempts\":[{\"attemptId\":\"cafaac1a-364b-4f30-91fe-be89bc75caf7\",\"cart\":[{\"catalogItemId\":\"hat\",\"quantity\":2}],\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"completed-unsent@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"},\"reviewToken\":\"review:b287495125cbafcc1ce1ed88cf0ff9868733820a0b579d8077baba113d9fbaa5:1\",\"paymentMode\":\"test\",\"payment\":{\"attemptId\":\"cafaac1a-364b-4f30-91fe-be89bc75caf7\",\"bindingRef\":\"synthetic-binding\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"paymentWindow\":{\"minSeconds\":1800,\"maxSeconds\":1860},\"paymentMethods\":[\"card\"]},\"phase\":\"paid\",\"session\":{\"sessionId\":\"cs_synthetic_cafaac1a-364b-4f30-91fe-be89bc75caf7\",\"redirectUrl\":\"https://pay.example.test/synthetic\",\"createdAt\":1797956735,\"expiresAt\":1797958565},\"order\":{\"orderId\":\"order:cafaac1a-364b-4f30-91fe-be89bc75caf7\",\"receiptId\":\"receipt:cafaac1a-364b-4f30-91fe-be89bc75caf7\",\"attemptId\":\"cafaac1a-364b-4f30-91fe-be89bc75caf7\",\"paymentId\":\"pi_synthetic\",\"mode\":\"test\",\"paidAt\":\"2026-12-22T16:25:35.425Z\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"completed-unsent@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"}}}],\"cart\":{\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2}]},\"cartExpires\":\"1800548735\",\"remindAt\":\"1797992735\"}",
+   "revision": "efec2c08-7758-468a-b154-e7278588a086",
+   "created_at": "2026-12-22T16:25:35.397Z",
+   "updated_at": "2026-12-22T16:25:35.426Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_carts",
+   "id": "f161c877-fe20-4880-9ac6-cbb8026281be",
+   "data": "{\"attempts\":[{\"attemptId\":\"26ec28d1-8903-4266-b43d-2f61deca278d\",\"cart\":[{\"catalogItemId\":\"hat\",\"quantity\":2}],\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"labeled@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"},\"reviewToken\":\"review:db02ded4bb328982bd315d0b04d3995550a4da4eb3b1893b79d7393519f3c4e4:1\",\"paymentMode\":\"test\",\"payment\":{\"attemptId\":\"26ec28d1-8903-4266-b43d-2f61deca278d\",\"bindingRef\":\"synthetic-binding\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"paymentWindow\":{\"minSeconds\":1800,\"maxSeconds\":1860},\"paymentMethods\":[\"card\"]},\"phase\":\"paid\",\"session\":{\"sessionId\":\"cs_synthetic_26ec28d1-8903-4266-b43d-2f61deca278d\",\"redirectUrl\":\"https://pay.example.test/synthetic\",\"createdAt\":1797956735,\"expiresAt\":1797958565},\"order\":{\"orderId\":\"order:26ec28d1-8903-4266-b43d-2f61deca278d\",\"receiptId\":\"receipt:26ec28d1-8903-4266-b43d-2f61deca278d\",\"attemptId\":\"26ec28d1-8903-4266-b43d-2f61deca278d\",\"paymentId\":\"pi_synthetic\",\"mode\":\"test\",\"paidAt\":\"2026-12-22T16:25:35.356Z\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"labeled@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"}}}],\"cart\":{\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2}]},\"cartExpires\":\"1800548735\",\"remindAt\":\"1797992735\"}",
+   "revision": "0a3f6128-6810-499f-9b86-260f637f921a",
+   "created_at": "2026-12-22T16:25:35.320Z",
+   "updated_at": "2026-12-22T16:25:35.357Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_carts",
+   "id": "f7ce165d-96b1-4640-99ab-0294b55a45a8",
+   "data": "{\"attempts\":[{\"attemptId\":\"b7301ae8-1c6c-45dd-bb44-c3b78eebfd6d\",\"cart\":[{\"catalogItemId\":\"hat\",\"quantity\":2}],\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"expired-paying@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"},\"reviewToken\":\"review:7996c61577b0905fb91b6876b5a5c964fa604cacb6e023533ff7e3242b9ade0e:1\",\"paymentMode\":\"test\",\"payment\":{\"attemptId\":\"b7301ae8-1c6c-45dd-bb44-c3b78eebfd6d\",\"bindingRef\":\"synthetic-binding\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"paymentWindow\":{\"minSeconds\":1800,\"maxSeconds\":1860},\"paymentMethods\":[\"card\"]},\"phase\":\"paying\",\"session\":{\"sessionId\":\"cs_synthetic_b7301ae8-1c6c-45dd-bb44-c3b78eebfd6d\",\"redirectUrl\":\"https://pay.example.test/synthetic\",\"createdAt\":1797956735,\"expiresAt\":1797958565}}],\"cart\":{\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2}]},\"cartExpires\":\"1800548735\",\"remindAt\":\"1797992735\"}",
+   "revision": "596a7f16-09b5-4884-a1bb-6f71ea42a6c3",
+   "created_at": "2026-12-22T16:25:35.137Z",
+   "updated_at": "2026-12-22T16:25:35.184Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_carts",
+   "id": "f9367953-fea4-45c7-8719-cad54650d264",
+   "data": "{\"attempts\":[],\"cart\":{\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2}]},\"cartExpires\":\"1800548734\"}",
+   "revision": "0fdca5e2-711a-4ffb-aa0e-911eebe31db3",
+   "created_at": "2026-12-22T16:25:34.982Z",
+   "updated_at": "2026-12-22T16:25:34.982Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_carts",
+   "id": "fa1bde23-e196-440a-bae7-5d2628e97795",
+   "data": "{\"attempts\":[{\"attemptId\":\"e95104c1-9a17-4312-ac8f-b8974fbf8fdd\",\"cart\":[{\"catalogItemId\":\"ebook\",\"quantity\":2}],\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"digital@example.test\",\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"},\"reviewToken\":\"review:5d7fb9878f5229687a74504808fc99381845e63373716b4ad823d3ec3bdbbc72:1\",\"paymentMode\":\"test\",\"payment\":{\"attemptId\":\"e95104c1-9a17-4312-ac8f-b8974fbf8fdd\",\"bindingRef\":\"synthetic-binding\",\"lines\":[{\"catalogItemId\":\"ebook\",\"quantity\":2,\"name\":\"Ebook\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"not-shipped\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"ebook\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"paymentWindow\":{\"minSeconds\":1800,\"maxSeconds\":1860},\"paymentMethods\":[\"card\"]},\"phase\":\"paid\",\"session\":{\"sessionId\":\"cs_synthetic_e95104c1-9a17-4312-ac8f-b8974fbf8fdd\",\"redirectUrl\":\"https://pay.example.test/synthetic\",\"createdAt\":1797956735,\"expiresAt\":1797958565},\"order\":{\"orderId\":\"order:e95104c1-9a17-4312-ac8f-b8974fbf8fdd\",\"receiptId\":\"receipt:e95104c1-9a17-4312-ac8f-b8974fbf8fdd\",\"attemptId\":\"e95104c1-9a17-4312-ac8f-b8974fbf8fdd\",\"paymentId\":\"pi_synthetic\",\"mode\":\"test\",\"paidAt\":\"2026-12-22T16:25:35.729Z\",\"lines\":[{\"catalogItemId\":\"ebook\",\"quantity\":2,\"name\":\"Ebook\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"not-shipped\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"ebook\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"digital@example.test\",\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"}}}],\"cart\":{\"lines\":[{\"catalogItemId\":\"ebook\",\"quantity\":2}]},\"cartExpires\":\"1800548735\",\"remindAt\":\"1797992735\"}",
+   "revision": "6c06e8a7-b8b7-4dff-907a-c7ca13ff0ad0",
+   "created_at": "2026-12-22T16:25:35.690Z",
+   "updated_at": "2026-12-22T16:25:35.729Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_carts",
+   "id": "fdb94923-c0b4-466b-8125-a460e67ca4cb",
+   "data": "{\"attempts\":[{\"attemptId\":\"18e615f9-f2df-44b9-9f32-6220227af7a1\",\"cart\":[{\"catalogItemId\":\"hat\",\"quantity\":2}],\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"processing@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"},\"reviewToken\":\"review:38f3fe58e86af6cc913991377544ef3deaf694226669ca2a2fc4637eb0064b8b:1\",\"paymentMode\":\"test\",\"payment\":{\"attemptId\":\"18e615f9-f2df-44b9-9f32-6220227af7a1\",\"bindingRef\":\"synthetic-binding\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"paymentWindow\":{\"minSeconds\":1800,\"maxSeconds\":1860},\"paymentMethods\":[\"card\"]},\"phase\":\"paid\",\"session\":{\"sessionId\":\"cs_synthetic_18e615f9-f2df-44b9-9f32-6220227af7a1\",\"redirectUrl\":\"https://pay.example.test/synthetic\",\"createdAt\":1797956735,\"expiresAt\":1797958565},\"order\":{\"orderId\":\"order:18e615f9-f2df-44b9-9f32-6220227af7a1\",\"receiptId\":\"receipt:18e615f9-f2df-44b9-9f32-6220227af7a1\",\"attemptId\":\"18e615f9-f2df-44b9-9f32-6220227af7a1\",\"paymentId\":\"pi_synthetic\",\"mode\":\"test\",\"paidAt\":\"2026-12-22T16:25:35.636Z\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"processing@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"}}}],\"cart\":{\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2}]},\"cartExpires\":\"1800548735\",\"remindAt\":\"1797992735\"}",
+   "revision": "e6389b8e-f418-4352-b4f5-5ab0efa4dee7",
+   "created_at": "2026-12-22T16:25:35.603Z",
+   "updated_at": "2026-12-22T16:25:35.637Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_guest_capabilities",
+   "id": "1e41bb3f-326b-4291-af3f-ba25925843a7",
+   "data": "{\"recordKind\":\"guest-checkout-capability\",\"capabilityId\":\"1e41bb3f-326b-4291-af3f-ba25925843a7\",\"cartId\":\"fa1bde23-e196-440a-bae7-5d2628e97795\",\"verifier\":\"39a292728dddcf4bcb56e39c2f8168f82fe1bf5b50a937cd380a74ff2c0bd7fe\",\"siteBinding\":\"https://shop.example.test\",\"createdAt\":\"2026-12-22T16:25:35.000Z\",\"expiresAt\":\"1800548735\"}",
+   "revision": "eb329bd1-d93d-489b-9422-842808260cd5",
+   "created_at": "2026-12-22T16:25:35.671Z",
+   "updated_at": "2026-12-22T16:25:35.671Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_guest_capabilities",
+   "id": "580e254f-d01e-4e95-a3b5-2ce8f8aba079",
+   "data": "{\"recordKind\":\"guest-checkout-capability\",\"capabilityId\":\"580e254f-d01e-4e95-a3b5-2ce8f8aba079\",\"cartId\":\"0b1dd312-293a-487d-afe6-02dd76d5b8bf\",\"verifier\":\"c807ea7e9b7955c422949542cbb704af47c96c683dcd9856139edcbb56f04eb5\",\"siteBinding\":\"https://shop.example.test\",\"createdAt\":\"2026-12-22T16:25:35.000Z\",\"expiresAt\":\"1800548735\"}",
+   "revision": "ee88ac10-201c-47dd-9849-fc2dc6ed579e",
+   "created_at": "2026-12-22T16:25:35.192Z",
+   "updated_at": "2026-12-22T16:25:35.192Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_guest_capabilities",
+   "id": "766a76f5-bc64-4e63-aaca-78edb29dac0e",
+   "data": "{\"recordKind\":\"guest-checkout-capability\",\"capabilityId\":\"766a76f5-bc64-4e63-aaca-78edb29dac0e\",\"cartId\":\"f161c877-fe20-4880-9ac6-cbb8026281be\",\"verifier\":\"b6d54c84970a1433eb5ff354d0d012c1839f7064759cb2b9f95703f9200e898a\",\"siteBinding\":\"https://shop.example.test\",\"createdAt\":\"2026-12-22T16:25:35.000Z\",\"expiresAt\":\"1800548735\"}",
+   "revision": "70764c96-6840-447e-81d1-966fa47e10be",
+   "created_at": "2026-12-22T16:25:35.306Z",
+   "updated_at": "2026-12-22T16:25:35.306Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_guest_capabilities",
+   "id": "954f42d8-a3eb-44de-afe9-cfb7204393ea",
+   "data": "{\"recordKind\":\"guest-checkout-capability\",\"capabilityId\":\"954f42d8-a3eb-44de-afe9-cfb7204393ea\",\"cartId\":\"b40ee814-b3ad-4c74-9110-ea460d50d3b8\",\"verifier\":\"91e555d99fc19e83cb8fdd63680a736ef47211cced3b7b1decf43f50b5ddeafc\",\"siteBinding\":\"https://shop.example.test\",\"createdAt\":\"2026-12-22T16:25:35.000Z\",\"expiresAt\":\"1800548735\"}",
+   "revision": "b841b181-2edd-4d5a-a597-1506604019d8",
+   "created_at": "2026-12-22T16:25:35.387Z",
+   "updated_at": "2026-12-22T16:25:35.387Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_guest_capabilities",
+   "id": "973b8e21-a954-4dcc-8fa1-a0d179ecf967",
+   "data": "{\"recordKind\":\"guest-checkout-capability\",\"capabilityId\":\"973b8e21-a954-4dcc-8fa1-a0d179ecf967\",\"cartId\":\"4124dcaf-d93b-44de-b168-0e416144e0ed\",\"verifier\":\"2eae87567a3da0e3210de2bdfedc5d389c12d02609e61006054ed9980484bfa9\",\"siteBinding\":\"https://shop.example.test\",\"createdAt\":\"2026-12-22T16:25:34.000Z\",\"expiresAt\":\"1800548734\"}",
+   "revision": "6e3b35e8-3e12-44bf-abb8-2312050a7e91",
+   "created_at": "2026-12-22T16:25:34.995Z",
+   "updated_at": "2026-12-22T16:25:34.995Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_guest_capabilities",
+   "id": "9c151cc8-77fc-4eed-9a9b-2e2844c9f134",
+   "data": "{\"recordKind\":\"guest-checkout-capability\",\"capabilityId\":\"9c151cc8-77fc-4eed-9a9b-2e2844c9f134\",\"cartId\":\"f9367953-fea4-45c7-8719-cad54650d264\",\"verifier\":\"821d33aec059f170cc19527ab20200ff48381304664f2f9cfb4793ec476abeb2\",\"siteBinding\":\"https://shop.example.test\",\"createdAt\":\"2026-12-22T16:25:34.000Z\",\"expiresAt\":\"1800548734\"}",
+   "revision": "51a1a487-dd44-4504-8a85-23771a4c3679",
+   "created_at": "2026-12-22T16:25:34.966Z",
+   "updated_at": "2026-12-22T16:25:34.966Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_guest_capabilities",
+   "id": "b8c66011-a43f-4a3f-88bc-ffc63f442e77",
+   "data": "{\"recordKind\":\"guest-checkout-capability\",\"capabilityId\":\"b8c66011-a43f-4a3f-88bc-ffc63f442e77\",\"cartId\":\"4fde29c2-da7f-4331-a48f-4f8f7e012f36\",\"verifier\":\"13c93208afaa703eececf70825899010cf9a703718d66d87783cc32f63deedff\",\"siteBinding\":\"https://shop.example.test\",\"createdAt\":\"2026-12-22T16:25:35.000Z\",\"expiresAt\":\"1800548735\"}",
+   "revision": "762f48da-beba-46cd-a8a7-f596ba648713",
+   "created_at": "2026-12-22T16:25:35.764Z",
+   "updated_at": "2026-12-22T16:25:35.764Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_guest_capabilities",
+   "id": "c1943b18-5921-4e7c-9b0e-eda8ef2ad07e",
+   "data": "{\"recordKind\":\"guest-checkout-capability\",\"capabilityId\":\"c1943b18-5921-4e7c-9b0e-eda8ef2ad07e\",\"cartId\":\"46677a3c-f336-4ba2-8c61-5a2d899d69a1\",\"verifier\":\"ff3e8ffc8a427d6df0e94bfa6a99165887be55a94066381e1a7393754b710d5d\",\"siteBinding\":\"https://shop.example.test\",\"createdAt\":\"2026-12-22T16:25:34.000Z\",\"expiresAt\":\"1800548734\"}",
+   "revision": "76fb6544-6cc0-4dce-912c-7f96eb2e80de",
+   "created_at": "2026-12-22T16:25:34.941Z",
+   "updated_at": "2026-12-22T16:25:34.941Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_guest_capabilities",
+   "id": "f1488941-a90a-4821-b6da-552c602dca54",
+   "data": "{\"recordKind\":\"guest-checkout-capability\",\"capabilityId\":\"f1488941-a90a-4821-b6da-552c602dca54\",\"cartId\":\"f7ce165d-96b1-4640-99ab-0294b55a45a8\",\"verifier\":\"250d28048566d035e4eb96bfba7f4050427e4cb8b6e84ee54c2ec8ab47f7d494\",\"siteBinding\":\"https://shop.example.test\",\"createdAt\":\"2026-12-22T16:25:35.000Z\",\"expiresAt\":\"1800548735\"}",
+   "revision": "c26c6a60-fba0-42c9-8e41-cffc4d0a22a5",
+   "created_at": "2026-12-22T16:25:35.120Z",
+   "updated_at": "2026-12-22T16:25:35.120Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_guest_capabilities",
+   "id": "ffe3165e-499f-40fc-8da0-3e99e6906aef",
+   "data": "{\"recordKind\":\"guest-checkout-capability\",\"capabilityId\":\"ffe3165e-499f-40fc-8da0-3e99e6906aef\",\"cartId\":\"fdb94923-c0b4-466b-8125-a460e67ca4cb\",\"verifier\":\"94c11bedb1ef6d684f0f2ad2111a7432bb5773e3c46b308263c3cc8a51c8b1dc\",\"siteBinding\":\"https://shop.example.test\",\"createdAt\":\"2026-12-22T16:25:35.000Z\",\"expiresAt\":\"1800548735\"}",
+   "revision": "b8fa58d9-c5a8-4c62-a20b-12fa5126e920",
+   "created_at": "2026-12-22T16:25:35.594Z",
+   "updated_at": "2026-12-22T16:25:35.594Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_payment_associations",
+   "id": "18e615f9-f2df-44b9-9f32-6220227af7a1",
+   "data": "{\"recordKind\":\"checkout-payment-association\",\"attemptId\":\"18e615f9-f2df-44b9-9f32-6220227af7a1\",\"cartId\":\"fdb94923-c0b4-466b-8125-a460e67ca4cb\",\"bindingRef\":\"synthetic-binding\"}",
+   "revision": "002bae16-3ebe-4177-aae3-bff638572020",
+   "created_at": "2026-12-22T16:25:35.622Z",
+   "updated_at": "2026-12-22T16:25:35.622Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_payment_associations",
+   "id": "26ec28d1-8903-4266-b43d-2f61deca278d",
+   "data": "{\"recordKind\":\"checkout-payment-association\",\"attemptId\":\"26ec28d1-8903-4266-b43d-2f61deca278d\",\"cartId\":\"f161c877-fe20-4880-9ac6-cbb8026281be\",\"bindingRef\":\"synthetic-binding\"}",
+   "revision": "216d1ac7-60c9-4aff-a675-0faceaa763cb",
+   "created_at": "2026-12-22T16:25:35.339Z",
+   "updated_at": "2026-12-22T16:25:35.339Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_payment_associations",
+   "id": "3e34861a-fa73-4002-92b1-59971126c530",
+   "data": "{\"recordKind\":\"checkout-payment-association\",\"attemptId\":\"3e34861a-fa73-4002-92b1-59971126c530\",\"cartId\":\"0b1dd312-293a-487d-afe6-02dd76d5b8bf\",\"bindingRef\":\"synthetic-binding\"}",
+   "revision": "b077cc1c-988f-46b0-b368-44e52c7eb735",
+   "created_at": "2026-12-22T16:25:35.229Z",
+   "updated_at": "2026-12-22T16:25:35.229Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_payment_associations",
+   "id": "5f8e1814-2813-48ac-9371-f4f149bf9569",
+   "data": "{\"recordKind\":\"checkout-payment-association\",\"attemptId\":\"5f8e1814-2813-48ac-9371-f4f149bf9569\",\"cartId\":\"4124dcaf-d93b-44de-b168-0e416144e0ed\",\"bindingRef\":\"synthetic-binding\"}",
+   "revision": "7d74dd9b-252c-4d07-a843-f5207f0407ab",
+   "created_at": "2026-12-22T16:25:35.057Z",
+   "updated_at": "2026-12-22T16:25:35.057Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_payment_associations",
+   "id": "b7301ae8-1c6c-45dd-bb44-c3b78eebfd6d",
+   "data": "{\"recordKind\":\"checkout-payment-association\",\"attemptId\":\"b7301ae8-1c6c-45dd-bb44-c3b78eebfd6d\",\"cartId\":\"f7ce165d-96b1-4640-99ab-0294b55a45a8\",\"bindingRef\":\"synthetic-binding\"}",
+   "revision": "21cc2f47-7202-439b-82c1-824ca27d0b8c",
+   "created_at": "2026-12-22T16:25:35.164Z",
+   "updated_at": "2026-12-22T16:25:35.164Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_payment_associations",
+   "id": "cafaac1a-364b-4f30-91fe-be89bc75caf7",
+   "data": "{\"recordKind\":\"checkout-payment-association\",\"attemptId\":\"cafaac1a-364b-4f30-91fe-be89bc75caf7\",\"cartId\":\"b40ee814-b3ad-4c74-9110-ea460d50d3b8\",\"bindingRef\":\"synthetic-binding\"}",
+   "revision": "694a9361-6674-49eb-96c4-59291ff5d0c2",
+   "created_at": "2026-12-22T16:25:35.412Z",
+   "updated_at": "2026-12-22T16:25:35.412Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_payment_associations",
+   "id": "e95104c1-9a17-4312-ac8f-b8974fbf8fdd",
+   "data": "{\"recordKind\":\"checkout-payment-association\",\"attemptId\":\"e95104c1-9a17-4312-ac8f-b8974fbf8fdd\",\"cartId\":\"fa1bde23-e196-440a-bae7-5d2628e97795\",\"bindingRef\":\"synthetic-binding\"}",
+   "revision": "a8701e92-962b-4d0e-84dc-3bb391a4d261",
+   "created_at": "2026-12-22T16:25:35.709Z",
+   "updated_at": "2026-12-22T16:25:35.709Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "checkout_payment_associations",
+   "id": "f119beab-728a-4de3-b13d-cb9a4b8927b4",
+   "data": "{\"recordKind\":\"checkout-payment-association\",\"attemptId\":\"f119beab-728a-4de3-b13d-cb9a4b8927b4\",\"cartId\":\"4fde29c2-da7f-4331-a48f-4f8f7e012f36\",\"bindingRef\":\"synthetic-binding\"}",
+   "revision": "dbd168ca-cbc9-45eb-8861-06eefaf11a79",
+   "created_at": "2026-12-22T16:25:35.789Z",
+   "updated_at": "2026-12-22T16:25:35.789Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "order_numbers",
+   "id": "next",
+   "data": "{\"next\":1007}",
+   "revision": "3e74f351-c0f9-4635-a085-50c7f75ce046",
+   "created_at": "2026-12-22T16:25:35.258Z",
+   "updated_at": "2026-12-22T16:25:35.812Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "orders",
+   "id": "order:18e615f9-f2df-44b9-9f32-6220227af7a1",
+   "data": "{\"paidOrder\":{\"schema\":\"dinkuskit.commerce.paid-order/v1\",\"orderId\":\"order:18e615f9-f2df-44b9-9f32-6220227af7a1\",\"receiptId\":\"receipt:18e615f9-f2df-44b9-9f32-6220227af7a1\",\"attemptId\":\"18e615f9-f2df-44b9-9f32-6220227af7a1\",\"paymentId\":\"pi_synthetic\",\"mode\":\"test\",\"paidAt\":\"2026-12-22T16:25:35.636Z\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"processing@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"}},\"emailKey\":\"processing@example.test\",\"number\":1004,\"revision\":1,\"paidKey\":\"2026-12-22T16:25:35.643Z order:18e615f9-f2df-44b9-9f32-6220227af7a1\"}",
+   "revision": "03842dc5-71f4-4ded-b2fe-ee4187758430",
+   "created_at": "2026-12-22T16:25:35.644Z",
+   "updated_at": "2026-12-22T16:25:35.644Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "orders",
+   "id": "order:26ec28d1-8903-4266-b43d-2f61deca278d",
+   "data": "{\"paidOrder\":{\"schema\":\"dinkuskit.commerce.paid-order/v1\",\"orderId\":\"order:26ec28d1-8903-4266-b43d-2f61deca278d\",\"receiptId\":\"receipt:26ec28d1-8903-4266-b43d-2f61deca278d\",\"attemptId\":\"26ec28d1-8903-4266-b43d-2f61deca278d\",\"paymentId\":\"pi_synthetic\",\"mode\":\"test\",\"paidAt\":\"2026-12-22T16:25:35.356Z\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"labeled@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"}},\"emailKey\":\"labeled@example.test\",\"number\":1002,\"revision\":2,\"paidKey\":\"2026-12-22T16:25:35.362Z order:26ec28d1-8903-4266-b43d-2f61deca278d\",\"shipVersion\":2,\"shippedKey\":\"2026-12-22T16:25:35.545Z order:26ec28d1-8903-4266-b43d-2f61deca278d\",\"completed\":{\"at\":\"2026-12-22T16:25:35.545Z\",\"carrier\":\"USPS\",\"tracking\":\"9400 SYNTHETIC\"}}",
+   "revision": "132f679a-34d8-49b2-86c8-7a6ff20a44a0",
+   "created_at": "2026-12-22T16:25:35.363Z",
+   "updated_at": "2026-12-22T16:25:35.564Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "orders",
+   "id": "order:3e34861a-fa73-4002-92b1-59971126c530",
+   "data": "{\"paidOrder\":{\"schema\":\"dinkuskit.commerce.paid-order/v1\",\"orderId\":\"order:3e34861a-fa73-4002-92b1-59971126c530\",\"receiptId\":\"receipt:3e34861a-fa73-4002-92b1-59971126c530\",\"attemptId\":\"3e34861a-fa73-4002-92b1-59971126c530\",\"paymentId\":\"pi_synthetic\",\"mode\":\"test\",\"paidAt\":\"2026-12-22T16:25:35.251Z\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"sent@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"}},\"emailKey\":\"sent@example.test\",\"number\":1001,\"revision\":1,\"paidKey\":\"2026-12-22T16:25:35.262Z order:3e34861a-fa73-4002-92b1-59971126c530\",\"shipVersion\":1}",
+   "revision": "6849229d-4833-4a51-b0fb-df52c8e87e0f",
+   "created_at": "2026-12-22T16:25:35.265Z",
+   "updated_at": "2026-12-22T16:25:35.485Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "orders",
+   "id": "order:cafaac1a-364b-4f30-91fe-be89bc75caf7",
+   "data": "{\"paidOrder\":{\"schema\":\"dinkuskit.commerce.paid-order/v1\",\"orderId\":\"order:cafaac1a-364b-4f30-91fe-be89bc75caf7\",\"receiptId\":\"receipt:cafaac1a-364b-4f30-91fe-be89bc75caf7\",\"attemptId\":\"cafaac1a-364b-4f30-91fe-be89bc75caf7\",\"paymentId\":\"pi_synthetic\",\"mode\":\"test\",\"paidAt\":\"2026-12-22T16:25:35.425Z\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"completed-unsent@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"}},\"emailKey\":\"completed-unsent@example.test\",\"number\":1003,\"revision\":2,\"paidKey\":\"2026-12-22T16:25:35.431Z order:cafaac1a-364b-4f30-91fe-be89bc75caf7\",\"shipVersion\":1,\"shippedKey\":\"2026-12-22T16:25:35.579Z order:cafaac1a-364b-4f30-91fe-be89bc75caf7\",\"completed\":{\"at\":\"2026-12-22T16:25:35.579Z\",\"carrier\":\"USPS\",\"tracking\":\"9400 BY HAND\"}}",
+   "revision": "3fe16771-d0df-40e3-8c4f-004661f4042f",
+   "created_at": "2026-12-22T16:25:35.432Z",
+   "updated_at": "2026-12-22T16:25:35.580Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "orders",
+   "id": "order:e95104c1-9a17-4312-ac8f-b8974fbf8fdd",
+   "data": "{\"paidOrder\":{\"schema\":\"dinkuskit.commerce.paid-order/v1\",\"orderId\":\"order:e95104c1-9a17-4312-ac8f-b8974fbf8fdd\",\"receiptId\":\"receipt:e95104c1-9a17-4312-ac8f-b8974fbf8fdd\",\"attemptId\":\"e95104c1-9a17-4312-ac8f-b8974fbf8fdd\",\"paymentId\":\"pi_synthetic\",\"mode\":\"test\",\"paidAt\":\"2026-12-22T16:25:35.729Z\",\"lines\":[{\"catalogItemId\":\"ebook\",\"quantity\":2,\"name\":\"Ebook\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"not-shipped\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"ebook\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"digital@example.test\",\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"}},\"emailKey\":\"digital@example.test\",\"number\":1005,\"revision\":1,\"paidKey\":\"2026-12-22T16:25:35.737Z order:e95104c1-9a17-4312-ac8f-b8974fbf8fdd\"}",
+   "revision": "29d89e3f-63ec-4ae2-990a-d3c1ed591dca",
+   "created_at": "2026-12-22T16:25:35.738Z",
+   "updated_at": "2026-12-22T16:25:35.738Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "orders",
+   "id": "order:f119beab-728a-4de3-b13d-cb9a4b8927b4",
+   "data": "{\"paidOrder\":{\"schema\":\"dinkuskit.commerce.paid-order/v1\",\"orderId\":\"order:f119beab-728a-4de3-b13d-cb9a4b8927b4\",\"receiptId\":\"receipt:f119beab-728a-4de3-b13d-cb9a4b8927b4\",\"attemptId\":\"f119beab-728a-4de3-b13d-cb9a4b8927b4\",\"paymentId\":\"pi_synthetic\",\"mode\":\"test\",\"paidAt\":\"2026-12-22T16:25:35.805Z\",\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"name\":\"Hat\",\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"}}],\"total\":{\"currency\":\"USD\",\"minor\":\"500\"},\"pricing\":{\"schema\":\"dinkuskit.commerce.checkout-pricing/v1\",\"merchandiseSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"couponDiscount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netMerchandise\":{\"currency\":\"USD\",\"minor\":\"500\"},\"shipping\":{\"configurationId\":\"shipping-synthetic\",\"revision\":1,\"mode\":\"free\",\"charge\":{\"currency\":\"USD\",\"minor\":\"0\"}},\"finalTotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"lines\":[{\"catalogItemId\":\"hat\",\"quantity\":2,\"unitPrice\":{\"currency\":\"USD\",\"minor\":\"250\"},\"lineSubtotal\":{\"currency\":\"USD\",\"minor\":\"500\"},\"discount\":{\"currency\":\"USD\",\"minor\":\"0\"},\"netAmount\":{\"currency\":\"USD\",\"minor\":\"500\"}}]},\"contactSnapshot\":{\"schema\":\"dinkuskit.commerce.checkout-contact/v1\",\"contact\":{\"email\":\"completed@example.test\",\"delivery\":{\"name\":\"Fixture Shopper\",\"line1\":\"1 Example Way\",\"city\":\"Testville\",\"region\":\"CA\",\"postalCode\":\"00000\",\"country\":\"US\"},\"billing\":{\"name\":\"Bill Payer\",\"line1\":\"9 Billing Way\",\"city\":\"Billtown\",\"postalCode\":\"00009\",\"country\":\"US\"}},\"requirePhoneNumber\":false,\"revision\":\"b3a538a0-e184-41d2-bcc4-66747b02a137\"}},\"emailKey\":\"completed@example.test\",\"number\":1006,\"revision\":2,\"paidKey\":\"2026-12-22T16:25:35.814Z order:f119beab-728a-4de3-b13d-cb9a4b8927b4\",\"shippedKey\":\"2026-12-22T16:25:35.849Z order:f119beab-728a-4de3-b13d-cb9a4b8927b4\",\"completed\":{\"at\":\"2026-12-22T16:25:35.849Z\",\"carrier\":\"USPS\",\"tracking\":\"9400 BY HAND\"}}",
+   "revision": "98053605-1945-4797-8238-904d7914e0b3",
+   "created_at": "2026-12-22T16:25:35.815Z",
+   "updated_at": "2026-12-22T16:25:35.851Z"
+  },
+  {
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "collection": "storefront_out_of_stock_listing",
+   "id": "active",
+   "data": "{\"recordKind\":\"storefront-out-of-stock-listing\",\"recordId\":\"active\",\"hideOutOfStock\":true,\"offCatalog\":true,\"updatedAt\":\"2026-12-22T16:25:34.908Z\"}",
+   "revision": "43901f9c-d3ab-4084-bc4e-17cc15c45652",
+   "created_at": "2026-12-22T16:25:34.911Z",
+   "updated_at": "2026-12-22T16:25:34.911Z"
+  }
+ ],
+ "cron": [
+  {
+   "id": "01MAF953XJT88960K968193A4Y",
+   "plugin_id": "r_gshdrqaldna3r7sn",
+   "task_name": "commerce-checkout-wakes",
+   "schedule": "*/5 * * * *",
+   "is_oneshot": 0,
+   "data": null,
+   "next_run_at": "2026-12-22T16:30:00.000Z",
+   "last_run_at": null,
+   "status": "idle",
+   "locked_at": null,
+   "enabled": 1,
+   "created_at": null
+  }
+ ]
+}
