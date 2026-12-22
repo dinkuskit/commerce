@@ -9,8 +9,6 @@ import { authorizeGuestCapability, CART_SECONDS, fenceCartKey, mintGuestCapabili
 import { projectGuestCheckout, projectPreparedGuestCheckout } from "./project.js";
 import { createCheckoutStore } from "./storage.js";
 import { sha256Hex } from "../../shared/secret.js";
-import { reconcilePaymentWakes } from "./wake.js";
-import { resolveTrustedSiteOrigin } from "./site-scope.js";
 import {
   CheckoutContactError,
   validateContactRequirements,
@@ -25,7 +23,6 @@ import type {
   GuestCheckoutResult,
   GuestCheckoutRuntime,
 } from "./types.js";
-import type { CommercePaymentWakePort } from "./wake.js";
 import type { StorageCollection } from "emdash";
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -147,7 +144,7 @@ export async function cartGuestCheckout(
       fenceCartKey(authorized, saved?.record, now);
     }
     // Project checkout and cart version from the same record on both reads and writes.
-    // A wake may have paid an earlier attempt, or another tab may have started a retry.
+    // An earlier attempt may have been paid late, or another tab may have started a retry.
     const keptAttempt = currentAttempt(saved?.record.attempts);
     const checkout = keptAttempt ? projectGuestCheckout(keptAttempt, !keys ? nowSeconds(runtime) : now) : projectPreparedGuestCheckout();
     // The cart key's holder also sees where Orders has the order now (commerce-guest-order-status-20261115).
@@ -256,28 +253,6 @@ export function executionOf(runtime: GuestCheckoutRuntime) {
   };
 }
 
-/**
- * Trusted host-only wake seam. The caller supplies a Payments-owned list/ack
- * port; Commerce supplies its bound storage and canonical order writer.
- */
-export async function reconcileGuestPaymentWakes(
-  runtime: GuestCheckoutRuntime,
-  wakes: CommercePaymentWakePort,
-  signal?: AbortSignal,
-) {
-  const resolved = resolveTrustedSiteOrigin({
-    constructorSiteUrl: runtime.constructorSiteUrl ?? runtime.host.siteUrl,
-    runtimeSiteUrl: runtime.runtimeSiteUrl ?? runtime.siteUrl,
-    topLevelSiteUrl: runtime.topLevelSiteUrl ?? runtime.host.topLevelSiteUrl,
-    checkoutSiteUrl: runtime.checkoutSiteUrl ?? runtime.host.checkoutSiteUrl,
-  });
-  if (!resolved.ok || runtime.siteUrl !== resolved.origin ||
-      !runtime.paymentAssociations || !paymentsReady(runtime.host)) {
-    fail("UNAVAILABLE");
-  }
-  return reconcilePaymentWakes(executionOf(runtime), runtime.paymentAssociations, wakes, signal);
-}
-
 function nowSeconds(runtime: GuestCheckoutRuntime): number {
   return runtime.host.now?.() ?? wholeEpochSeconds();
 }
@@ -348,13 +323,22 @@ export async function startGuestCheckout(
       runtime,
       readGuestCapabilityHeader(headers),
     );
-    if (!paymentsReady(runtime.host)) fail("PAYMENTS_UNAVAILABLE");
+    const ready = paymentsReady(runtime.host), recover = door && !sortedKeys(input as object);
+    if (!ready && !recover) fail("PAYMENTS_UNAVAILABLE");
     const store = createCheckoutStore(runtime.carts);
     const existing = await store.read(authorized.cartId);
     const previous = existing ? currentAttempt(existing.record.attempts) : undefined;
     const retryAfter =
       previous?.phase === "released" ? previous.attemptId : undefined;
     const currentNow = nowSeconds(runtime);
+    // Sent with nothing, the door gives back the checkout already under way, so the store's own code recovers its lock
+    // after a lost answer or a start made elsewhere without knowing the add-ons it was priced with, and can end it even
+    // once no payment account is bound.
+    if (recover && previous && !retryAfter) {
+      fenceCartKey(authorized, existing!.record, currentNow);
+      return projected(authorized.capabilityId, ready ? await checkNewest(runtime, authorized.cartId, existing!) : previous, currentNow);
+    }
+    if (!ready) fail("PAYMENTS_UNAVAILABLE");
     // An open or paid attempt replays its own frozen lines; otherwise the live cart is bought.
     const lines = previous && !retryAfter ? previous.cart : cartLines(existing?.record, currentNow);
     if (!lines.length) fail("INVALID_CART");

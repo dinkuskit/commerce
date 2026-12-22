@@ -35,11 +35,11 @@ test('installed routes: a live key reads its checkout; once the cart is past its
 
   // A key the check has not reached yet is refused all the same, and Payments is never asked.
   await keys.put(keyId, key);
-  const transport = state.counts.transport;
+  const requests = state.requests.length;
   const read = await state.invoke('checkout/guest/cart', {}, token);
   const again = await state.invoke('checkout/guest/start', { contact: basket.contact }, token);
   assert.equal(read.error?.code, 'CAPABILITY_DENIED', JSON.stringify(read));
   assert.equal(again.error?.code, 'CAPABILITY_DENIED', JSON.stringify(again));
-  assert.equal(state.counts.transport, transport);
-  t.diagnostic(`expired key: cart=${read.error.code} start=${again.error.code} payments calls=${state.counts.transport - transport}`);
+  assert.equal(state.requests.length, requests);
+  t.diagnostic(`expired key: cart=${read.error.code} start=${again.error.code} payments calls=${state.requests.length - requests}`);
 });

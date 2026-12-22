@@ -70,8 +70,6 @@ function blankStats() {
     recordsRead: 0,
     recordsValidated: 0,
     recordsSorted: 0,
-    ship: 0,
-    labels: 0,
     shapes: [],
   };
 }
@@ -241,24 +239,20 @@ function nextOffset(view) {
 async function run(op, history, count) {
   Object.assign(history.stats, blankStats());
   const ctx = { storage: { orders: history.orders, order_numbers: history.numbers } };
-  const services = {
-    ship: async () => { history.stats.ship += 1; },
-    labelPage: async () => { history.stats.labels += 1; return "https://ship.example.test/orders"; },
-  };
-  if (op === "first-page") await ordersBlocks(host({ type: "page_load", page: "/orders" }), ctx, services);
-  else if (op === "later-page") await ordersBlocks(host({ type: "block_action", action_id: "orders.list", value: lastOffset(count) }), ctx, services);
+  if (op === "first-page") await ordersBlocks(host({ type: "page_load", page: "/orders" }), ctx);
+  else if (op === "later-page") await ordersBlocks(host({ type: "block_action", action_id: "orders.list", value: lastOffset(count) }), ctx);
   else if (op === "full-traversal") {
     let offset = 0;
     const pages = Math.ceil(count / 25) + 1;
     for (let page = 0; page < pages; page += 1) {
       const view = await ordersBlocks(host(page === 0
         ? { type: "page_load", page: "/orders" }
-        : { type: "block_action", action_id: "orders.list", value: offset }), ctx, services);
+        : { type: "block_action", action_id: "orders.list", value: offset }), ctx);
       const next = nextOffset(view);
       if (next === undefined) break;
       offset = next;
     }
-  } else if (op === "detail") await ordersBlocks(host({ type: "block_action", action_id: "orders.open:" + orderId(1) }), ctx, services);
+  } else if (op === "detail") await ordersBlocks(host({ type: "block_action", action_id: "orders.open:" + orderId(1) }), ctx);
   else if (op === "listOrders") {
     const orders = await listOrders(history.orders);
     history.stats.recordsSorted = orders.length;
@@ -299,8 +293,8 @@ export async function measureAll() {
 }
 
 function table(rows) {
-  const header = ["n", "shape", "op", "phase", "queries", "counts", "gets", "writes", "read", "validated", "sorted", "ship", "labels", "ms"];
-  const body = rows.map((row) => [row.n, row.shape, row.op, row.phase, row.queries, row.counts, row.gets, row.writes, row.recordsRead, row.recordsValidated, row.recordsSorted, row.ship, row.labels, row.ms]);
+  const header = ["n", "shape", "op", "phase", "queries", "counts", "gets", "writes", "read", "validated", "sorted", "ms"];
+  const body = rows.map((row) => [row.n, row.shape, row.op, row.phase, row.queries, row.counts, row.gets, row.writes, row.recordsRead, row.recordsValidated, row.recordsSorted, row.ms]);
   const widths = header.map((name, index) => Math.max(name.length, ...body.map((line) => String(line[index]).length)));
   const format = (line) => line.map((cell, index) => String(cell).padStart(widths[index])).join("  ");
   return [format(header), ...body.map(format)].join("\n");

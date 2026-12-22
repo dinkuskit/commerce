@@ -5,14 +5,14 @@
 sources and runs both TLC configurations. No processor credentials or live
 services are needed.
 
-- The build checks **both** `dist/sandbox/plugin.mjs` and the packaged
-  `backend.js` against the Registry's 131,072-byte per-file limit.
+- The build checks `dist/sandbox/plugin.mjs` against the Registry's 131,072-byte
+  per-file limit and the packaged `backend.js` against Commerce's own 122,880.
 - `npm run audit:repo` uses the locked TypeScript compiler for the structural
   checks in `src`, `cli` and `bin`. For a standalone TypeScript scan use
   `ast-grep scan --rule guards/ast-grep-rules.yml src`. These are syntactic
-  checks, not a proof of control flow. The optional Orders wake refresh is
-  best effort; the checkout driver's `supersededBy` branch fences paid retries.
-- The fixed-seed suite runs real checkout, storage and wake reconciliation
+  checks, not a proof of control flow. The
+  checkout driver's `supersededBy` branch fences paid retries.
+- The fixed-seed suite runs real checkout, storage and payment settlement
   against synthetic provider outcomes. Refund staging, journal entries and
   per-invocation call limits are test models, not live processor or hosting
   guarantees. To replay after building, run

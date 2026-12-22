@@ -27,7 +27,12 @@ export interface OrderRecord {
   shippedKey?: string;
   /** `<stored at> <orderId>`, set when this version on stores the paid order: the indexed order of the courier's `order.paid` news. */
   paidKey?: string;
-  /** The version Ship last took, or refused for good. Recording it never raises the version. */
+  /**
+   * `<time> <orderId>` while Ship has not taken this version, `""` otherwise: the indexed list `fulfillment` reads.
+   * Absent on orders kept by an older release until `fulfillment` marks them.
+   */
+  shipKey?: string;
+  /** Written by older releases: the version Ship last took, or refused for good. */
   shipVersion?: number;
   /** Left by the retired isolated Ship TEST profile (0.3.0-beta.0 to beta.2): such an order never goes to Ship. */
   shipPin?: unknown;
@@ -91,7 +96,8 @@ export function createPaidOrderReceiver(collection: Pick<OrdersCollection, "get"
       if (kept) return same(kept, order);
       // A number taken for an order that lost the race is skipped, never reused.
       const number = numbers ? { number: await takeOrderNumber(numbers) } : {};
-      if ((await collection.compareAndSet(order.orderId, null, { paidOrder: structuredClone(order), emailKey: emailKeyOf(order), ...number, revision: 1, paidKey: `${utcTimestamp()} ${order.orderId}` })).applied) return "stored";
+      const at = utcTimestamp(), record = { paidOrder: structuredClone(order), emailKey: emailKeyOf(order), ...number, revision: 1, paidKey: `${at} ${order.orderId}` };
+      if ((await collection.compareAndSet(order.orderId, null, { ...record, shipKey: shipKeyOf(record, at) })).applied) return "stored";
       return same(await collection.get(order.orderId), order);
     },
     async status(orderId) {
@@ -134,18 +140,23 @@ export async function numberOrders(collection: Pick<OrdersCollection, "getVersio
 
 type OwnerChange = "saved" | "outdated" | "invalid";
 
-/** Applies one owner change to the order's current version and raises it; a stale version changes nothing. */
+/** The order's place in line for Ship from `at`, or `""` when it has no delivery address or an older release pinned it away from Ship. */
+export function shipKeyOf(record: OrderRecord, at: string): string {
+  return deliveryOf(record) && !record.shipPin ? `${at} ${record.paidOrder.orderId}` : "";
+}
+
+/** Applies one change to the order's current version and raises it, so the new version waits for Ship; a stale version changes nothing. */
 async function change(
   collection: Pick<OrdersCollection, "getVersioned" | "compareAndSet">, orderId: string, revision: number,
-  edit: (record: OrderRecord) => OrderRecord | OwnerChange,
+  edit: (record: OrderRecord) => OrderRecord | OwnerChange, most = 8,
 ): Promise<OwnerChange> {
-  for (let tries = 0; tries < 8; tries++) {
+  for (let tries = 0; tries < most; tries++) {
     const current = await collection.getVersioned(orderId);
     if (!current) throw new Error("Invalid order");
     if ((current.value.revision ?? 1) !== revision) return "outdated";
     const next = edit(current.value);
     if (typeof next === "string") return next;
-    if ((await collection.compareAndSet(orderId, current.revision, { ...next, emailKey: emailKeyOf(next.paidOrder), revision: revision + 1 })).applied) return "saved";
+    if ((await collection.compareAndSet(orderId, current.revision, { ...next, emailKey: emailKeyOf(next.paidOrder), revision: revision + 1, shipKey: shipKeyOf(next, utcTimestamp()) })).applied) return "saved";
   }
   throw new Error("Order busy");
 }
@@ -177,10 +188,10 @@ function note(value: unknown): string | undefined | null {
   return !trimmed ? undefined : trimmed.length <= 64 && !/[\u0000-\u001f\u007f]/.test(trimmed) ? trimmed : null;
 }
 
-/** The owner marks a Processing order Completed by hand; carrier and tracking number are optional. */
+/** Marks a Processing order Completed: by the owner's hand, carrier and tracking number optional, or by a label Ship bought. */
 export function completeOrder(
   collection: Pick<OrdersCollection, "getVersioned" | "compareAndSet">,
-  orderId: string, revision: number, raw: unknown, at: string,
+  orderId: string, revision: number, raw: unknown, at: string, most?: number,
 ): Promise<OwnerChange> {
   return change(collection, orderId, revision, record => {
     if (record.completed) return "outdated";
@@ -188,7 +199,7 @@ export function completeOrder(
     const carrier = note(values.carrier), tracking = note(values.tracking);
     if (carrier === null || tracking === null) return "invalid";
     return { ...record, shippedKey: `${at} ${orderId}`, completed: { at, ...(carrier && { carrier }), ...(tracking && { tracking }) } };
-  });
+  }, most);
 }
 
 /** The owner moves a Completed order back to Processing; its carrier, tracking and completion time are cleared. */

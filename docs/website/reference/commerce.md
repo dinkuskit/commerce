@@ -13,15 +13,13 @@ Commerce adds products, prices, cart and checkout orchestration, receipts, order
 
 This reference describes Commerce `{{version}}`, released on the EmDash Registry as `dinkus-commerce` on {{release_date}} (tag `v{{version}}`). It is built and tested on EmDash `1.7.1` and also runs on `1.5.0` and `1.6.0`. Changes merged after that release are not described here until they ship in a stable release.
 
-## Connect to DinkusKit
+## Taking payments
 
-Commerce connects to DinkusKit.com with a button, and nothing is pasted. An Administrator opens **Store > Commerce settings** and, under **Connect Commerce**, presses **Connect**. The business owner opens the link it shows, signs in at DinkusKit.com and presses **Approve**; anyone helping can send the owner the same link. Commerce then gets its own store key and keeps it, with the Store ID, in its encrypted DinkusKit connection setting.
+Commerce asks for no network access and calls no outside service. The store's own server code connects it to Payments: it tells Commerce which payment account the store uses, takes each locked checkout to Payments, and brings back the payment page. There is nothing to connect or paste in Commerce itself. Until the store's code has done that, checkout is unavailable and carts stay editable. Site builders: see [the host seam](https://github.com/dinkuskit/commerce/blob/v{{version}}/docs/contracts/host-seam.md).
 
-Commerce connects first: its Connect makes the store at DinkusKit.com, and Payments and Ship then join that store with their own Connect. After Connect, Commerce fetches its checkout settings from DinkusKit.com itself, when you press **Get checkout settings** and again on every background check. Choose shipping and TEST or live mode in **Set up Commerce** on DinkusKit.com. Shipping is free or a flat charge; a flat charge can also be free once an order's goods, after any discount, reach an amount you set there. A checkout with only digital items pays no shipping, whichever you choose; one physical item in the basket brings the charge back, once per checkout. If DinkusKit.com no longer knows the store key, the page asks you to Connect again.
+Whether orders are test or live comes from the payment account the store uses. A checkout keeps the account it started with.
 
-Once connected, Commerce settings names the business the store is connected to on DinkusKit and the DinkusKit plugins on this store. To disconnect one, open Your stores at DinkusKit.com. Uninstalling Commerce cancels only Commerce's store key at DinkusKit.com; the store, its Store ID and the other plugins' keys stay.
-
-Stores that upgraded from `0.4.0` press Connect once; the old Checkout settings and Store key boxes are gone. Connect accepts only Registry installs.
+Stores upgrading from `0.9.0` or earlier: the DinkusKit section, **Get checkout settings** and the shipping choice on DinkusKit.com are gone. Save a shipping rate in Commerce settings, and cancel the old Commerce key under Your stores at DinkusKit.com, since uninstalling Commerce no longer does that.
 
 ## Admin screens
 
@@ -29,12 +27,18 @@ The store admin uses EmDash's built-in Block Kit screens only. Commerce adds two
 
 | Page | What it does |
 | --- | --- |
-| **Orders** | Lists orders. **Inspect #N** opens one: when it was paid and its status, then **Ship to** (with **Correct address**) beside **Customer** (email and phone) and **Bill to**. Below them, a line such as "3 items ready to ship" carries **Create shipping label** (when the store has Ship) or **Complete order**. Then comes the items table, with each item's recorded variant choices (such as Size: M; later option renames do not change them), price, quantity and line total, and then items subtotal, the discount with the codes the shopper used, shipping and order total. Order ID, version, receipt, checkout attempt, provider payment and catalog IDs are in the **Order record** fold. Times show in UTC. |
-| **Commerce settings** | Connect, checkout settings, and catalog choices (hide out-of-stock products, list the store's products in the DinkusKit catalog that AI shopping assistants search, a placeholder image for products without one). |
+| **Orders** | Lists orders. **Inspect #N** opens one: when it was paid and its status, then **Ship to** (with **Correct address**) beside **Customer** (email and phone) and **Bill to**. Below them, a line such as "3 items ready to ship" carries **Complete order**. Then comes the items table, with each item's recorded variant choices (such as Size: M; later option renames do not change them), price, quantity and line total, and then items subtotal, the discount with the codes the shopper used, shipping and order total. Order ID, version, receipt, checkout attempt, provider payment and catalog IDs are in the **Order record** fold. Times show in UTC. |
+| **Commerce settings** | The shipping rate, merchant store settings, and catalog choices (hide out-of-stock products, list the store's products in the DinkusKit catalog that AI shopping assistants search, a placeholder image for products without one). |
 
 There is no separate Commerce Products page. Products are managed on the site's own product pages, described next.
 
-Staff with the EmDash **Editor** role can manage products and merchant store settings and work **Orders**: inspect, Complete order, Move back to Processing and Correct address. Connecting DinkusKit and checkout setup need an **Administrator**. Orders shows each customer's email, phone and addresses, so give the Editor role only to people you trust with them.
+Staff with the EmDash **Editor** role can manage products, the shipping rate and merchant store settings, and work **Orders**: inspect, Complete order, Move back to Processing and Correct address. Orders shows each customer's email, phone and addresses, so give the Editor role only to people you trust with them.
+
+## Shipping rate
+
+In **Commerce settings**, under **Shipping rate**, give the rate a name and a flat amount in US dollars. `0` ships free. **Free over this amount** is optional: an order whose goods, after any discount, come to at least that much ships free. The name is for you; shoppers and Payments see the charge.
+
+The charge is once per checkout. A checkout with only digital items pays no shipping; one physical item in the basket brings it back. **Until a rate is saved, shoppers cannot check out products you ship.** A shopper reviewing their cart when the rate changes is asked to review it again, and a checkout already waiting for payment keeps the rate it started with. If someone else saved a rate after you opened the page, your save changes nothing and says so.
 
 ## Merchant store settings
 
@@ -137,7 +141,7 @@ Prefix these routes with `/_emdash/api/plugins/<installed-plugin-id>/`. Resolve 
 | --- | --- | --- |
 | `catalog/public` | GET | A page of public products and an optional opaque cursor. Each product carries `page`, the entry id of the page that sells it, once that page is published. |
 | `catalog/public/item?itemId=…` or `?pageId=…` | GET | One projected product or `null`; no canonical page URL. With `pageId`, the product that published page sells. |
-| `checkout/guest/readiness` | GET | The installed checkout readiness response. |
+| `checkout/guest/readiness` | GET | Whether checkout can take payments: `supported` with the payment account's `mode` (`test` or `live`), or `unavailable`. |
 | `checkout/guest/prepare` | POST | An empty request creates a server-issued guest capability. |
 | `checkout/guest/cart` | POST | The shopper's cart, held by Commerce. `{}` reads it and runs the payment check, returning the cart, the current checkout projection, and (for a live quotable cart) a `reviewToken`. `{ version, lines }` replaces it whole: a stale version changes nothing, and every line is checked against the catalog. A line names a `catalogItemId`, or a `productId` with the chosen option labels. A replace may also carry `attributes`, the store's own facts about the cart, such as an account to credit: at most 10, each key 1 to 40 characters of `a-z`, `0-9`, `_`, `.` and `-` and never starting with `dinkus_` or `_`, each value text of at most 255 characters, and the whole bag at most 1,000 bytes as JSON; anything else refuses the whole write. A replace that names `attributes` replaces them all (`{}` leaves none), one that does not keeps them, and a read returns them. Checkout start freezes them onto the order; they are never sent to Payments and are not on the shopper's receipt. Whoever holds the cart sets them, as with Shopify's cart attributes, so Commerce does not verify them: read `account_id` as the account the buyer named, not as proof of who the buyer is. A cart lasts 30 days from its last change; the background check then deletes it. The cart's key lasts as long as the cart: past those 30 days every request with it is refused (`CAPABILITY_DENIED`), and before a cart is made the key lasts 30 days from `prepare`. The background check deletes keys past their date whose cart is gone, so ask `prepare` for a new key when one is refused. A replace of more than 100 lines is refused before any line is looked up. `{ stop: true }`, sent with the abandoned cart link's key, stops cart emails to the address that link was made for. |
 | `checkout/guest/start` | POST | Required contact details, authorized by that capability. Checkout starts from the saved cart; the browser sends no lines. `news: true` records that the shopper ticked **Email me with news and offers**. Optional `reviewToken` is the fingerprint of the cart the shopper reviewed; omit it and a storefront from before this check still starts checkout. A mismatch is `409 REVIEWED_CART_MISMATCH`. |
@@ -221,19 +225,19 @@ A cart is noted as left only once the checkout ended unpaid, the cart still hold
 
 ## Installed checkout and orders
 
-The Registry build may reach exactly three hosts: `dinkuskit.com`, `payments.dinkuskit.com` and `ship.dinkuskit.com`, and installing it calls none of them: pressing **Connect** starts the connection at DinkusKit.com, and Payments and Ship are called only once the store is connected and its settings name them. It trades its own store key at DinkusKit.com for short-lived scoped passes and calls hosted Payments and Ship with them. The key never goes to Payments, Ship or a store page. A store that is not connected, or whose checkout settings are missing or turned off, keeps checkout unavailable. An explicit readiness flag from Payments other than the boolean `true` blocks creation of a new payment session. Historical payment lookups do not require current payment readiness.
+The Registry build asks for no network access and names no hosts. It takes payments only once the store's own code has given it the store's proof key and payment account; without either, checkout stays unavailable.
 
-Each item Commerce sends Payments carries the shopper's choices as the order page shows them, such as "Size: M", so Stripe's payment page shows them under the item name; items without options send none.
+Each item in the locked request the store takes to Payments carries the shopper's choices as the order page shows them, such as "Size: M", so Stripe's payment page shows them under the item name; items without options send none.
 
-Commerce runs a background check every five minutes while it is switched on. It settles payments a shopper never returned from, refreshes the checkout settings, then brings Orders and Ship up to date. Returning to a paid checkout also settles its pending payment notices right away, while the five-minute check handles payments a shopper never returned from. If the site's scheduler fails or stalls when Commerce is switched on, the next request to Commerce registers the check instead, so the plugin does not need switching off and on.
+Commerce runs a background check every five minutes while it is switched on. It notes left carts, deletes expired ones and finishes work an earlier request could not. If the site's scheduler fails or stalls when Commerce is switched on, the next request to Commerce registers the check instead, so the plugin does not need switching off and on.
 
-Commerce keeps a payment notice from Payments until Orders has stored the paid order. If Orders cannot be reached, or refuses the order, the notice stays and the next background check tries again, so a paid order is not lost when Orders is briefly unavailable. A browser return cannot establish payment success. Use the [test-order checks](/docs/store-owners/test-order) and confirm the order in Commerce's Orders screen.
+A browser return cannot establish payment success, and neither can the payment page the store attaches to a checkout. Use the [test-order checks](/docs/store-owners/test-order) and confirm the order in Commerce's Orders screen.
 
 A shopper can finish paying after their checkout ended unpaid, for example when a Stripe payment page was left open past its time. When Payments confirms that payment, Commerce makes the order anyway, with the same items and total, and the order page shows **Paid after checkout ended**. Check you can still fill it, or refund it by hand. WooCommerce does the same: a late payment moves a cancelled unpaid order to Processing. The shopper's status check is not proof of payment. Once Commerce records the paid order, the next cart response that sees it shows its receipt, not a link to pay a newer retry. If the order is still unpaid and the shopper starts a new retry in another tab, the cart uses that retry's payment link instead of the expired one.
 
 ## Add-ons door
 
-Coupons and sales tax are their own plugins, and EmDash plugins cannot call each other. So the store's own code asks each add-on first and then starts checkout through one private Commerce route, `checkout/addons/start`, with their answers. Like the courier's route, it refuses anyone signed in, the Administrator included, so only the store itself can use it. A shopper or agent starting checkout through the public `checkout/guest/start` cannot send add-on answers, and discount codes are typed on the store's own checkout page.
+Coupons and sales tax are their own plugins, and EmDash plugins cannot call each other. So the store's own code asks each add-on first and then starts checkout through one private Commerce route, `checkout/addons/start`, with their answers. Like the courier's route, it refuses anyone signed in, the Administrator included, so only the store itself can use it. Its answer also carries `lock`, the frozen payment request the store takes to Payments, and an empty call (`{}`) gives back the lock of the checkout already under way. A shopper or agent starting checkout through the public `checkout/guest/start` cannot send add-on answers, and discount codes are typed on the store's own checkout page.
 
 The door takes what `checkout/guest/start` takes, including the optional `reviewToken`, the same cart capability and origin, and `addons`: at most 4 answers, one per add-on. Each answer names the add-on (`from`, its plugin id, at most 64 characters), an optional reference of its own (`ref`, at most 200), the codes the shopper typed (`codes`, at most 6, each at most 64), `ship: "free"` when it waives shipping, and, for every checkout line in Commerce's order, the item, unit price and quantity it saw and the amount it takes off, in whole cents (`lines: [{ item, price, qty, off }]`, at most $10,000,000 a line). These names, references, codes and items are printable ASCII only, and the `from`, `ref` and codes of all answers together are at most 1,500 characters as written in JSON (`[[from, ref, codes], …]`, punctuation included), so the order's `order.paid` news always fits the courier. Commerce does the totals itself:
 
@@ -264,7 +268,7 @@ ask for this same newest-first order with `"order": "newest"`, legacy orders
 first included, and continue with the returned opaque `nextCursor` as `cursor`
 so concurrent new orders do not shift pages.
 
-Addresses read as parcel lines and long IDs, contact details and item choices wrap rather than being cut off. **Create shipping label** (when the store has Ship) or **Complete order** sits on the ready-to-ship line under the addresses. New orders are **Processing**;
+Addresses read as parcel lines and long IDs, contact details and item choices wrap rather than being cut off. **Complete order** sits on the ready-to-ship line under the addresses. New orders are **Processing**;
 **Completed** means shipped, not delivered. Test orders stay in the normal list
 and are marked **TEST**; do not use them for real fulfillment or postage.
 
@@ -272,7 +276,10 @@ and are marked **TEST**; do not use them for real fulfillment or postage.
   delivery address. The corrected country must be one of the store's shipping
   destinations. This changes where the order goes, not its frozen checkout or
   billing address.
-- With Ship, each physical item's variant choices (such as Size: M) go with the
+- With Ship, the store hands Ship each paid order within a few minutes, and you buy
+  the label on Ship's own page. A label completes the order here only if the order
+  has not changed since: after **Correct address**, buy a new label for the new
+  address. Each physical item's variant choices (such as Size: M) go with the
   order, so two sizes of one product show apart when you pack there. For lines
   with a saved variant choice, later catalog edits do not change whether the
   paid item goes in the box. Ship still gets the current catalog weight, when set.
@@ -323,7 +330,7 @@ This article lives in the Commerce repository, is reviewed with the code it desc
 - [Plugin manifest](https://github.com/dinkuskit/commerce/blob/v{{version}}/emdash-plugin.jsonc)
 - [Registry routes and background check](https://github.com/dinkuskit/commerce/blob/v{{version}}/src/plugin.ts)
 - [One product screen](https://github.com/dinkuskit/commerce/blob/v{{version}}/docs/implementation/one-product-screen.md)
-- [Connect to DinkusKit](https://github.com/dinkuskit/commerce/blob/v{{version}}/src/features/checkout/registry-connect.ts)
+- [Host seam: payments and Ship](https://github.com/dinkuskit/commerce/blob/v{{version}}/docs/contracts/host-seam.md)
 - [Order lookup](https://github.com/dinkuskit/commerce/blob/v{{version}}/src/features/orders/lookup.ts)
 - [Product variant model](https://github.com/dinkuskit/commerce/blob/v{{version}}/docs/contracts/product-variant-model.md)
 - [Public catalog projection](https://github.com/dinkuskit/commerce/blob/v{{version}}/src/features/catalog/public.ts)

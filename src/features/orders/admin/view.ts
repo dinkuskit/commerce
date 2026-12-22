@@ -72,8 +72,8 @@ const notRecorded = 'Not recorded';
 /** The Tax plugin's add-on name (dinkuskit/tax); its codes are notes such as "by-ZIP,-check-address", shown on the Sales tax row. */
 const TAX = 'dinkus-tax';
 const back = action('Back to orders', 'orders.list');
-/** Selection is the exact canonical order ID, never a row offset or payment ID. `labelPage` is Ship's page for the selected order. */
-export function ordersView(input: OrdersInspection, selectedOrderId?: string, labelPage?: string): BlockResponse {
+/** Selection is the exact canonical order ID, never a row offset or payment ID. */
+export function ordersView(input: OrdersInspection, selectedOrderId?: string): BlockResponse {
   const blocks: Block[] = [header('Orders')];
   if (selectedOrderId !== undefined) blocks.push(back);
   if (input.status === 'unavailable') return { blocks: [...blocks, unavailable('Orders unavailable', 'Order records could not be loaded. Try again.')] };
@@ -99,9 +99,6 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string, la
       // A Completed order's address is locked; moving it back to Processing unlocks it.
       ...(ship && !done ? [action('Correct address', 'orders.address:' + id)] : [])];
     const count = order.lines.reduce((sum, line) => sum + line.quantity, 0);
-    // A Processing order with an address links to Ship's label page when the store has Ship.
-    const label_ = labelPage && ship && !done ? { type: 'link' as const, label: 'Create shipping label', target: { kind: 'external' as const, url: labelPage }, appearance: 'primary' as const } : undefined;
-    const finish = { type: 'button' as const, label: 'Complete order', action_id: 'orders.finish:' + id, ...(label_ ? {} : { style: 'primary' as const }) };
     blocks.push(header('Order ' + label(record)), note([order.paidAt ? 'Paid ' + when(order.paidAt) : 'Paid', status(record)].join(' · ')),
     ...(order.mode === 'live' ? [] : [bannerBlock('alert', 'Test order', 'No money moved. Postage is never bought for a test order.')]),
     ...(order.paidAfterEnd ? [bannerBlock('alert', 'Paid after checkout ended', 'Check you can still fill it, or refund it by hand.')] : []),
@@ -115,8 +112,7 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string, la
       ? { type: 'section', text: ['Shipped ' + when(done.at), done.carrier, done.tracking].filter(Boolean).join(' · '),
         accessory: { type: 'button', label: 'Move back to Processing', action_id: 'orders.reopen:' + version,
           confirm: { title: 'Move back to Processing?', text: 'Its carrier, tracking number and completion time are cleared.', confirm: 'Move back', deny: 'Cancel' } } }
-      : { type: 'section', text: count + (count === 1 ? ' item' : ' items') + ' ready to ship', accessory: label_ ?? finish },
-    ...(label_ ? [actionsBlock(finish)] : []));
+      : { type: 'section', text: count + (count === 1 ? ' item' : ' items') + ' ready to ship', accessory: { type: 'button', label: 'Complete order', action_id: 'orders.finish:' + id, style: 'primary' } });
     // Pack asks Inventory to pack the tickets reserve minted; it never marks the order packed here.
     // Reserve mints tickets only through an Inventory provider, which the Registry build never has.
     if (!REGISTRY_BUILD && order.ticketIds?.length) blocks.push(action('Pack', 'orders.pack:' + id));

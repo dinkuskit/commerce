@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { reconcileCheckout, reconcilePaymentWakes, startCheckout } from "../../../dist/features/checkout/index.js";
+import { reconcileCheckout, startCheckout } from "../../../dist/features/checkout/index.js";
 import corpus from "./chaos-corpus.json" with { type: "json" };
 import { fixture, openStore, withSyntheticCheckoutContact } from "./fixture.mjs";
 
@@ -31,7 +31,7 @@ function* schedules(ids) {
   }
 }
 
-// Synthetic provider only: callbacks wake Commerce; authoritative lookup determines
+// Synthetic provider only: callbacks notify Commerce; authoritative lookup determines
 // payment. A confirmed void fences capture, and a stale void cannot undo a capture.
 function deliver(state, id, price) {
   if (state.seen.has(id)) return;
@@ -135,63 +135,3 @@ test("100% coupon settles once without Payments; a late-paid sibling supersedes 
   assert.equal(f.sessions.size, 1);
   assert.equal(e.payments.ensureSession.mock.callCount(), 1);
 });
-
-// Simulate per-invocation limits at real Checkout ports. Bridge: list, then
-// lookup/receive/ack per wake. D1: two cart reads and a conditional write.
-for (const [resource, limit, count] of [["bridge", 30, 10], ["D1", 50, 17]]) {
-  test(`${resource} call ${limit + 1} aborts mid-wake; a fresh invocation recovers exactly once`, async t => {
-    const f = setup(t);
-    const e = f.execution;
-    const associations = new Map(), pending = new Map(), orders = new Map();
-    for (let i = 0; i < count; i++) {
-      const cartId = `cart-${i}`;
-      const { attemptId, payment: { bindingRef } } = await startCheckout(e, cartId, input);
-      associations.set(attemptId, { cartId, attemptId, bindingRef });
-      pending.set(attemptId, { attemptId, bindingRef, eventId: `evt-${i}`, deliveryGeneration: 1, wokeAt: 1000 });
-    }
-    f.setPayment("paid");
-    let calls = 0, failedAt;
-    function charge(kind, operation) {
-      if (kind === resource && ++calls > limit) {
-        failedAt = operation;
-        throw new Error(`${resource} exhausted`);
-      }
-    }
-    const store = e.store;
-    e.store = {
-      read(...args) { charge("D1", "read"); return store.read(...args); },
-      compareAndSet(...args) { charge("D1", "commit"); return store.compareAndSet(...args); },
-    };
-    const lookup = e.payments.lookup;
-    e.payments.lookup = (...args) => { charge("bridge", "lookup"); return lookup(...args); };
-    e.paidOrders = { async receive(order) {
-      charge("bridge", "receive");
-      if (orders.has(order.orderId)) assert.deepEqual(order, orders.get(order.orderId));
-      orders.set(order.orderId, order);
-      return "stored";
-    } };
-    const run = () => reconcilePaymentWakes(e, associations, {
-      async list() { charge("bridge", "list"); return [...pending.values()]; },
-      async acknowledge(wake) { charge("bridge", "ack"); return pending.delete(wake.attemptId); },
-    });
-    const results = await run();
-    assert.equal(calls, limit + 1);
-    assert.equal(failedAt, resource === "bridge" ? "ack" : "commit");
-    assert.equal(results.filter(result => result.status === "acknowledged").length, count - 1);
-    assert.equal(results.at(-1).status, "retained");
-    assert.equal(pending.size, 1);
-    assert.equal(orders.size, resource === "bridge" ? count : count - 1);
-    calls = 0;
-    assert.equal((await run())[0].status, "acknowledged");
-    assert.equal(pending.size, 0);
-    assert.equal(orders.size, count);
-    assert.equal(f.sessions.size, count);
-    assert.equal(e.payments.ensureSession.mock.callCount(), count);
-    assert.equal(f.holds.size, count);
-    for (const { cartId, attemptId } of associations.values()) {
-      const { record } = await store.read(cartId);
-      assert.equal(record.attempts.length, 1);
-      assert.equal(record.attempts[0].order.orderId, `order:${attemptId}`);
-    }
-  });
-}

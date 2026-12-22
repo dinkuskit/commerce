@@ -2,6 +2,7 @@ import type { PluginContext, StorageCollection } from "emdash";
 import { ORDERS_COLLECTION, billingOf, orderFacts, type OrderRecord, type OrdersCollection } from "./store.js";
 import { cut, lineOptions } from "../../shared/line-text.js";
 import { jsonBytes } from "../../shared/record.js";
+import { refuse } from "../../shared/refuse.js";
 import type { CheckoutRecord } from "../checkout/kernel/index.js";
 
 /**
@@ -16,10 +17,6 @@ export const COURIER_OUTBOX_ROUTE = "courier/outbox";
 const SETTLED_MS = 60_000;
 /** Each topic's indexed key, `<time> <id>`: the bookmark is the last key given. */
 const KEYS: Record<string, "shippedKey" | "paidKey" | "leftKey"> = { "order.shipped": "shippedKey", "order.paid": "paidKey", "cart.left": "leftKey" };
-
-/** A refusal in the shape of EmDash's route error, its code leading the words, which are all a sandbox passes on. */
-export const refuse = (code: string, words: string, status: number) =>
-  Object.assign(new Error(`${code}: ${words}`), { name: "PluginRouteError", code, status });
 
 /**
  * The courier refuses a whole batch when one item is over 8 KB of JSON, and the receiver's bookmark then never moves, so

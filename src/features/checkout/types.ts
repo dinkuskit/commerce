@@ -47,7 +47,7 @@ export type CheckoutReadinessResponse =
   | {
       schema: typeof CHECKOUT_READINESS_SCHEMA;
       status: "supported";
-      mode: "test";
+      mode: PaymentMode;
     }
   | {
       schema: typeof CHECKOUT_READINESS_SCHEMA;
@@ -185,9 +185,7 @@ export interface CheckoutPaymentPort {
    */
   ensureSession(request: PaymentRequest): Promise<PaymentOutcome>;
   /** Authoritative lookup. Events are hints only. not-created is a terminal creation fence. */
-  lookup(request: PaymentRequest, signal?: AbortSignal): Promise<PaymentOutcome>;
-  /** Verifies existing owner-controlled Payments binding without starting a checkout session. */
-  verifyBinding?(): Promise<{ ready?: boolean; mode?: string }>;
+  lookup(request: PaymentRequest): Promise<PaymentOutcome>;
 }
 /**
  * A store's own facts on a cart, such as an account to credit (commerce-cart-attributes-order-paid-20261123): at most 10,
@@ -468,6 +466,8 @@ export type GuestCheckoutResult =
       checkout: GuestCheckoutProjection;
       cart?: { lines: CartLine[]; attributes?: CartAttributes; version: string | null; expiresAt: number };
       reviewToken?: string;
+      /** Only the add-ons door answers this, to the store's own code: what Payments needs to open a session. */
+      lock?: import("./host-services.js").CheckoutLock;
     }
   | {
       ok: false;

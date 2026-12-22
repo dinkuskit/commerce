@@ -5,18 +5,7 @@ export {
   createCheckoutPaymentAssociationPort,
   createCheckoutStore,
 } from "../storage.js";
-export {
-  createTrustedTestPaymentPort,
-  createTrustedTestPaymentsCheckoutHost,
-} from "../test-payments.js";
-export { reconcileGuestPaymentWakes } from "../guest.js";
-export { reconcilePaymentWakes } from "../wake.js";
 export { checkCartEmail, refuseStoppedCartEmail } from "../remind.js";
-export type {
-  CommercePaymentWake,
-  CommercePaymentWakePort,
-  WakeReconciliationResult,
-} from "../wake.js";
 export { startCheckout, reconcileCheckout, CheckoutError, REVIEW_TOKEN_PATTERN, computeReviewedCartToken } from "../orchestrate.js";
 export type { ReviewedCartLine, ReviewedCartShipping } from "../orchestrate.js";
 export { handOffPaidOrder, listPaidOrders, paidOrderOf } from "../paid-orders.js";
@@ -71,13 +60,10 @@ export type { GuestCheckoutStorageNames } from "../runtime.js";
 export { admitGuestCheckoutWrite, admitSameOriginWrite, headerValue } from "../origin-admission.js";
 export { canonicalizeHttpOrigin, resolveTrustedSiteOrigin } from "../site-scope.js";
 export {
-  CHECKOUT_READINESS_COLLECTION,
   COMMERCE_CHECKOUT_WAKES_TASK,
   COMMERCE_REGISTRY_RUNTIME_ID,
   INSTALLED_COMMERCE_PLUGIN_ID,
   createInstalledCheckoutHandlers,
-  createInstalledCheckoutWakeHook,
-  invalidateCheckoutReadiness,
 } from "../installed.js";
 export type {
   InstalledCheckoutHandlers,
@@ -85,7 +71,6 @@ export type {
   InstalledCheckoutServiceResolver,
   InstalledGuestCheckoutRequest,
   InstalledPaidOrders,
-  InstalledWakeResult,
 } from "../installed.js";
 export {
   BACKGROUND_CHECK_REGISTER_BUDGET_MS,
@@ -167,22 +152,25 @@ export type {
   TrustedCheckoutPricing,
   TrustedShippingConfiguration,
 } from "../types.js";
-export type {
-  ScopedPaymentFetch,
-  TrustedTestPaymentsCheckoutHost,
-  TrustedTestPaymentsConfig,
-  TrustedTestPaymentsProviderId,
-} from "../test-payments.js";
 export {
-  REGISTRY_CHECKOUT_CONFIG_SCHEMA,
-  REGISTRY_CHECKOUT_SETTINGS_KEY,
-  resolveRegistryCheckoutServices,
-  resolveRegistryShip,
-} from "../registry-services.js";
-export type { RegistryCheckoutConfig } from "../registry-services.js";
-export { cancelConnect, cancelKey, connectedTo, connectState, refreshCheckoutSettings, startConnect, storeProof, type ConnectState } from "../registry-connect.js";
+  FINANCIAL_EVENT_PURPOSE,
+  FINANCIAL_OPERATION_TYPES,
+  HOST_PROOF_KEY_SETTING,
+  parseHostProofKeyRing,
+  readHostProofKeyRing,
+  verifyFinancialEvent,
+} from "../host-proof.js";
+export type { FinancialEventEvidence, HostProof, HostProofKeyRing } from "../host-proof.js";
 export {
-  admitRegistryCheckoutConfig,
-  trustedPaymentsHostConfig,
-} from "../registry-provider-admission.js";
-export type { RegistryCheckoutProviderId } from "../registry-provider-admission.js";
+  CHECKOUT_HOST_CONTRACT,
+  CHECKOUT_HOST_ROUTE,
+  CHECKOUT_HOST_SETTING,
+  CHECKOUT_SESSION_ROUTE,
+  attachCheckoutSession,
+  bindCheckoutHost,
+  lockedCheckout,
+  resolveHostCheckoutServices,
+} from "../host-services.js";
+export type { CheckoutHostBinding, CheckoutLock } from "../host-services.js";
+export { SHIPPING_RATE_SETTING, loadShippingRate, saveShippingRate } from "../shipping-rate.js";
+export type { ShippingRate } from "../shipping-rate.js";

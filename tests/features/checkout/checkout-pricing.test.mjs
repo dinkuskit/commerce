@@ -2,7 +2,7 @@ import { withSyntheticCheckoutContact } from './fixture.mjs';
 import assert from "node:assert/strict";
 import test from "node:test";
 import { openStore, fixture, cart } from "./fixture.mjs";
-import { createTrustedTestPaymentPort, startCheckout } from "../../../dist/features/checkout/index.js";
+import { startCheckout } from "../../../dist/features/checkout/index.js";
 import { projectGuestCheckout } from "../../../dist/index.js";
 
 // What a checkout with nothing to ship freezes as its shipping, whatever the store's configuration says.
@@ -250,53 +250,6 @@ test("add-on answers that saw other prices, take a line below zero or break the 
   assert.equal(await state.execution.store.read("bad-answers"), null);
 });
 
-test("the Payments adapter sends an add-on priced checkout unchanged and refuses divergent arithmetic before any call", async (t) => {
-  const state = await setup();
-  t.after(() => state.opened.db.close());
-  state.execution.pricing = {
-    resolveShippingConfiguration: async () => ({ configurationId: "ship-1", revision: 1, mode: "flat", amount: { currency: "USD", minor: "50" } }),
-    paymentPricingSchema: 'dinkuskit.commerce.checkout-pricing/v1',
-  };
-  state.execution.resolvePayments = async () => ({ pricingSchema: 'dinkuskit.commerce.checkout-pricing/v1',
-    ensureSession: async () => ({ outcome: "unknown" }), lookup: async () => ({ outcome: "unknown" }) });
-  const a = await startCheckout(state.execution, "adapter", withSyntheticCheckoutContact({ lines: cart, addons: [answer()] }));
-  let credentials = 0;
-  const calls = [];
-  const port = createTrustedTestPaymentPort({
-    paymentsOrigin: 'https://payments.example', commerceOrigin: 'https://store.example', siteId: 'synthetic-site',
-    bindingRef: a.payment.bindingRef, providerId: 'stripe', stripeAccountId: 'synthetic-account', pricingSchema: a.payment.pricing.schema,
-    credentialResolver: async () => { credentials++; return 'synthetic-test-token'; },
-    fetch: async (url, init) => {
-      calls.push({ url, body: init.body });
-      return new Response(JSON.stringify(init.method === 'GET' ? {
-        bindingRef: a.payment.bindingRef, providerId: 'stripe', stripeAccountId: 'synthetic-account', mode: 'test', ready: true,
-      } : { outcome: 'unknown' }));
-    },
-  });
-  const mutations = [
-    r => { r.total.minor = '201'; },
-    r => { r.pricing.finalTotal.minor = '201'; },
-    r => { r.pricing.couponDiscount.minor = '99'; },
-    r => { r.pricing.netMerchandise.minor = '151'; },
-    r => { r.pricing.shipping.mode = 'free'; },
-    r => { r.pricing.lines[0].discount.minor = '49'; },
-    r => { r.pricing.lines[0].netAmount.minor = '101'; },
-    r => { r.pricing.lines[1].discount.minor = '150'; r.pricing.lines[1].netAmount.minor = '-50'; },
-    r => { r.pricing.lines.pop(); },
-  ];
-  for (const mutate of mutations) {
-    const request = structuredClone(a.payment);
-    mutate(request);
-    await assert.rejects(port.ensureSession(request), /Malformed payment pricing|Invalid/);
-    await assert.rejects(port.lookup(request), /Malformed payment pricing|Invalid/);
-  }
-  assert.equal(credentials, 0);
-  assert.equal(calls.length, 0);
-  await port.ensureSession(a.payment);
-  assert.deepEqual(JSON.parse(calls.at(-1).body), a.payment);
-  assert.equal(JSON.parse(calls.at(-1).body).total.minor, '200');
-});
-
 // dinkuskit/tax ledger: Tax picks each line's rate and shipping's (tax-picks-rate-commerce-does-math), through the add-ons door
 // beside Coupons (shared-addons-door); Commerce takes discounts off first, then rounds each line's tax once, halves up (round-per-line-half-up).
 const TO = "1 Example Way\n\nTestville\nCA\n00000\nUS";
@@ -356,40 +309,4 @@ test("a tax answer for another address, or with a missing or malformed rate, fre
   }
   assert.equal(calls, 0);
   assert.equal(await state.execution.store.read("bad-tax"), null);
-});
-
-test("the Payments adapter sends a taxed checkout unchanged and refuses tax that does not add up", async (t) => {
-  const state = await setup();
-  t.after(() => state.opened.db.close());
-  state.execution.pricing = flatPricing();
-  state.execution.resolvePayments = async () => ({ pricingSchema: 'dinkuskit.commerce.checkout-pricing/v1',
-    ensureSession: async () => ({ outcome: "unknown" }), lookup: async () => ({ outcome: "unknown" }) });
-  const a = await startCheckout(state.execution, "taxed-adapter", withSyntheticCheckoutContact({ lines: cart, addons: [answer(), taxAnswer()] }));
-  const calls = [];
-  const port = createTrustedTestPaymentPort({
-    paymentsOrigin: 'https://payments.example', commerceOrigin: 'https://store.example', siteId: 'synthetic-site',
-    bindingRef: a.payment.bindingRef, providerId: 'stripe', stripeAccountId: 'synthetic-account', pricingSchema: a.payment.pricing.schema,
-    credentialResolver: async () => 'synthetic-test-token',
-    fetch: async (url, init) => {
-      calls.push({ url, body: init.body });
-      return new Response(JSON.stringify(init.method === 'GET' ? {
-        bindingRef: a.payment.bindingRef, providerId: 'stripe', stripeAccountId: 'synthetic-account', mode: 'test', ready: true,
-      } : { outcome: 'unknown' }));
-    },
-  });
-  const mutations = [
-    r => { r.pricing.tax.minor = '20'; },
-    r => { delete r.pricing.tax; },
-    r => { delete r.pricing.lines[0].tax; },
-    r => { r.pricing.lines[0].tax.minor = '16'; },
-  ];
-  for (const mutate of mutations) {
-    const request = structuredClone(a.payment);
-    mutate(request);
-    await assert.rejects(port.ensureSession(request), /Malformed payment pricing|Invalid/);
-  }
-  assert.equal(calls.length, 0);
-  await port.ensureSession(a.payment);
-  assert.deepEqual(JSON.parse(calls.at(-1).body), a.payment);
-  assert.equal(JSON.parse(calls.at(-1).body).pricing.tax.minor, '19');
 });
