@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { savePage } from './catalog-store.mjs';
 import { productPanel } from '../../../dist/admin/index.js';
 import { loadProductFeedEligibility } from '../../../dist/features/feeds/kernel/index.js';
 import { createProductForPage, loadCatalogProduct, pageProduct } from '../../../dist/features/catalog/kernel/index.js';
@@ -147,19 +148,20 @@ test('createProductForPage refuses a bad weight before making anything, and keep
 
 test("the panel's first Save makes a priced product; a bad weight keeps the form, a bad price keeps the typing on the product", async () => {
   const { ctx, pages, store } = shop();
-  const heavy = await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-222222222222', values: { regular: '12', sale: '', sku: 'HAT', stockStatus: 'in-stock', physical: true, weightOz: 'heavy' }, draft: { fields: { title: 'Red hat' } } } }, ctx);
+  savePage(ctx, 'Red hat');
+  const heavy = await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-222222222222', values: { regular: '12', sale: '', sku: 'HAT', stockStatus: 'in-stock', physical: true, weightOz: 'heavy' } } }, ctx);
   assert.equal(heavy.toast.type, 'error');
   assert.equal(store.catalog.records.size, 0, 'a bad weight makes nothing');
   const form = forms(heavy)[0];
   assert.equal(form.submit.action_id, 'sell:11111111-aaaa-bbbb-cccc-222222222222', 'the retry keeps its create command');
   assert.deepEqual(form.fields.filter((f) => ['regular', 'sku', 'weightOz'].includes(f.action_id)).map((f) => f.initial_value), ['12', 'HAT', 'heavy']);
-  const typo = await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-222222222222', values: { regular: 'twelve', sale: '', sku: 'HAT', stockStatus: 'in-stock', physical: false }, draft: { fields: { title: 'Red hat' } } } }, ctx);
+  const typo = await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-222222222222', values: { regular: 'twelve', sale: '', sku: 'HAT', stockStatus: 'in-stock', physical: false } } }, ctx);
   assert.equal(typo.toast.type, 'error');
   assert.match(typo.toast.message, /dollar amount/);
   const id = await pageProduct(pages, 'page-1');
   assert.ok(id, 'the Draft is made and linked; the price is refused on it');
   assert.equal(forms(typo).find((f) => f.submit.action_id.startsWith('save:')).fields.find((f) => f.action_id === 'regular').initial_value, 'twelve', 'the typing stays in the Pricing & stock form');
-  const saved = await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-222222222222', values: { regular: '12', sale: '9.50', sku: 'HAT', stockStatus: 'on-backorder', physical: false }, draft: { fields: { title: 'Red hat' } } } }, ctx);
+  const saved = await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-222222222222', values: { regular: '12', sale: '9.50', sku: 'HAT', stockStatus: 'on-backorder', physical: false } } }, ctx);
   assert.deepEqual(saved.toast, { type: 'success', message: 'Draft made. Publish the page to sell it.' });
   assert.equal(await pageProduct(pages, 'page-1'), id, 'the same command again finds the Draft and saves the price');
   const hat = await product(store, id);
@@ -173,7 +175,8 @@ test("the panel's first Save makes a priced product; a bad weight keeps the form
 
 test('Add options makes a variant for each comma-separated value, and each variant card edits its own SKU', async () => {
   const { ctx, store } = shop();
-  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-333333333333', values: { regular: '20', sale: '', sku: 'TEE', stockStatus: 'in-stock', physical: true, weightOz: '6' }, draft: { fields: { title: 'Tee' } } } }, ctx);
+  savePage(ctx, 'Tee');
+  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-333333333333', values: { regular: '20', sale: '', sku: 'TEE', stockStatus: 'in-stock', physical: true, weightOz: '6' } } }, ctx);
   const id = await pageProduct(store.pages, 'page-1');
   const opened = await commerceAdmin({ input: { type: 'panel_load' } }, ctx);
   const add = forms(opened).find((form) => form.submit.label === 'Add options');
@@ -209,7 +212,8 @@ test('Add options makes a variant for each comma-separated value, and each varia
   assert.deepEqual([(await product(store, id)).variantProduct.members[1].regular, (await product(store, id)).variantProduct.members[1].sku], ['23.00', 'TEE-M2']);
   // The Pricing & stock form of a simple product changes its SKU the same way.
   const { ctx: other, store: otherStore } = shop();
-  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-444444444444', values: { regular: '5', sale: '', sku: 'CAP', stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Cap' } } } }, other);
+  savePage(other, 'Cap');
+  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-444444444444', values: { regular: '5', sale: '', sku: 'CAP', stockStatus: 'in-stock', physical: true } } }, other);
   const capId = await pageProduct(otherStore.pages, 'page-1');
   const capForm = forms(await commerceAdmin({ input: { type: 'panel_load' } }, other)).find((form) => form.submit.action_id.startsWith('save:'));
   const resku = await commerceAdmin({ input: { type: 'form_submit', action_id: capForm.submit.action_id, values: { regular: '5', sale: '', sku: 'cap-2', stockStatus: 'in-stock' } } }, other);
@@ -220,7 +224,8 @@ test('Add options makes a variant for each comma-separated value, and each varia
 
 test('a stale form is refused whole, SKU included, for a product and for a variant; a reloaded form saves', async () => {
   const { ctx, store } = shop();
-  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-777777777777', values: { regular: '5', sale: '', sku: 'CAP', stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Cap' } } } }, ctx);
+  savePage(ctx, 'Cap');
+  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-777777777777', values: { regular: '5', sale: '', sku: 'CAP', stockStatus: 'in-stock', physical: true } } }, ctx);
   const id = await pageProduct(store.pages, 'page-1');
   const load = async () => commerceAdmin({ input: { type: 'panel_load' } }, ctx);
   const saveForm = (out) => forms(out).find((f) => f.submit.action_id.startsWith('save:'));
@@ -260,7 +265,8 @@ test('a stale form is refused whole, SKU included, for a product and for a varia
 
 test("a variant whose SKU was changed and price refused in one Save comes back on a form that saves the corrected price", async () => {
   const { ctx, store } = shop();
-  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-888888888888', values: { regular: '20', sale: '', sku: 'TEE', stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Tee' } } } }, ctx);
+  savePage(ctx, 'Tee');
+  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-888888888888', values: { regular: '20', sale: '', sku: 'TEE', stockStatus: 'in-stock', physical: true } } }, ctx);
   const id = await pageProduct(store.pages, 'page-1');
   const add = forms(await commerceAdmin({ input: { type: 'panel_load' } }, ctx)).find((f) => f.submit.label === 'Add options');
   await commerceAdmin({ input: { type: 'form_submit', action_id: add.submit.action_id, values: { optionLabel: 'Size', values: 'S, L' } } }, ctx);
@@ -285,7 +291,8 @@ test("a variant whose SKU was changed and price refused in one Save comes back o
 
 test("a variant's SKU committed before a refused price is fenced by the SKU each form showed", async () => {
   const { ctx, store } = shop();
-  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-bbbbbbbbbbbb', values: { regular: '20', sale: '', sku: 'TEE', stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Tee' } } } }, ctx);
+  savePage(ctx, 'Tee');
+  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-bbbbbbbbbbbb', values: { regular: '20', sale: '', sku: 'TEE', stockStatus: 'in-stock', physical: true } } }, ctx);
   const id = await pageProduct(store.pages, 'page-1');
   const load = async () => commerceAdmin({ input: { type: 'panel_load' } }, ctx);
   const add = forms(await load()).find((f) => f.submit.label === 'Add options');
@@ -314,7 +321,8 @@ test("a variant's SKU committed before a refused price is fenced by the SKU each
 
 test('an invalid SKU on a stale form is refused as stale, and the refilled form keeps the revision it read', async () => {
   const { ctx, store } = shop();
-  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-cccccccccccc', values: { regular: '5', sale: '', sku: 'CAP', stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Cap' } } } }, ctx);
+  savePage(ctx, 'Cap');
+  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-cccccccccccc', values: { regular: '5', sale: '', sku: 'CAP', stockStatus: 'in-stock', physical: true } } }, ctx);
   const id = await pageProduct(store.pages, 'page-1');
   const load = async () => commerceAdmin({ input: { type: 'panel_load' } }, ctx);
   const saveForm = (out) => forms(out).find((f) => f.submit.action_id.startsWith('save:'));
@@ -339,7 +347,8 @@ test('an invalid SKU on a stale form is refused as stale, and the refilled form 
 test('derived variant SKUs stay valid and distinct for look-alike values, long and segmented product SKUs', async () => {
   const { ctx, store } = shop();
   const long = 'L'.repeat(64);
-  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-555555555555', values: { regular: '9', sale: '', sku: long, stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Long' } } } }, ctx);
+  savePage(ctx, 'Long');
+  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-555555555555', values: { regular: '9', sale: '', sku: long, stockStatus: 'in-stock', physical: true } } }, ctx);
   const id = await pageProduct(store.pages, 'page-1');
   const add = forms(await commerceAdmin({ input: { type: 'panel_load' } }, ctx)).find((form) => form.submit.label === 'Add options');
   const added = await commerceAdmin({ input: { type: 'form_submit', action_id: add.submit.action_id, values: { optionLabel: 'Fit', values: 'A B, A-B, Plain' } } }, ctx);
@@ -351,7 +360,8 @@ test('derived variant SKUs stay valid and distinct for look-alike values, long a
   // A product SKU cut on a segment boundary never leaves a double hyphen.
   const segmented = 'A'.repeat(57) + '-' + 'B'.repeat(6);
   const { ctx: c2, store: s2 } = shop();
-  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-999999999999', values: { regular: '9', sale: '', sku: segmented, stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Segmented' } } } }, c2);
+  savePage(c2, 'Segmented');
+  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-999999999999', values: { regular: '9', sale: '', sku: segmented, stockStatus: 'in-stock', physical: true } } }, c2);
   const add2 = forms(await commerceAdmin({ input: { type: 'panel_load' } }, c2)).find((f) => f.submit.label === 'Add options');
   const added2 = await commerceAdmin({ input: { type: 'form_submit', action_id: add2.submit.action_id, values: { optionLabel: 'Size', values: 'Small, Large' } } }, c2);
   assert.notEqual(added2.toast?.type, 'error', JSON.stringify(added2.toast));
@@ -359,14 +369,16 @@ test('derived variant SKUs stay valid and distinct for look-alike values, long a
   // A product SKU that is the cut prefix plus the value already is cut one character shorter, so the variant's SKU is its own.
   const own = 'A'.repeat(58) + '-LARGE';
   const { ctx: c4, store: s4 } = shop();
-  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-dddddddddddd', values: { regular: '9', sale: '', sku: own, stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Own' } } } }, c4);
+  savePage(c4, 'Own');
+  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-dddddddddddd', values: { regular: '9', sale: '', sku: own, stockStatus: 'in-stock', physical: true } } }, c4);
   const add4 = forms(await commerceAdmin({ input: { type: 'panel_load' } }, c4)).find((f) => f.submit.label === 'Add options');
   const added4 = await commerceAdmin({ input: { type: 'form_submit', action_id: add4.submit.action_id, values: { optionLabel: 'Size', values: 'Small, Large' } } }, c4);
   assert.notEqual(added4.toast?.type, 'error', JSON.stringify(added4.toast));
   assert.deepEqual((await product(s4, await pageProduct(s4.pages, 'page-1'))).variantProduct.members.map((m) => m.sku), [own, 'A'.repeat(57) + '-LARGE']);
   // Values whose numbered ids would collide take the next free number.
   const { ctx: c3, store: s3 } = shop();
-  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-aaaaaaaaaaaa', values: { regular: '9', sale: '', sku: 'FIT', stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Fit' } } } }, c3);
+  savePage(c3, 'Fit');
+  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-aaaaaaaaaaaa', values: { regular: '9', sale: '', sku: 'FIT', stockStatus: 'in-stock', physical: true } } }, c3);
   const add3 = forms(await commerceAdmin({ input: { type: 'panel_load' } }, c3)).find((f) => f.submit.label === 'Add options');
   const added3 = await commerceAdmin({ input: { type: 'form_submit', action_id: add3.submit.action_id, values: { optionLabel: 'Fit', values: 'A B, A-B-3, A-B' } } }, c3);
   assert.notEqual(added3.toast?.type, 'error', JSON.stringify(added3.toast));
@@ -377,7 +389,8 @@ test('derived variant SKUs stay valid and distinct for look-alike values, long a
 
 test('a blank SKU with a refused first price keeps the generated SKU, so fixing the price alone saves', async () => {
   const { ctx, store } = shop();
-  const typo = await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-666666666666', values: { regular: 'nine', sale: '', sku: '', stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Blank cap' } } } }, ctx);
+  savePage(ctx, 'Blank cap');
+  const typo = await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-666666666666', values: { regular: 'nine', sale: '', sku: '', stockStatus: 'in-stock', physical: true } } }, ctx);
   assert.equal(typo.toast.type, 'error');
   const id = await pageProduct(store.pages, 'page-1');
   const made = await product(store, id);

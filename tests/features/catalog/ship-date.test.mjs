@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { validateBlockResponse } from '@emdash-cms/blocks/server';
+import { savePage } from './catalog-store.mjs';
 import { productPanel } from '../../../dist/admin/index.js';
 import { pageProduct, setProductPageOnSale } from '../../../dist/features/catalog/kernel/index.js';
 import { readPublicCatalogItem } from '../../../dist/features/catalog/index.js';
@@ -46,7 +47,8 @@ function shop() {
 
 async function hat(stockStatus = 'on-backorder') {
   const shopped = shop();
-  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-555555555555', values: { regular: '25', sale: '', sku: 'HAT', stockStatus, physical: true }, draft: { fields: { title: 'Hat' } } } }, shopped.ctx);
+  savePage(shopped.ctx, 'Hat');
+  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-555555555555', values: { regular: '25', sale: '', sku: 'HAT', stockStatus, physical: true } } }, shopped.ctx);
   const id = await pageProduct(shopped.store.pages, 'page-1');
   await setProductPageOnSale({ catalog: shopped.catalog, pages: shopped.pages }, { catalogItemId: id, entryId: 'page-1', onSale: true });
   return { ...shopped, id };

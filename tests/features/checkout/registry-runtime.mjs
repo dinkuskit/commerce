@@ -157,7 +157,7 @@ export async function runtimeFixture({
   const manifest = structuredClone(artifactManifest);
   manifest.id = owner;
   // Explicit SYNTHETIC fixture variant only. Never mutate the shipped manifest or publish this variant.
-  if (grants === true) { manifest.capabilities = ['network:request']; manifest.allowedHosts = ['8.8.8.8', '8.8.4.4', '1.1.1.1', 'dinkuskit.com']; }
+  if (grants === true) { manifest.capabilities = ['content:read', 'network:request']; manifest.allowedHosts = ['8.8.8.8', '8.8.4.4', '1.1.1.1', 'dinkuskit.com']; }
   const collections = {};
   for (const [name, spec] of Object.entries(manifest.storage)) {
     collections[name] = new PluginStorageRepository(db, owner, name,
@@ -319,6 +319,11 @@ export async function runtimeFixture({
     setTransportOverride(fn) { override = fn; },
     /** Run before each scheduler call the plugin makes; it may throw or wait. Null clears it. */
     setSchedulerFault(fn) { schedulerFault = fn; },
+    /** A saved Products page, in the columns EmDash's content read needs. */
+    savePage(id, title) {
+      sqlite.exec('CREATE TABLE IF NOT EXISTS ec_products (id TEXT PRIMARY KEY, status TEXT, deleted_at TEXT, title TEXT)');
+      sqlite.prepare("INSERT INTO ec_products (id, status, title) VALUES (?, 'draft', ?)").run(id, title);
+    },
     async cartRecords() { return (await collections.checkout_carts.query()).items.map(item => item.data); },
     /** The site scheduler's tasks, as EmDash's cron table holds them. */
     cronTasks() { return sqlite.prepare('SELECT plugin_id, task_name, schedule, enabled FROM _emdash_cron_tasks').all(); },

@@ -35,8 +35,8 @@ store's own category as `content.productType`. Google gets
 `google_product_category` and `product_type` columns, present only when a row
 has a value; the agent feed and `/llms-full.txt` get the Shopify id and name.
 A product with no standard category sends none of these, and a category with
-no Google number sends only the agent fields. Stores pick the category in the
-**Product category** panel (product-category-box-20261125).
+no Google number sends only the agent fields. Stores type the category id in the
+product page's own `product_category` field; Commerce has no panel for it.
 
 For a complete RSS 2.0 document, call `buildGoogleMerchantFeed(rows, { channel })`
 with the public store's `title`, canonical home `link`, and `description`. These

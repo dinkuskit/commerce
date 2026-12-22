@@ -9,13 +9,15 @@ Locks: `catalog-one-product-screen-20261023`, `catalog-products-page-removed-202
 
 `emdash-plugin.jsonc` declares one editor panel, `product`, on the `products`
 collection. It is titled "Dinkus Commerce" and served by the private `product-panel` route
-(`content:edit_any`, POST). The panel reads only the draft field `title`, to
-name a new product, and never changes the page; that needs the
-`admin.editor-draft:read` capability. Commerce holds the link between a page
-and its product (`catalog-page-link-in-commerce-20261029`): a product page has
-no Commerce product field, so there is nothing on the page to type into or
-save. Commerce 0.6.0 also asked for `admin.editor-draft:patch` to fill such a
-field; this build no longer does.
+(`content:edit_any`, POST). To name a new product the panel reads the saved
+page's `title` with `content:read`, refusing a page with no saved title, and it
+never changes the page. On a collection with revisions that is the title the
+page was created with or last published under; publishing sends the current one.
+The panel declares no `draft` access: `admin.editor-draft:read` together with
+`network:request` makes EmDash warn that unsaved content may leave the site.
+Commerce holds the link between a page and its product
+(`catalog-page-link-in-commerce-20261029`): a product page has no Commerce
+product field, so there is nothing on the page to type into or save.
 
 - A page with no product opens on its price form: Regular, Sale, an optional
   SKU, Stock status (In stock preselected), a "Physical product" switch and,

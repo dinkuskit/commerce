@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { savePage } from './catalog-store.mjs';
 import { productPanel } from '../../../dist/admin/index.js';
 
 // Product editing lives in the Dinkus Commerce panel on each Content > Products page.
@@ -81,7 +82,8 @@ test('Add options makes up to seven new variants in one Save within the Template
   } });
   const run = async (input, limit = TEMPLATE_STORE) => { calls.n = 0; calls.limit = limit; return { answer: await commerceAdmin({ input }, ctx), calls: calls.n }; };
   const blocksOf = (blocks) => blocks.flatMap((block) => block.type === 'accordion' ? blocksOf(block.blocks) : [block]);
-  await run({ type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-eeeeeeeeeeee', values: { regular: '12', sale: '', sku: 'TEE', stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Tee' } } }, 0);
+  savePage(ctx, 'Tee');
+  await run({ type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-eeeeeeeeeeee', values: { regular: '12', sale: '', sku: 'TEE', stockStatus: 'in-stock', physical: true } }, 0);
   const add = blocksOf((await run({ type: 'panel_load' }, 0)).answer.blocks).find((block) => block.type === 'form' && block.submit.label === 'Add options');
   // Eight new variants is one more than a request makes: refused before anything is written, so no variant rows are left behind.
   const rows = raw.records.size;

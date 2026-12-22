@@ -220,7 +220,6 @@ function galleryIndex(value: unknown, mediaId: string, gallery: string[]): numbe
   if (gallery[value as number] !== mediaId) throw new CatalogError("INVALID_INPUT", "The gallery changed. Reload.");
   return value as number;
 }
-type Draft = { fields?: Record<string, unknown> };
 /** What the panel says of a product with no Regular price, and what a Save that leaves Regular empty answers. */
 const NO_PRICE = "Add a Regular price to sell it";
 const command = (action: string) => /^sell:[\w-]{8,64}$/.test(action) ? action.slice(5) : crypto.randomUUID();
@@ -249,10 +248,12 @@ function unlinked(values: Record<string, unknown> = {}, command: string = crypto
 /** A SKU from the page title, made unique with a tail from its create command so a retry asks for the same SKU. */
 const skuFrom = (title: string, command: string) => (title.replace(/[^A-Za-z0-9]+/g, "-").slice(0, 40) + "-" + command.slice(0, 4)).toUpperCase().replace(/^-+/, "");
 /** Makes this page's product from the form; Commerce keeps the link, the page has no field for it (catalog-page-link-in-commerce-20261029). */
-async function sell(ctx: PluginContext, entryId: string, fields: Record<string, unknown>, values: Record<string, unknown>, command: string): Promise<BlockResponse> {
+async function sell(ctx: PluginContext, entryId: string, values: Record<string, unknown>, command: string): Promise<BlockResponse> {
   // New products start as a Draft: off the shop until this page is published.
-  const title = typeof fields.title === "string" ? fields.title.trim().slice(0, 160) : "";
-  if (!title) throw new CatalogError("INVALID_INPUT", "Add a page title before saving the product.");
+  // The saved page names it; Commerce never asks for the editor's unsaved changes.
+  const saved = (await ctx.content?.get("products", entryId))?.data.title;
+  const title = typeof saved === "string" ? saved.trim().slice(0, 160) : "";
+  if (!title) throw new CatalogError("INVALID_INPUT", "Save the page with a title before saving the product.");
   const sku = text(values.sku ?? "").trim(), physical = values.physical !== false;
   // A price is written only when the form carries one (an older panel's Save sent only a SKU); the kernel checks the values.
   const made = await createProductForPage(storage(ctx), { entryId, commandId: "page:" + command, name: title, sku: sku || skuFrom(title, command),
@@ -276,8 +277,8 @@ export async function productPanel(route: SandboxedRouteContext, ctx: PluginCont
   if (!entryId) return failed("Invalid panel");
   const input = route.input as Record<string, unknown>;
   try {
-    const draft = input.draft as Draft | undefined, fields = draft?.fields ?? {}, action = String(input.action_id ?? "");
-    if (action.startsWith("sell")) return await sell(ctx, entryId, fields, object(input.values ?? {}), command(action));
+    const action = String(input.action_id ?? "");
+    if (action.startsWith("sell")) return await sell(ctx, entryId, object(input.values ?? {}), command(action));
     if (input.type === "panel_load") {
       const linked = await linkedProduct(ctx, entryId);
       return linked ? await product(ctx, linked) : unlinked();

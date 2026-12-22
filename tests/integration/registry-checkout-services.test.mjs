@@ -90,8 +90,8 @@ test('actual compiled default workerd profile preserves empty-grants/unconfigure
   const state = await runtimeFixture({ grants: false, config: null, token: null, storeKey: null });
   t.after(() => state.close());
   assert.equal(state.manifest.id, COMMERCE_REGISTRY_RUNTIME_ID);
-  assert.deepEqual(state.artifact.capabilities, ['content:read', 'admin.editor-draft:read', 'admin.editor-draft:patch', 'hooks.content-policy:register', 'media:read', 'network:request', 'hooks.email-events:register']);
-  assert.deepEqual(state.artifact.allowedHosts, ['payments.dinkuskit.com', 'ship.dinkuskit.com', 'dinkuskit.com', 'catalog.dinkuskit.com']);
+  assert.deepEqual(state.artifact.capabilities, ['content:read', 'hooks.content-policy:register', 'media:read', 'network:request', 'hooks.email-events:register']);
+  assert.deepEqual(state.artifact.allowedHosts, ['payments.dinkuskit.com', 'ship.dinkuskit.com', 'dinkuskit.com']);
   const { result } = await start(state);
   assert.equal(result.error.code, 'PAYMENTS_UNAVAILABLE');
   await state.plugin.invokeHook('cron', { name: COMMERCE_CHECKOUT_WAKES_TASK });
@@ -373,7 +373,8 @@ test('public installed catalog reads an admin-created product, feed eligibility 
   t.after(async () => { await state.close(); await rm(directory, { recursive: true, force: true }); });
   // Products are made from their page's Dinkus Commerce panel and go on sale when the store publishes that page.
   const admin = input => state.plugin.invokeRoute('product-panel', input, { url: `${SITE}/_emdash/api/content/products/page-public-hat/plugin-extensions/${state.manifest.id}/panel/product`, method: 'POST', ui: productPanelUi('page-public-hat') });
-  const created = await admin({ type: 'form_submit', action_id: 'sell', values: { sku: 'PUBLIC-HAT' }, draft: { fields: { title: 'Public Hat' } } });
+  state.savePage('page-public-hat', 'Public Hat');
+  const created = await admin({ type: 'form_submit', action_id: 'sell', values: { sku: 'PUBLIC-HAT' } });
   assert.equal(created.toast.type, 'success');
   const products = (await state.collections.catalog_items.query()).items.filter(row => row.data.recordKind === 'catalog-item');
   assert.equal(products.length, 1);
@@ -449,7 +450,8 @@ test('compiled option-product panel saves and clears family feed channels withou
   const forms = out => flatten(out.blocks).filter(b => b.type === 'form');
   const load = () => panel({ type: 'panel_load' });
   const submit = (form, values) => panel({ type: 'form_submit', action_id: form.submit.action_id, values });
-  const created = await panel({ type: 'form_submit', action_id: 'sell', values: { sku: 'FEED-TEE', regular: '20', stockStatus: 'in-stock' }, draft: { fields: { title: 'Feed tee' } } });
+  state.savePage(entryId, 'Feed tee');
+  const created = await panel({ type: 'form_submit', action_id: 'sell', values: { sku: 'FEED-TEE', regular: '20', stockStatus: 'in-stock' } });
   assert.equal(created.toast.type, 'success');
   const id = (await state.collections.catalog_items.query()).items.find(row => row.data.recordKind === 'catalog-item').id;
   const added = await submit(forms(await load()).find(f => f.submit.label === 'Add options'), { optionLabel: 'Size', values: 'M, L' });

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { validateBlockResponse } from '@emdash-cms/blocks/server';
+import { savePage } from './catalog-store.mjs';
 import { commerceAdmin, productPanel } from '../../../dist/admin/index.js';
 import { addCatalogVariantOption, createCatalogItem, linkProductPage, pageProduct, setProductPageOnSale } from '../../../dist/features/catalog/kernel/index.js';
 import { CATALOG_BACKORDER_POLICIES_COLLECTION, CATALOG_COLLECTION, CATALOG_MANUAL_AVAILABILITY_COLLECTION, CATALOG_MEDIA_COLLECTION, CATALOG_PRICES_COLLECTION, PRODUCT_FEED_ELIGIBILITY_COLLECTION, readPublicCatalog, readPublicCatalogItem, setProductPageOnSaleRoute } from '../../../dist/features/catalog/index.js';
@@ -65,7 +66,7 @@ test('an unlinked page opens on the price form whose Save makes the product: eve
   assert.deepEqual(form.fields.find((field) => field.action_id === 'weightOz').condition, { field: 'physical', eq: true }, 'weight shows only for a physical product');
   assert.doesNotMatch(texts(out.blocks), /"mug"|Sell it here|Or its SKU|without a page/, 'no picking a product made elsewhere (catalog-product-needs-page-20261031)');
   // An older panel's attach button sells nothing and links nothing.
-  const old = await panel({ type: 'form_submit', action_id: 'link', values: { product: 'mug' }, draft: { fields: {} } }, ctx);
+  const old = await panel({ type: 'form_submit', action_id: 'link', values: { product: 'mug' } }, ctx);
   assert.equal(await pageProduct(ctx.storage.product_pages, 'page-1'), undefined);
   assert.equal(validateBlockResponse(old).valid, true);
   assert.equal(out.patch, undefined, 'loading never touches the page');
@@ -75,7 +76,8 @@ test('the first Save makes an unmanaged Draft and Commerce keeps the page\'s lin
   const { ctx, catalog, pages } = await shop();
   const writes = [], put = catalog.put.bind(catalog);
   catalog.put = async (id, row) => { writes.push(structuredClone(row)); return put(id, row); };
-  const out = await panel({ type: 'form_submit', action_id: 'sell', values: { sku: '', manageStock: true }, draft: { fields: { title: 'Black hoodie' } } }, ctx);
+  savePage(ctx, 'Black hoodie');
+  const out = await panel({ type: 'form_submit', action_id: 'sell', values: { sku: '', manageStock: true } }, ctx);
   assert.equal(writes.find((row) => row.recordKind === 'catalog-item')?.offSale, true, 'the first write is already a Draft, so no stop leaves it on the shop');
   assert.notEqual(out.toast?.type, 'error', JSON.stringify(out));
   assert.equal(validateBlockResponse(out).valid, true);
@@ -95,7 +97,8 @@ test('the first Save makes an unmanaged Draft and Commerce keeps the page\'s lin
 
 test('a refused first Save keeps the typed SKU', async () => {
   const { ctx } = await shop();
-  const out = await panel({ type: 'form_submit', action_id: 'sell', values: { sku: 'MUG' }, draft: { fields: { title: 'Second mug' } } }, ctx);
+  savePage(ctx, 'Second mug');
+  const out = await panel({ type: 'form_submit', action_id: 'sell', values: { sku: 'MUG' } }, ctx);
   assert.equal(out.toast?.type, 'error');
   assert.equal(validateBlockResponse(out).valid, true);
   assert.match(texts(out.blocks), /"initial_value":"MUG"/);
@@ -107,7 +110,8 @@ test('an unlinked page shows pre-publish guidance and hides it once saved', asyn
   assert.equal(validateBlockResponse(opened).valid, true);
   assert.match(texts(opened.blocks), /Save makes the product as a Draft\./);
   assert.match(texts(opened.blocks), /Save product details here before publishing this page\./);
-  const saved = await panel({ type: 'form_submit', action_id: 'sell', values: { regular: '', sale: '', sku: '' }, draft: { fields: { title: 'Canvas tote' } } }, ctx);
+  savePage(ctx, 'Canvas tote');
+  const saved = await panel({ type: 'form_submit', action_id: 'sell', values: { regular: '', sale: '', sku: '' } }, ctx);
   assert.equal(saved.toast?.type, 'success');
   assert.doesNotMatch(texts(saved.blocks), /Save product details here before publishing this page\./);
 });
@@ -115,18 +119,22 @@ test('an unlinked page shows pre-publish guidance and hides it once saved', asyn
 test('a blank page title is refused without minting a NEW-PRODUCT SKU, while an unpriced Draft with a title succeeds', async () => {
   const { ctx, catalog, pages } = await shop();
   const action = 'sell:11111111-aaaa-bbbb-cccc-000000000001';
-  for (const draft of [undefined, { fields: {} }, { fields: { title: '' } }, { fields: { title: '   ' } }]) {
-    const refused = await panel({ type: 'form_submit', action_id: action, values: { regular: '', sale: '', sku: '', stockStatus: 'in-stock', physical: true }, ...(draft ? { draft } : {}) }, ctx);
+  // No page read at all, a page that is gone, and saved pages with no usable title. A title typed but not saved never counts.
+  const gone = { get: async () => null };
+  for (const content of [undefined, gone, ...[undefined, null, '', '   ', 7].map((title) => { savePage(ctx, title); return ctx.content; })]) {
+    ctx.content = content;
+    const refused = await panel({ type: 'form_submit', action_id: action, values: { regular: '', sale: '', sku: '', stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Unsaved title' } } }, ctx);
     assert.equal(refused.toast?.type, 'error');
-    assert.equal(refused.toast?.message, 'Add a page title before saving the product.');
+    assert.equal(refused.toast?.message, 'Save the page with a title before saving the product.');
     assert.equal(validateBlockResponse(refused).valid, true);
     assert.match(texts(refused.blocks), new RegExp('"action_id":"' + action + '"'), 'refused form keeps its create command');
     assert.equal(catalog.records.size, 1, 'no NEW-PRODUCT item is created');
     assert.equal(await pageProduct(pages, 'page-1'), undefined, 'no page link is claimed');
   }
   assert.equal([...catalog.records.values()].some((row) => /^NEW-PRODUCT/i.test(row.sku)), false);
-  // Once a real title is entered, saving with Regular left blank still creates an unpriced Draft.
-  const draft = await panel({ type: 'form_submit', action_id: action, values: { regular: '', sale: '', sku: '', stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Linen shirt' } } }, ctx);
+  // Once the page is saved with a real title, saving with Regular left blank still creates an unpriced Draft.
+  savePage(ctx, 'Linen shirt');
+  const draft = await panel({ type: 'form_submit', action_id: action, values: { regular: '', sale: '', sku: '', stockStatus: 'in-stock', physical: true } }, ctx);
   assert.equal(draft.toast?.type, 'success');
   assert.equal(draft.toast?.message, 'Draft made. Publish the page to sell it.');
   assert.equal(validateBlockResponse(draft).valid, true);
@@ -142,11 +150,12 @@ test('a retried first Save resumes the product its first try made', async () => 
   const { ctx, catalog, pages } = await shop();
   const action = 'sell:' + crypto.randomUUID(), put = pages.put.bind(pages);
   pages.put = async () => { throw new Error('storage hiccup'); };
-  const failed = await panel({ type: 'form_submit', action_id: action, values: { sku: '' }, draft: { fields: { title: 'Cap' } } }, ctx);
+  savePage(ctx, 'Cap');
+  const failed = await panel({ type: 'form_submit', action_id: action, values: { sku: '' } }, ctx);
   assert.equal(failed.toast?.type, 'error');
   assert.match(texts(failed.blocks), new RegExp('"action_id":"' + action + '"'), 'the retry form keeps its create command');
   pages.put = put;
-  const retried = await panel({ type: 'form_submit', action_id: action, values: { sku: '' }, draft: { fields: { title: 'Cap' } } }, ctx);
+  const retried = await panel({ type: 'form_submit', action_id: action, values: { sku: '' } }, ctx);
   assert.notEqual(retried.toast?.type, 'error', JSON.stringify(retried));
   const caps = [...catalog.records.values()].filter((row) => row.name === 'Cap');
   assert.equal(caps.length, 1, 'one product, not a second one');
@@ -159,11 +168,12 @@ test('a page field naming another product changes nothing: Commerce holds the li
   await createCatalogItem(catalog, { commandId: 'create-cap', name: 'Cap', sku: 'CAP', fulfillment: 'physical' }, { createId: () => 'cap', collection: 'catalog_items' });
   await pick(ctx, 'mug');
   // An older store's page still carries commerce_item_id; whatever it says, the panel acts on the linked product.
-  const saved = await panel({ type: 'form_submit', action_id: 'save:mug', values: { regular: '9.00', sale: '' }, draft: { fields: { commerce_item_id: 'cap' } } }, ctx);
+  savePage(ctx, 'Mug', { commerce_item_id: 'cap' });
+  const saved = await panel({ type: 'form_submit', action_id: 'save:mug', values: { regular: '9.00', sale: '' } }, ctx);
   assert.equal(await pageProduct(pages, 'page-1'), 'mug');
   assert.match(texts(saved.blocks), /"label":"SKU","value":"MUG"/);
   assert.equal(saved.patch, undefined);
-  const loaded = await panel({ type: 'panel_load', draft: { fields: { commerce_item_id: 'cap' } } }, ctx);
+  const loaded = await panel({ type: 'panel_load' }, ctx);
   assert.match(texts(loaded.blocks), /"label":"SKU","value":"MUG"/);
   assert.equal((await ctx.storage.catalog_prices.get('cap')), null, 'the named product is not changed');
 });
@@ -171,7 +181,8 @@ test('a page field naming another product changes nothing: Commerce holds the li
 test('the publish check puts a product on sale and back to Draft, and a deleted page drops its link', async () => {
   const { ctx, catalog, pages } = await shop();
   const storage = { catalog, pages };
-  await panel({ type: 'form_submit', action_id: 'sell', values: {}, draft: { fields: { title: 'Tee' } } }, ctx);
+  savePage(ctx, 'Tee');
+  await panel({ type: 'form_submit', action_id: 'sell', values: {} }, ctx);
   const id = await pageProduct(pages, 'page-1');
   ctx.storage.catalog_prices = new Store();
   await ctx.storage.catalog_prices.put(id, { recordKind: 'catalog-price', recordId: id, catalogItemId: id, regular: { currency: 'USD', minor: '1500' } });
@@ -193,7 +204,8 @@ test('the publish check puts a product on sale and back to Draft, and a deleted 
 
 test('the native publish route deletes a page\'s product with its own rows, as the Registry build does', async () => {
   const { ctx, catalog, pages } = await shop();
-  await panel({ type: 'form_submit', action_id: 'sell', values: {}, draft: { fields: { title: 'Tee' } } }, ctx);
+  savePage(ctx, 'Tee');
+  await panel({ type: 'form_submit', action_id: 'sell', values: {} }, ctx);
   const id = await pageProduct(pages, 'page-1');
   // The native build's exported collection names, as a host that mounts this route supplies them.
   const rows = [CATALOG_PRICES_COLLECTION, CATALOG_MANUAL_AVAILABILITY_COLLECTION, CATALOG_BACKORDER_POLICIES_COLLECTION, CATALOG_MEDIA_COLLECTION, PRODUCT_FEED_ELIGIBILITY_COLLECTION];
@@ -458,7 +470,8 @@ test('deleting the biggest product for good stays within the sandbox call budget
 test('publishing names the product from the page title, and only a publish does', async () => {
   const { ctx, catalog, pages } = await shop();
   const storage = { catalog, pages };
-  await panel({ type: 'form_submit', action_id: 'sell', values: {}, draft: { fields: { title: 'Tee' } } }, ctx);
+  savePage(ctx, 'Tee');
+  await panel({ type: 'form_submit', action_id: 'sell', values: {} }, ctx);
   const id = await pageProduct(pages, 'page-1');
   const shown = texts((await panel({ type: 'panel_load' }, ctx)).blocks);
   assert.match(shown, /Name \(page title\)/);

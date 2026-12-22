@@ -35,7 +35,7 @@ This map is the repository contract for bounded Commerce feature work. A feature
 - Build: `npm run build`; authoring manifest `emdash-plugin.jsonc`, entry `src/plugin.ts`.
 - Runtime UI: Block Kit JSON on the private `admin` route; no `adminEntry`, no plugin React.
 - Reach: the Dinkus Commerce editor panel on each Content > Products page (`admin.editorPanels`, route `product-panel`); Commerce settings (`/settings`) and its Catalog section. Pages sit in the "Store" sidebar group, shared with Payments, Ship and the template store's collections.
-- Action: Make this sellable (a Draft product linked to the page, patched into the unsaved editor), save Regular/Sale/manual status, observe Manage stock Coming soon as unavailable, save Hide out-of-stock products.
+- Action: Make this sellable (a Draft product named from the saved page's title and linked to the page, which is never patched), save Regular/Sale/manual status, observe Manage stock Coming soon as unavailable, save Hide out-of-stock products.
 - Observe: SQLite persistence after reload, refused prices retained, unmanaged availability without Inventory, omitted tracking fields preserve existing managed state, malicious enable refused, anonymous writes denied.
 - Registry disabled slider: `NEEDS_HOST_SUPPORT`. Installed `@emdash-cms/blocks` 1.7.1 `ToggleElement` has no `disabled` field and `ToggleElementComponent` never forwards `disabled` to Kumo Switch. Commerce does not emit an unsupported live toggle.
 - Registry media picker: `NEEDS_HOST_SUPPORT`. Installed `@emdash-cms/blocks` 1.7.1 `renderElement` returns null for `media_picker` on plugin admin pages, so Commerce renders its own Media Library chooser (`ctx.media.list`, image/*, Use/Next/Cancel) and previews through the host's media item URL.
