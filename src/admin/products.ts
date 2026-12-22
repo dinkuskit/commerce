@@ -220,7 +220,6 @@ function galleryIndex(value: unknown, mediaId: string, gallery: string[]): numbe
   if (gallery[value as number] !== mediaId) throw new CatalogError("INVALID_INPUT", "The gallery changed. Reload.");
   return value as number;
 }
-type Draft = { fields?: Record<string, unknown> };
 /** What the panel says of a product with no Regular price, and what a Save that leaves Regular empty answers. */
 const NO_PRICE = "Add a Regular price to sell it";
 const command = (action: string) => /^sell:[\w-]{8,64}$/.test(action) ? action.slice(5) : crypto.randomUUID();
@@ -229,14 +228,17 @@ const tail = (rest: string): [string, string?] => rest.startsWith("[") ? JSON.pa
 /**
  * A page with no product opens on its price, stock and shipping form; its Save makes the product
  * (catalog-first-save-creates-20261031). The form carries its create command, so a retry after a partial
- * failure resumes the same product, and a refused Save keeps what was typed.
+ * failure resumes the same product, and a refused Save keeps what was typed. A page read with no title asks for the
+ * product's name here: with revisions, EmDash holds a saved title back from content:read until the page is published.
  */
-function unlinked(values: Record<string, unknown> = {}, command: string = crypto.randomUUID()): BlockResponse {
+function unlinked(untitled: boolean, values: Record<string, unknown> = {}, command: string = crypto.randomUUID()): BlockResponse {
   const v = (key: string, fallback = "") => typeof values[key] === "string" ? values[key] as string : fallback;
   return { blocks: [
     note("Save makes the product as a Draft."),
     note("Save product details here before publishing this page."),
+    ...(untitled ? [note("Name the product here. Publishing uses the page title.")] : []),
     formBlock(fresh("s"), [
+      ...(untitled ? [input("name", "Product name", v("name"))] : []),
       input("regular", "Regular", v("regular")),
       input("sale", "Sale", v("sale")),
       input("sku", "SKU", v("sku")),
@@ -248,11 +250,15 @@ function unlinked(values: Record<string, unknown> = {}, command: string = crypto
 }
 /** A SKU from the page title, made unique with a tail from its create command so a retry asks for the same SKU. */
 const skuFrom = (title: string, command: string) => (title.replace(/[^A-Za-z0-9]+/g, "-").slice(0, 40) + "-" + command.slice(0, 4)).toUpperCase().replace(/^-+/, "");
+const nameFrom = (value: unknown) => typeof value === "string" ? value.trim().slice(0, 160) : "";
+/** The page's title as content:read has it, or nothing; Commerce never asks for the editor's unsaved changes. */
+const pageTitle = async (ctx: PluginContext, entryId: string) => nameFrom((await ctx.content?.get("products", entryId))?.data.title);
 /** Makes this page's product from the form; Commerce keeps the link, the page has no field for it (catalog-page-link-in-commerce-20261029). */
-async function sell(ctx: PluginContext, entryId: string, fields: Record<string, unknown>, values: Record<string, unknown>, command: string): Promise<BlockResponse> {
+async function sell(ctx: PluginContext, entryId: string, pageName: string, values: Record<string, unknown>, command: string): Promise<BlockResponse> {
   // New products start as a Draft: off the shop until this page is published.
-  const title = typeof fields.title === "string" ? fields.title.trim().slice(0, 160) : "";
-  if (!title) throw new CatalogError("INVALID_INPUT", "Add a page title before saving the product.");
+  // The page's title names it; the form's own name counts only while the page has none.
+  const title = pageName || nameFrom(values.name);
+  if (!title) throw new CatalogError("INVALID_INPUT", "Enter a product name.");
   const sku = text(values.sku ?? "").trim(), physical = values.physical !== false;
   // A price is written only when the form carries one (an older panel's Save sent only a SKU); the kernel checks the values.
   const made = await createProductForPage(storage(ctx), { entryId, commandId: "page:" + command, name: title, sku: sku || skuFrom(title, command),
@@ -275,16 +281,22 @@ export async function productPanel(route: SandboxedRouteContext, ctx: PluginCont
   const entryId = panelEntry(route);
   if (!entryId) return failed("Invalid panel");
   const input = route.input as Record<string, unknown>;
+  // Until the page is read, a form that asked for a name keeps asking, so a failed read never drops what was typed.
+  let untitled = nameFrom((input.values as Record<string, unknown> | undefined)?.name) !== "";
   try {
-    const draft = input.draft as Draft | undefined, fields = draft?.fields ?? {}, action = String(input.action_id ?? "");
-    if (action.startsWith("sell")) return await sell(ctx, entryId, fields, object(input.values ?? {}), command(action));
+    const action = String(input.action_id ?? "");
+    if (action.startsWith("sell")) {
+      const title = await pageTitle(ctx, entryId);
+      untitled = !title;
+      return await sell(ctx, entryId, title, object(input.values ?? {}), command(action));
+    }
     if (input.type === "panel_load") {
       const linked = await linkedProduct(ctx, entryId);
-      return linked ? await product(ctx, linked) : unlinked();
+      return linked ? await product(ctx, linked) : unlinked(!await pageTitle(ctx, entryId));
     }
   } catch (error) {
     // A refused Save keeps what was typed, its create command and the button so the owner can retry.
-    return refused(message(error), [alert(message(error)), ...unlinked((input.values ?? {}) as Record<string, unknown>, command(String(input.action_id ?? ""))).blocks]);
+    return refused(message(error), [alert(message(error)), ...unlinked(untitled, (input.values ?? {}) as Record<string, unknown>, command(String(input.action_id ?? ""))).blocks]);
   }
   return productEdit(route, ctx);
 }
