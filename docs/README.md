@@ -2,9 +2,10 @@
 
 - [CHARTER.md](CHARTER.md) records the current public product and clean-room
   repository decisions.
-- [implementation/authorize-net-checkout-provider.md](implementation/authorize-net-checkout-provider.md)
-  is the proposal-only note for admitting `authorize_net` beside `stripe` in
-  installed checkout (GrillTrack `checkout-authorize-net-provider-20261008`).
+- [contracts/host-seam.md](contracts/host-seam.md) is how the store's own code
+  links checkout to Payments, and
+  [contracts/commerce-handoffs.md](contracts/commerce-handoffs.md) how it carries
+  orders to Ship.
 - [implementation/guest-checkout-public.md](implementation/guest-checkout-public.md)
   is the Template Store issue 20 handoff for mounted guest checkout.
 - [implementation/checkout-payment-window.md](implementation/checkout-payment-window.md)

@@ -37,8 +37,9 @@ with `@dinkuskit/commerce/descriptor`. It serves Block Kit admin only (no React
 admin screens; `commerce-admin-block-kit-only-20261024`): the product panels,
 the Orders and Commerce settings pages, the private `catalog` and `orders`
 routes, the store's publish check, the public catalog reads, checkout, the order
-lookup and `store-proof`. The Template Store's local dev, demo, playground and
-browser tests all install it.
+lookup and the private doors for the store's own code (`checkout/host`,
+`checkout/session`, `fulfillment`). The Template Store's local dev, demo,
+playground and browser tests all install it.
 
 The package root (`@dinkuskit/commerce`) is a library, not an EmDash plugin
 entry: it exports Commerce's feature libraries (catalog, checkout,
@@ -193,7 +194,7 @@ unavailable. Synthetic fixture injection proves transport. Actual Stripe is
 not run. See
 [docs/implementation/guest-checkout-public.md](docs/implementation/guest-checkout-public.md).
 
-Commerce Orders provides authenticated order inspection in the sandbox admin. It reads Orders' own copies of paid orders, retains recorded prices and receipt identities, and distinguishes provider-paid from zero-payable orders. Orders not taken in live mode are marked TEST. Each order has a short number, a version, and a status: Processing until it ships, then Completed (shipped, never delivered). The owner can correct the delivery address while an order is Processing, complete it by hand with an optional carrier and tracking number, and move it back to Processing; each change raises the version. Agents and the CLI read orders, complete or reopen them, and correct their delivery address through the private `orders` route with an Editor's or Administrator's API token; staff with the Editor role work the Orders page too. When the store has Ship's hosted service, Orders sends Ship each order and every change to it, and completes an order with USPS and the tracking number when Ship buys its label ([Orders and Ship](docs/implementation/registry-ship-sync.md)). It exposes no payment mutation and sends no email; Ship emails the shopper. See [installed Orders inspection](docs/implementation/orders-inspection.md) for bounds and local-proof limits.
+Commerce Orders provides authenticated order inspection in the sandbox admin. It reads Orders' own copies of paid orders, retains recorded prices and receipt identities, and distinguishes provider-paid from zero-payable orders. Orders not taken in live mode are marked TEST. Each order has a short number, a version, and a status: Processing until it ships, then Completed (shipped, never delivered). The owner can correct the delivery address while an order is Processing, complete it by hand with an optional carrier and tracking number, and move it back to Processing; each change raises the version. Agents and the CLI read orders, complete or reopen them, and correct their delivery address through the private `orders` route with an Editor's or Administrator's API token; staff with the Editor role work the Orders page too. With Ship installed, the store's own code hands it each order and every change, and a label completes its order with the carrier and tracking number ([handoffs](docs/contracts/commerce-handoffs.md)). It exposes no payment mutation and sends no email; Store emails does. See [installed Orders inspection](docs/implementation/orders-inspection.md) for bounds and local-proof limits.
 
 The current product boundary is recorded in [docs/CHARTER.md](docs/CHARTER.md).
 

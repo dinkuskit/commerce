@@ -1,4 +1,5 @@
 import { catalogItemState } from "./product-state.js";
+import { readMany } from "../../shared/read-many.js";
 import { catalogItemIdOf, isRecord } from "../../shared/record.js";
 import { catalogFail } from "./errors.js";
 import { createCatalogItem } from "./create-catalog-item.js";
@@ -43,9 +44,6 @@ export interface CatalogVariantReader {
   get(id: string): Promise<CatalogStorageRecord | null>;
   getMany?(ids: string[]): Promise<Map<string, CatalogStorageRecord>>;
 }
-// D1 allows 100 bound parameters per statement, and the statement also binds the
-// plugin and collection. Stay under that when one order names many catalog ids.
-const CATALOG_READ_CHUNK = 80;
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,159}$/;
 const id = (v: unknown, field: string) => {
@@ -138,16 +136,9 @@ function resolvedMember(
 }
 
 async function readCatalogRows(catalog: CatalogVariantReader, ids: readonly string[]): Promise<Map<string, CatalogStorageRecord>> {
-  const unique = [...new Set(ids)];
+  if (catalog.getMany) return readMany(some => catalog.getMany!(some), ids);
   const found = new Map<string, CatalogStorageRecord>();
-  if (!unique.length) return found;
-  if (catalog.getMany) {
-    for (let start = 0; start < unique.length; start += CATALOG_READ_CHUNK) {
-      for (const [id, row] of await catalog.getMany(unique.slice(start, start + CATALOG_READ_CHUNK))) found.set(id, row);
-    }
-    return found;
-  }
-  for (const id of unique) {
+  for (const id of new Set(ids)) {
     const row = await catalog.get(id);
     if (row) found.set(id, row);
   }

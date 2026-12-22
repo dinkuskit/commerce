@@ -1,5 +1,5 @@
 import { pluginRoute, type SandboxedPlugin } from "emdash/plugin";
-import { CATALOG_API_ROUTE, catalogApi, commerceAdmin, productMediaPanel, productPanel, syncOrdersWithShip } from "./admin/index.js";
+import { CATALOG_API_ROUTE, catalogApi, commerceAdmin, productMediaPanel, productPanel, shipCatalogLookup } from "./admin/index.js";
 import { pageProduct, PRODUCT_PAGE_ON_SALE_ROUTE, PRODUCT_PAGES_COLLECTION, PRODUCT_ROW_COLLECTIONS, setProductPageOnSale, type ProductPages } from "./features/catalog/kernel/index.js";
 import {
   PUBLIC_CATALOG_ROUTE,
@@ -17,22 +17,25 @@ import {
   GUEST_CHECKOUT_START_ROUTE,
   GUEST_CHECKOUT_CART_ROUTE,
   CHECKOUT_ADDONS_ROUTE,
-  cancelKey,
-  refreshCheckoutSettings,
+  CHECKOUT_FINANCIAL_ROUTE,
+  CHECKOUT_HOST_ROUTE,
+  CHECKOUT_SESSION_ROUTE,
+  bindCheckoutHost,
   checkCartEmail,
   refuseStoppedCartEmail,
-  resolveRegistryCheckoutServices,
-  storeProof,
+  resolveHostCheckoutServices,
   withBackgroundCheck,
 } from "./features/checkout/kernel/index.js";
-import { COURIER_OUTBOX_ROUTE, courierOutbox, refuse, ORDER_LOOKUP_ROUTE, ORDER_NUMBERS_COLLECTION, ORDERS_API_ROUTE, ORDERS_COLLECTION, clearOldLookupGuesses, createPaidOrderReceiver, lookUpOrder, ordersApi, type OrderNumbers, type OrdersCollection } from "./features/orders/index.js";
+import { COURIER_OUTBOX_ROUTE, courierOutbox, FULFILLMENT_ROUTE, fulfillment, refuse, ORDER_LOOKUP_ROUTE, ORDER_NUMBERS_COLLECTION, ORDERS_API_ROUTE, ORDERS_COLLECTION, clearOldLookupGuesses, createPaidOrderReceiver, lookUpOrder, ordersApi, type OrderNumbers, type OrdersCollection } from "./features/orders/index.js";
+
+import { metered, RUN_CALLS } from "./shared/metered.js";
 
 const guestRequest = {
   body: "json" as const,
   headers: [...GUEST_CHECKOUT_DECLARED_HEADERS],
 };
 // Checkout hands each paid order to Orders, which keeps its own copy.
-const installedCheckout = createInstalledCheckoutHandlers(resolveRegistryCheckoutServices,
+const installedCheckout = createInstalledCheckoutHandlers(resolveHostCheckoutServices,
   ctx => createPaidOrderReceiver(ctx.storage[ORDERS_COLLECTION] as OrdersCollection, ctx.storage[ORDER_NUMBERS_COLLECTION] as OrderNumbers));
 function guestRoute(handler: typeof installedCheckout.prepare) {
   return pluginRoute({ public: true, methods: ["POST"], request: guestRequest, handler });
@@ -86,9 +89,14 @@ async function sellScheduled(ctx: SaleContext, held: ScheduledSale) {
 type PrivateRoute = Extract<NonNullable<SandboxedPlugin["routes"]>[string], { handler: unknown }>;
 /** A private POST route for signed-in users holding the permission. */
 const privatePost = (permission: PrivateRoute["permission"], handler: PrivateRoute["handler"]): PrivateRoute => ({ public: false, permission, methods: ["POST"], handler });
+/** A private POST door for the store's own server code: anyone signed in, whatever their role, is refused. */
+const storeOnly = (handler: PrivateRoute["handler"]): PrivateRoute["handler"] => async (route, ctx) => {
+  if (route.user) throw refuse("STORE_ONLY", "Only the store's own code may use this door.", 403);
+  return handler(route, ctx);
+};
 
 /**
- * Finishes one permanent delete that stopped halfway each run, after checkout's own work: its product is still held,
+ * Finishes one permanent delete that stopped halfway each run: its product is still held,
  * off the shop, by the page that is gone for good. It goes through the page, as the delete itself does, so a panel pick
  * the page held is finished too. Shopify likewise finishes a product delete in the background, and WooCommerce leaves
  * the owner a tool to clear what a stopped delete left (catalog-permanent-delete-20261122).
@@ -135,30 +143,25 @@ const plugin: SandboxedPlugin = {
     // (cart-email-stop-at-send-20261123, commerce-abandoned-cart-email-20261122). Throwing, not returning false,
     // lets the sender see it was not sent.
     "email:beforeSend": refuseStoppedCartEmail,
-    // Switched on: the site's EmDash scheduler runs the background check every 5 minutes. If the
+    // Switched on: the site's EmDash scheduler runs the background check every minute. If the
     // scheduler fails or stalls here, the next request registers it instead (see routes below).
     "plugin:activate": async (_event, ctx) => {
       await ensureBackgroundCheck(ctx, true);
     },
-    // Uninstall cancels only Commerce's DinkusKit key (connect-uninstall-cancels-key-134); the store and the other plugins' keys stay.
-    "plugin:uninstall": async (_event, ctx) => { await cancelKey(ctx); },
-    // The background check settles payments, then brings Orders and Ship up to date. Its passes from
-    // DinkusKit.com and calls to Payments and Ship outlast EmDash's default 5-second hook limit, which
-    // stopped it before Ship, so it gets 25 seconds (inside the sandbox's 30-second wall-time limit).
+    // The background check tidies Commerce's own records; it calls nobody. Its storage calls can outlast EmDash's
+    // default 5-second hook limit on a slow database, so it gets 25 seconds (inside the sandbox's 30-second limit).
     cron: {
       timeout: 25_000,
-      handler: async (event, ctx) => {
-        // A change made at DinkusKit.com reaches checkout within one run (store-connect-checkout-settings-083).
-        if (event.name === COMMERCE_CHECKOUT_WAKES_TASK) {
-          await retryScheduledSales(ctx).catch(() => {});
-          await refreshCheckoutSettings(ctx);
-        }
+      // Money goes first. All of it shares one run's calls: a job that runs out stops, and carries on in a later minute.
+      handler: async (event, full) => {
+        if (event.name !== COMMERCE_CHECKOUT_WAKES_TASK) return;
+        const ctx = metered(full);
+        await installedCheckout.drain(ctx).catch(() => {});
+        await retryScheduledSales(ctx).catch(() => {});
+        // Two products deleted with their page take nearly a whole run, so this comes before what can be done in parts.
+        await finishDeletes(ctx).catch(() => {});
         await installedCheckout.cron(event, ctx);
-        if (event.name === COMMERCE_CHECKOUT_WAKES_TASK) {
-          await syncOrdersWithShip(ctx).catch(() => {});
-          await clearOldLookupGuesses(ctx).catch(() => {});
-          await finishDeletes(ctx).catch(() => {});
-        }
+        await clearOldLookupGuesses(ctx).catch(() => {});
       },
     },
   },
@@ -169,8 +172,6 @@ const plugin: SandboxedPlugin = {
       const page = new URL(route.request.url).searchParams.has("pageId");
       return readPublicCatalogItem(ctx, queryValue(route.request.url, page ? "pageId" : "itemId", "Invalid catalog item query", true)!, page);
     }),
-    // DinkusKit.com reads a waiting Connect's receipt here, on the store's own web address.
-    "store-proof": { public: true, methods: ["GET"], response: "raw", request: { body: "none" }, handler: (route, ctx) => storeProof(route.input, ctx) },
     admin: privatePost("content:edit_any", commerceAdmin),
     // The Dinkus Commerce panel on each Content > Products page.
     "product-panel": privatePost("content:edit_any", productPanel),
@@ -180,21 +181,21 @@ const plugin: SandboxedPlugin = {
     // Agents and the CLI manage products here with an EmDash API token (catalog-api-20261027).
     [CATALOG_API_ROUTE]: privatePost("content:edit_any", catalogApi),
     // Agents and the CLI work orders here with an EmDash API token of an Editor or Administrator.
-    [ORDERS_API_ROUTE]: privatePost("content:edit_any", async (route, ctx) => {
-      const answer = await ordersApi(route, ctx);
-      // Ship hears about a saved change right away, as it does from the Orders page.
-      if ((answer as { result?: string }).result === "saved") await syncOrdersWithShip(ctx).catch(() => {});
-      return answer;
-    }),
+    [ORDERS_API_ROUTE]: privatePost("content:edit_any", ordersApi),
     [GUEST_CHECKOUT_PREPARE_ROUTE]: guestRoute(installedCheckout.prepare),
     [GUEST_CHECKOUT_START_ROUTE]: guestRoute(installedCheckout.start),
     [GUEST_CHECKOUT_CART_ROUTE]: guestRoute(installedCheckout.cart),
-    // The store's own code starts checkout here with the add-ons' answers (commerce-addons-door-20261124); it refuses anyone signed in.
+    // The store's own code starts checkout here with the add-ons' answers (commerce-addons-door-20261124), and gets back the
+    // lock: the frozen payment request it hands Payments.
     [CHECKOUT_ADDONS_ROUTE]: pluginRoute({ public: false, permission: "plugins:manage", methods: ["POST"], request: guestRequest,
-      handler: (route, ctx) => {
-        if (route.user) throw refuse("STORE_ONLY", "Only the store's own code may use this door.", 403);
-        return installedCheckout.start(route as never, ctx, true);
-      } }),
+      handler: storeOnly((route, ctx) => installedCheckout.start(route as never, ctx, true)) }),
+    // The store's own code names the payment account, then attaches the session Payments opened (host-services.ts).
+    [CHECKOUT_HOST_ROUTE]: privatePost("plugins:manage", storeOnly((route, ctx) => bindCheckoutHost(route.input, ctx))),
+    [CHECKOUT_SESSION_ROUTE]: privatePost("plugins:manage", storeOnly((route, ctx) => installedCheckout.session(route.input, ctx))),
+    // Each payment operation Payments signed: the only way an order becomes paid (financial.ts). Two calls stay back for the scheduler.
+    [CHECKOUT_FINANCIAL_ROUTE]: privatePost("plugins:manage", storeOnly((route, ctx) => installedCheckout.financial(route.input, metered(ctx, RUN_CALLS - 2)))),
+    // The store's own code carries waiting orders to Ship's plugin and brings back the labels it bought.
+    [FULFILLMENT_ROUTE]: privatePost("plugins:manage", storeOnly((route, ctx) => fulfillment(route, ctx, shipCatalogLookup(ctx.storage["catalog_items"] as never)))),
     [GUEST_CHECKOUT_READINESS_ROUTE]: publicRead((route, ctx) => installedCheckout.readiness(route, ctx), ["origin"]),
     // The order lookup page: order number plus checkout email, from the store's own server page.
     // The store's courier reads shipped orders here for Reviews (order-shipped-outbox-20261122); it refuses anyone signed in.

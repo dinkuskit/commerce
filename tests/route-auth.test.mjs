@@ -13,7 +13,6 @@ const sandbox = (await import("../dist/sandbox/plugin.mjs")).default;
 const SANDBOX_PUBLIC = [
   "catalog/public GET",
   "catalog/public/item GET",
-  "store-proof GET",
   "checkout/guest/prepare POST",
   "checkout/guest/start POST",
   "checkout/guest/cart POST",

@@ -4,6 +4,7 @@ import type {
   CheckoutContactSnapshot,
   CheckoutPricingSnapshot,
   CheckoutVariantSelectionSnapshot,
+  FinancialSummary,
 } from "../features/checkout/kernel/index.js";
 
 /**
@@ -65,8 +66,14 @@ export interface PaidOrderStatus {
   test: boolean;
 }
 
+/** What an order's money adds up to now. `seq` counts the operations recorded on its cart, so it only grows and an older copy never replaces a newer one. */
+export type OrderFinance = FinancialSummary & { seq: number };
+
 export interface PaidOrderReceiver {
-  receive(order: PaidOrder): Promise<PaidOrderReceipt>;
+  /** `finance`, when known, is kept in the same write as a first copy, so a reversed order is never seen as an ordinary one. */
+  receive(order: PaidOrder, finance?: OrderFinance): Promise<PaidOrderReceipt>;
+  /** Keeps the newest word on the money of an order Orders already has, beside the copy. */
+  finance?(orderId: string, finance: OrderFinance): Promise<void>;
   /** The kept order's current status, or null when Orders holds none. */
   status?(orderId: string): Promise<PaidOrderStatus | null>;
 }

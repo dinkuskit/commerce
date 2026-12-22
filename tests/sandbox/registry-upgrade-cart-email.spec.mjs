@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 // store-emails-plugin-20261122). "old": Commerce 0.8.0 keeps a shopper's cart key, that cart's unpaid checkout, a
 // paid order and a saved catalog setting, in 0.8.0's own shapes. "bridge" and "new": this build on 0.8.0's EmDash,
 // then on this checkout's EmDash, leaves every row as it was, still answers the old cart key, lets that key stop
-// nothing, shows no cart email setting (it lives in Store emails) beside the kept catalog choice, and its 5-minute
+// nothing, shows no cart email setting (it lives in Store emails) beside the kept catalog choice, and its one-minute
 // check sends no email and notes no old cart as left, so no old order or cart becomes courier news.
 const phase = process.env.COMMERCE_UPGRADE_PHASE;
 const CART = "/_emdash/api/plugins/dinkus-commerce/checkout/guest/cart";
@@ -116,7 +116,7 @@ for (const step of ["bridge", "new"]) {
       await expect(page.getByText("Abandoned cart email")).toHaveCount(0);
       await page.waitForTimeout(500);
       await page.screenshot({ path: resolve(process.env.COMMERCE_PROOF_ARTIFACTS, "new-cart-email-settings.png"), fullPage: true });
-      // 5. The 5-minute check runs on the upgraded store, sends no email, and notes no 0.8.0 cart as left (it has no
+      // 5. The one-minute check runs on the upgraded store, sends no email, and notes no 0.8.0 cart as left (it has no
       //    reminder time); no row changes, so the 0.8.0 order gets no paid-news key and is never order.paid news.
       const force = () => database.prepare("UPDATE _emdash_cron_tasks SET next_run_at = '2000-01-01T00:00:00.000Z' WHERE plugin_id = ? AND task_name = 'commerce-checkout-wakes' AND status = 'idle'").run("dinkus-commerce");
       const ran = () => database.prepare("SELECT last_run_at FROM _emdash_cron_tasks WHERE plugin_id = ? AND task_name = 'commerce-checkout-wakes'").get("dinkus-commerce")?.last_run_at ?? null;
@@ -124,7 +124,7 @@ for (const step of ["bridge", "new"]) {
       force();
       await expect.poll(() => { const last = ran(); if (!(last > forcedAt)) force(); return last > forcedAt; }, { timeout: 180000, intervals: [5000] }).toBe(true);
       const mail = (await (await page.request.get("/_emdash/api/dev/emails")).json()).data.items;
-      trace.push({ label: "5-minute check ran", lastRunAt: ran(), emails: mail.length });
+      trace.push({ label: "one-minute check ran", lastRunAt: ran(), emails: mail.length });
       expect(mail).toHaveLength(0);
       expect(rawRows(database, COLLECTIONS)).toEqual(before.rows);
       const indexes = ["checkout_carts%remindAt", "checkout_carts%leftKey", "orders%paidKey"].map((like) =>

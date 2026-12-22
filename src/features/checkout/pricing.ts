@@ -40,7 +40,7 @@ function shippingCharge(config: TrustedShippingConfiguration, goods: bigint): Mo
   if (amount.currency !== "USD" || parseMinorUnits(amount.minor) < 0n) {
     fail("Flat shipping must be non-negative USD");
   }
-  // An amount the owner set at DinkusKit.com waives it (checkout-free-shipping-over-20261027).
+  // An amount the owner set waives it (checkout-free-shipping-over-20261027).
   const over = config.freeOver && normalizeMoney(config.freeOver);
   if (over && (over.currency !== "USD" || parseMinorUnits(over.minor) < 1n)) fail("Invalid shipping configuration");
   return over && goods >= BigInt(over.minor) ? usd(0n) : amount;

@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import { createCheckoutStore } from '../../../dist/features/checkout/index.js';
+import { createCheckoutStore, reconcileCheckout } from '../../../dist/features/checkout/index.js';
 
 export function openStore(path) {
   const db = new DatabaseSync(path);
@@ -96,4 +96,14 @@ export function durableFixture(path) {
     return result(r);
   }, async lookup(r) {return result(r);} };
   return {...f,db,get,insert,store:opened.store};
+}
+
+/**
+ * Stands in for whoever settles payments: runs Commerce's own payment check on one attempt as a settling caller, which
+ * alone may turn a checkout that ended unpaid into an order, and says whether Orders took that order.
+ */
+export async function settlePayment(execution, cartId, attemptId) {
+  const probe = { handoff: 'stored' };
+  const attempt = await reconcileCheckout(execution, cartId, attemptId, probe);
+  return { attempt, handoff: probe.handoff };
 }

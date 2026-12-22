@@ -11,7 +11,7 @@ export {
   loadCatalogItemPrice,
   resolveCatalogItemPrice,
 } from "../price.js";
-export { CatalogError } from "../errors.js";
+export { CatalogError, invalidCatalogInput } from "../errors.js";
 export type { CatalogErrorCode } from "../errors.js";
 export {
   CLERK_DOLLAR_MESSAGE,

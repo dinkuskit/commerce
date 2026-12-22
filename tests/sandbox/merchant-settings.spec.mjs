@@ -97,6 +97,31 @@ test("merchant settings persist independently and reject stale or unauthorized w
   await anonymous.close();
   await reloadSettings();
   await expect(store).toHaveValue("GB");
+  // The shipping rate is the store's own: the page offers no connection to anywhere, and the saved rate survives a reload.
+  await expect(page.getByRole("button", { name: /connect/i })).toHaveCount(0);
+  const rate = Object.fromEntries([["name", "Name"], ["amount", "Flat rate in US dollars (0 ships free)"], ["over", "Free over this amount in US dollars (optional)"]]
+    .map(([key, label]) => [key, page.getByRole("textbox", { name: label, exact: true })]));
+  const saveRate = async () => {
+    const wait = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === "POST");
+    await page.getByRole("button", { name: "Save shipping rate", exact: true }).click();
+    expect((await wait).status()).toBe(200);
+  };
+  await expect(page.getByText("Not set. Shoppers cannot check out products you ship until you save a rate.", { exact: true })).toBeVisible();
+  await rate.name.fill("Standard shipping");
+  await rate.amount.fill("five");
+  await saveRate();
+  await expect(page.getByText("Rate: enter a dollar amount like 5 or 5.50.").first()).toBeVisible();
+  await expect(rate.amount).toHaveValue("five");
+  await rate.amount.fill("5.50");
+  await rate.over.fill("50");
+  await saveRate();
+  await expect(page.getByText("Standard shipping: $5.50, free over $50.00.", { exact: true })).toBeVisible();
+  await reloadSettings();
+  await expect(rate.name).toHaveValue("Standard shipping");
+  await expect(rate.amount).toHaveValue("5.50");
+  await expect(rate.over).toHaveValue("50.00");
+  await expect(store).toHaveValue("GB");
+  await capture("shipping-rate");
   if (process.env.COMMERCE_SETTINGS_CONTROLLED_FAILURE === "1") expect("synthetic controlled failure").toBe("pass");
   // Native and Registry installs show the same Commerce settings page.
   await expect(page.getByRole("switch", { name: "Hide out-of-stock products", exact: true })).toBeVisible();

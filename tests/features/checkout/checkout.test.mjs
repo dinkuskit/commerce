@@ -4,8 +4,8 @@ import test from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startCheckout, reconcileCheckout, reconcilePaymentWakes } from '../../../dist/features/checkout/index.js';
-import { openStore, fixture, cart } from './fixture.mjs';
+import { startCheckout, reconcileCheckout } from '../../../dist/features/checkout/index.js';
+import { openStore, fixture, cart, settlePayment } from './fixture.mjs';
 
 function setup(t,managed=true) {
   const dir=mkdtempSync(join(tmpdir(),'checkout-contract-'));
@@ -315,11 +315,11 @@ async function lateAttemptCart(t) {
   const {
     cartGuestCheckout,
     prepareGuestCheckout,
-    reconcileGuestPaymentWakes,
     startGuestCheckout,
     statusGuestCheckout,
   } = await import('../../../dist/features/checkout/index.js');
   const { remindCarts } = await import('../../../dist/features/checkout/remind.js');
+  const { executionOf } = await import('../../../dist/features/checkout/guest.js');
   const makeCol = () => {
     const map = new Map();
     let rev = 0;
@@ -383,12 +383,12 @@ async function lateAttemptCart(t) {
   const headers = { [prep.capability.header]: prep.capability.capability };
   const savedCart = await cartGuestCheckout(runtime, { lines: [{ catalogItemId: 'one', quantity: 1 }], version: null }, headers);
   assert.equal(savedCart.ok, true);
-  return { cartGuestCheckout, prepareGuestCheckout, reconcileGuestPaymentWakes, startGuestCheckout, statusGuestCheckout, remindCarts, carts, capabilities, stops, payByAttempt, runtime, headers, clock: () => clock };
+  const settle = async attemptId => (await settlePayment(executionOf(runtime), assoc.get(attemptId).cartId, attemptId)).attempt;
+  return { cartGuestCheckout, prepareGuestCheckout, settle, startGuestCheckout, statusGuestCheckout, remindCarts, carts, capabilities, stops, payByAttempt, runtime, headers, clock: () => clock };
 }
 
 test('late payment on an earlier attempt closes cart, surfaces paid status, blocks new attempts, and suppresses reminders',async t => {
-  const { cartGuestCheckout, reconcileGuestPaymentWakes, startGuestCheckout, statusGuestCheckout, remindCarts, carts, capabilities, stops, payByAttempt, runtime, headers, clock: now } = await lateAttemptCart(t);
-  const clock = now();
+  const { cartGuestCheckout, settle, startGuestCheckout, statusGuestCheckout, remindCarts, carts, capabilities, stops, payByAttempt, runtime, headers, clock } = await lateAttemptCart(t);
 
   // Attempt 1 starts and expires unpaid.
   const first = await startGuestCheckout(runtime, withSyntheticCheckoutContact({}), headers);
@@ -402,16 +402,11 @@ test('late payment on an earlier attempt closes cart, surfaces paid status, bloc
   payByAttempt.set('att_2', 'expired-unpaid');
   assert.equal((await statusGuestCheckout(runtime, {}, headers)).checkout.state, 'released-retry');
 
-  // Late payment wake arrives for Attempt 1 -> revives Attempt 1 as paid (paidAfterEnd).
+  // A late payment arrives for Attempt 1 -> revives Attempt 1 as paid (paidAfterEnd).
   payByAttempt.set('att_1', 'paid');
-  const wakes = [{ eventId: 'evt_late_1', attemptId: 'att_1', bindingRef: 'stripe-test-binding', deliveryGeneration: 1, wokeAt: clock }];
-  const wakeRes = await reconcileGuestPaymentWakes(runtime, {
-    async list() { return [...wakes]; },
-    async acknowledge() { wakes.length = 0; return true; },
-  });
-  assert.equal(wakeRes[0].status, 'acknowledged');
-  assert.equal(wakeRes[0].attempt.phase, 'paid');
-  assert.equal(wakeRes[0].attempt.order.paidAfterEnd, true);
+  const late = await settle('att_1');
+  assert.equal(late.phase, 'paid');
+  assert.equal(late.order.paidAfterEnd, true);
 
   // 1. Default status surfaces the paid order (att_1), not released att_2.
   const status = await statusGuestCheckout(runtime, {}, headers);
@@ -436,15 +431,14 @@ test('late payment on an earlier attempt closes cart, surfaces paid status, bloc
   assert.equal(storedRecord.attempts.length, 2);
 
   // 4. Abandoned-cart reminder clears remindAt without emitting leftKey for a paid cart.
-  await remindCarts({ site: { url: 'https://shop.example' }, storage: { checkout_carts: carts, checkout_guest_capabilities: capabilities, cart_email_stops: stops } }, clock + 40_000);
+  await remindCarts({ site: { url: 'https://shop.example' }, storage: { checkout_carts: carts, checkout_guest_capabilities: capabilities, cart_email_stops: stops } }, clock() + 40_000);
   const afterRemind = [...carts.map.values()][0].value;
   assert.equal(afterRemind.remindAt, undefined);
   assert.equal(afterRemind.leftKey, undefined);
 });
 
 test('a cart read still checks the newest attempt after an earlier one was paid late', async t => {
-  const { cartGuestCheckout, reconcileGuestPaymentWakes, startGuestCheckout, statusGuestCheckout, carts, payByAttempt, runtime, headers, clock: now } = await lateAttemptCart(t);
-  const clock = now();
+  const { cartGuestCheckout, settle, startGuestCheckout, statusGuestCheckout, carts, payByAttempt, runtime, headers } = await lateAttemptCart(t);
   await startGuestCheckout(runtime, withSyntheticCheckoutContact({}), headers);
   payByAttempt.set('att_1', 'expired-unpaid');
   assert.equal((await statusGuestCheckout(runtime, {}, headers)).checkout.state, 'released-retry');
@@ -452,11 +446,10 @@ test('a cart read still checks the newest attempt after an earlier one was paid 
   const second = await startGuestCheckout(runtime, withSyntheticCheckoutContact({}), headers);
   assert.equal(second.checkout.attemptId, 'att_2');
   payByAttempt.set('att_1', 'paid');
-  const wakes = [{ eventId: 'evt_late_1', attemptId: 'att_1', bindingRef: 'stripe-test-binding', deliveryGeneration: 1, wokeAt: clock }];
-  await reconcileGuestPaymentWakes(runtime, { async list() { return [...wakes]; }, async acknowledge() { wakes.length = 0; return true; } });
+  await settle('att_1');
   const phases = () => [...carts.map.values()][0].value.attempts.map(attempt => attempt.phase);
   assert.deepEqual(phases(), ['paid', 'paying']);
-  // Attempt 2 then ends unpaid at the provider, and its wake never comes: the cart read is what notices.
+  // Attempt 2 then ends unpaid at the provider, and nobody reports it: the cart read is what notices.
   payByAttempt.set('att_2', 'expired-unpaid');
   const read = await cartGuestCheckout(runtime, {}, headers);
   assert.equal(read.checkout.attemptId, 'att_1');
@@ -542,7 +535,7 @@ test('a sibling that pays during association claim in paying opens no second ses
   assert.equal(f.holds.get(retry.attemptId)?.state, 'released');
 });
 
-test('a paying retry whose ensureSession loses CAS to a late-paid sibling is not marked never-started and still reconciles on payment wake', async t => {
+test('a paying retry whose ensureSession loses CAS to a late-paid sibling is not marked never-started and still settles later', async t => {
   const f = setup(t);
   const associations = new Map();
   f.execution.paymentAssociations = {
@@ -588,26 +581,17 @@ test('a paying retry whose ensureSession loses CAS to a late-paid sibling is not
   assert.equal(storedRetry.phase, 'paying');
   assert.equal(storedRetry.paymentReleaseReason, undefined);
   assert.equal(storedRetry.session, undefined);
-  // A subsequent payment wake for attempt 2 must still query Payments and create its paid order.
+  // Settling attempt 2 later must still ask Payments and create its paid order.
   f.setPayment('paid');
-  const wakes = [{ eventId: 'evt-retry-paid', attemptId: retryId, bindingRef: 'stripe-test-binding', deliveryGeneration: 1, wokeAt: 1005 }];
-  const acknowledged = [];
-  const wakeResults = await reconcilePaymentWakes(f.execution, f.execution.paymentAssociations, {
-    async list() { return [...wakes]; },
-    async acknowledge(wake) { acknowledged.push(wake.eventId); return true; },
-  });
+  const { attempt: settled } = await settlePayment(f.execution, 'guest-cart', retryId);
   assert.equal(retryLookupCalls, 1);
-  assert.equal(wakeResults.length, 1);
-  assert.equal(wakeResults[0].status, 'acknowledged');
-  assert.equal(wakeResults[0].attempt.phase, 'paid');
-  assert.equal(wakeResults[0].attempt.order?.attemptId, retryId);
-  assert.equal(wakeResults[0].attempt.order?.paymentId, `payment-${retryId}`);
-  assert.deepEqual(acknowledged, ['evt-retry-paid']);
+  assert.equal(settled.phase, 'paid');
+  assert.equal(settled.order?.attemptId, retryId);
+  assert.equal(settled.order?.paymentId, `payment-${retryId}`);
 });
 
 test('a cart or status check never settles a pending $0 retry into a duplicate order after an earlier $30 attempt pays late', async t => {
-  const { cartGuestCheckout, reconcileGuestPaymentWakes, startGuestCheckout, statusGuestCheckout, carts, payByAttempt, runtime, headers, clock: now } = await lateAttemptCart(t);
-  const clock = now();
+  const { cartGuestCheckout, settle, startGuestCheckout, statusGuestCheckout, carts, payByAttempt, runtime, headers } = await lateAttemptCart(t);
   const receivedOrders = [];
   runtime.paidOrders = {
     async receive(order) {
@@ -626,7 +610,7 @@ test('a cart or status check never settles a pending $0 retry into a duplicate o
   payByAttempt.set('att_1', 'expired-unpaid');
   assert.equal((await statusGuestCheckout(runtime, {}, headers)).checkout.state, 'released-retry');
 
-  // Inject a pending $0 retry (att_2, phase: 'paying') alongside released att_1 before att_1's late payment wake arrives.
+  // Inject a pending $0 retry (att_2, phase: 'paying') alongside released att_1 before att_1's late payment arrives.
   const [cartId, entry] = [...carts.map.entries()][0];
   const zeroRetry = {
     attemptId: 'att_2',
@@ -643,16 +627,11 @@ test('a cart or status check never settles a pending $0 retry into a duplicate o
   };
   entry.value.attempts.push(zeroRetry);
 
-  // Late payment wake revives Attempt 1 as paid ($30).
+  // The late payment revives Attempt 1 as paid ($30).
   payByAttempt.set('att_1', 'paid');
-  const wakes = [{ eventId: 'evt_late_30', attemptId: 'att_1', bindingRef: 'stripe-test-binding', deliveryGeneration: 1, wokeAt: clock }];
-  const wakeRes = await reconcileGuestPaymentWakes(runtime, {
-    async list() { return [...wakes]; },
-    async acknowledge() { wakes.length = 0; return true; },
-  });
-  assert.equal(wakeRes[0].status, 'acknowledged');
-  assert.equal(wakeRes[0].attempt.phase, 'paid');
-  assert.equal(wakeRes[0].attempt.order.total.minor, '3000');
+  const late = await settle('att_1');
+  assert.equal(late.phase, 'paid');
+  assert.equal(late.order.total.minor, '3000');
   assert.equal(receivedOrders.length, 1);
 
   // Cart read (which runs read-only reconcileCheckout on newest attempt att_2) must NOT complete att_2 as a duplicate $0 order.

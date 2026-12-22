@@ -5,10 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   reconcileCheckout,
-  reconcilePaymentWakes,
   startCheckout,
 } from '../../../dist/features/checkout/index.js';
-import { cart, fixture, openStore, withSyntheticCheckoutContact } from './fixture.mjs';
+import { cart, fixture, openStore, settlePayment, withSyntheticCheckoutContact } from './fixture.mjs';
 
 function receiver(fail = false) {
   const received = [];
@@ -61,8 +60,8 @@ test('unpaid attempts hand nothing to Orders', async () => {
   assert.equal(orders.received.length, 0);
 });
 
-test('payment wake is retained until paid-order handoff durably succeeds and never acks conflict', async () => {
-  const { store } = openStore(join(mkdtempSync(join(tmpdir(), 'handoff-wake-')), 'db'));
+test('a settling caller learns whether Orders took the paid order, so it can ask again until it did', async () => {
+  const { store } = openStore(join(mkdtempSync(join(tmpdir(), 'handoff-settle-')), 'db'));
   const f = fixture(store, false);
   let mode = 'throw';
   const received = [];
@@ -75,26 +74,12 @@ test('payment wake is retained until paid-order handoff durably succeeds and nev
     },
   };
   const attempt = await startCheckout(f.execution, 'cart', withSyntheticCheckoutContact(cart));
-  const wake = { eventId: 'evt-handoff', attemptId: attempt.attemptId, bindingRef: attempt.payment.bindingRef, deliveryGeneration: 1, wokeAt: 2000 };
-  const associations = { get: async () => ({ attemptId: attempt.attemptId, cartId: 'cart', bindingRef: attempt.payment.bindingRef }) };
-  let acks = 0;
-  const wakes = { list: async () => [wake], acknowledge: async () => { acks++; return true; } };
-
   f.setPayment('paid');
-  const first = await reconcilePaymentWakes(f.execution, associations, wakes);
-  assert.deepEqual(first, [{ wake, status: 'retained', reason: 'unavailable' }]);
-  assert.equal(acks, 0);
-  assert.equal(received.length, 0);
-
+  assert.deepEqual([(await settlePayment(f.execution, 'cart', attempt.attemptId)).handoff, received.length], ['unavailable', 0]);
   mode = 'conflict';
-  const second = await reconcilePaymentWakes(f.execution, associations, wakes);
-  assert.deepEqual(second, [{ wake, status: 'retained', reason: 'mismatch' }]);
-  assert.equal(acks, 0);
-
+  assert.deepEqual([(await settlePayment(f.execution, 'cart', attempt.attemptId)).handoff, received.length], ['conflict', 0]);
   mode = 'ok';
-  const third = await reconcilePaymentWakes(f.execution, associations, wakes);
-  assert.equal(third[0].status, 'acknowledged');
-  assert.equal(acks, 1);
+  assert.equal((await settlePayment(f.execution, 'cart', attempt.attemptId)).handoff, 'stored');
   assert.equal(received.length, 1);
   assert.equal(received[0].orderId, `order:${attempt.attemptId}`);
 });
@@ -114,42 +99,18 @@ test('a payment Payments confirms after the checkout ended unpaid makes the orde
   assert.equal((await reconcileCheckout(f.execution, 'cart', attempt.attemptId)).phase, 'released');
   assert.equal(received.length, 0);
 
-  const wake = { eventId: 'evt-late-paid', attemptId: attempt.attemptId, bindingRef: attempt.payment.bindingRef, deliveryGeneration: 1, wokeAt: 3000 };
-  const associations = { get: async () => ({ attemptId: attempt.attemptId, cartId: 'cart', bindingRef: attempt.payment.bindingRef }) };
-  let acks = 0;
-  const wakes = { list: async () => [wake], acknowledge: async () => { acks++; return true; } };
-
-  // While Payments cannot answer, the wake stays.
+  // While Payments cannot answer, nothing changes.
   f.setPayment('unknown');
-  assert.deepEqual(await reconcilePaymentWakes(f.execution, associations, wakes), [{ wake, status: 'retained', reason: 'unknown' }]);
-  assert.equal(acks, 0);
+  assert.equal((await settlePayment(f.execution, 'cart', attempt.attemptId)).attempt.phase, 'released');
+  assert.equal(received.length, 0);
 
-  // A confirmed payment makes the order from what was frozen at checkout, and only then is the wake acknowledged.
+  // A confirmed payment makes the order from what was frozen at checkout.
   f.setPayment('paid');
-  const made = await reconcilePaymentWakes(f.execution, associations, wakes);
-  assert.equal(made[0].status, 'acknowledged');
-  assert.equal(made[0].attempt.phase, 'paid');
-  assert.equal(acks, 1);
+  assert.equal((await settlePayment(f.execution, 'cart', attempt.attemptId)).attempt.phase, 'paid');
   assert.equal(received.length, 1);
   assert.equal(received[0].orderId, `order:${attempt.attemptId}`);
   assert.equal(received[0].paidAfterEnd, true);
   assert.deepEqual(received[0].total, attempt.payment.total);
-});
-
-test('a wake for a checkout that ended unpaid is acknowledged once Payments still answers unpaid', async () => {
-  const { store } = openStore(join(mkdtempSync(join(tmpdir(), 'released-unpaid-')), 'db'));
-  const f = fixture(store, false);
-  const attempt = await startCheckout(f.execution, 'cart', withSyntheticCheckoutContact(cart));
-  f.setPayment('expired-unpaid');
-  assert.equal((await reconcileCheckout(f.execution, 'cart', attempt.attemptId)).phase, 'released');
-  const wake = { eventId: 'evt-unpaid', attemptId: attempt.attemptId, bindingRef: attempt.payment.bindingRef, deliveryGeneration: 1, wokeAt: 3000 };
-  const associations = { get: async () => ({ attemptId: attempt.attemptId, cartId: 'cart', bindingRef: attempt.payment.bindingRef }) };
-  let acks = 0;
-  const wakes = { list: async () => [wake], acknowledge: async () => { acks++; return true; } };
-  const acked = await reconcilePaymentWakes(f.execution, associations, wakes);
-  assert.equal(acked[0].status, 'acknowledged');
-  assert.equal(acked[0].attempt.phase, 'released');
-  assert.equal(acks, 1);
 });
 
 // A released checkout exactly as Commerce main 1771912 (before this change) stored it.
@@ -165,11 +126,7 @@ test('a checkout stored before this change that ended unpaid still loads, and a 
   f.execution.paidOrders = { async receive(order) { received.push(structuredClone(order)); return 'stored'; } };
   f.setPayment('paid');
   assert.equal((await reconcileCheckout(f.execution, 'cart', stored.attemptId)).phase, 'released');
-  const wake = { eventId: 'evt-stored', attemptId: stored.attemptId, bindingRef: stored.payment.bindingRef, deliveryGeneration: 1, wokeAt: 3000 };
-  const associations = { get: async () => ({ attemptId: stored.attemptId, cartId: 'cart', bindingRef: stored.payment.bindingRef }) };
-  const [made] = await reconcilePaymentWakes(f.execution, associations, { list: async () => [wake], acknowledge: async () => true });
-  assert.equal(made.status, 'acknowledged');
-  assert.equal(made.attempt.phase, 'paid');
+  assert.equal((await settlePayment(f.execution, 'cart', stored.attemptId)).attempt.phase, 'paid');
   assert.equal(received.length, 1);
   assert.equal(received[0].paidAfterEnd, true);
   assert.deepEqual(received[0].total, stored.payment.total);

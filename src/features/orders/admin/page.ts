@@ -15,10 +15,6 @@ export interface OrdersServices {
   paidOrders?: () => Promise<readonly PaidOrder[]>;
   /** The store's shipping countries, which a corrected address must go to. */
   shippingCountries?: () => Promise<readonly string[]>;
-  /** Brings Orders and Ship up to date; absent when the store has no Ship service. */
-  ship?: () => Promise<void>;
-  /** Ship's label page for one order; undefined when the store has no Ship service. */
-  labelPage?: (orderId: string) => Promise<string | undefined>;
 }
 
 export function ordersInteraction(input: unknown): boolean {
@@ -30,7 +26,7 @@ export function ordersInteraction(input: unknown): boolean {
 // What each owner change reports once saved, or when the order moved on since the owner opened it.
 const OUTCOMES: Record<string, [string, string, string, string]> = {
   save: ['Address saved', 'Orders uses the corrected address from now on.', 'Address not saved', 'Check the address and try again.'],
-  complete: ['Order completed', 'The order shows Completed. Ship, when connected, emails the shopper.', 'Order not completed', 'Check the order and try again.'],
+  complete: ['Order completed', 'The order shows Completed. Store emails, when installed, sends the shipping email.', 'Order not completed', 'Check the order and try again.'],
   reopen: ['Moved back to Processing', 'You can correct the address or complete the order again.', 'Order not changed', 'Check the order and try again.'],
 };
 
@@ -94,9 +90,7 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
       selected = decodeURIComponent(input.action_id.slice(12));
       if (!selected || selected.length > 1024) throw new Error('Invalid order');
     } else throw new Error('Invalid interaction');
-    // Labels bought in Ship complete their orders, and Ship gets each change, when the page opens and after a saved change.
-    if (input.type === 'page_load' || saved === 'saved') await services.ship?.().catch(() => {});
-    // One order is read by id. The list page is not rebuilt, and Ship is not asked again here: a saved change already synced above.
+    // One order is read by id, without rebuilding the list page. A saved change waits for Ship in its own row (fulfillment.ts).
     // Orders kept before numbering have no paidKey, so this visit still numbers that fixed set, oldest payment first.
     // One kept with a paidKey and no number is numbered directly alongside that set, without reading a list page.
     if (selected !== undefined) {
@@ -115,7 +109,7 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
       if (form && record && !record.completed && (form === completeForm || (services.shippingCountries && deliveryOf(record)))) return form(record, saved && (form === addressForm
         ? 'Fill in every required field and use a country this store ships to.'
         : 'Carrier and tracking number must each be 64 characters or fewer.'), typed);
-      const view = ordersView({ status: 'available', orders: record ? [record] : [] }, selected, await services.labelPage?.(selected).catch(() => undefined));
+      const view = ordersView({ status: 'available', orders: record ? [record] : [] }, selected);
       const [done, doneText, refused, refusedText] = OUTCOMES[kind] ?? [];
       if (saved) view.blocks.splice(2, 0, saved === 'saved'
         ? bannerBlock('default', done, doneText)
