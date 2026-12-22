@@ -10,9 +10,14 @@ Locks: `catalog-one-product-screen-20261023`, `catalog-products-page-removed-202
 `emdash-plugin.jsonc` declares one editor panel, `product`, on the `products`
 collection. It is titled "Dinkus Commerce" and served by the private `product-panel` route
 (`content:edit_any`, POST). To name a new product the panel reads the saved
-page's `title` with `content:read`, refusing a page with no saved title, and it
-never changes the page. On a collection with revisions that is the title the
-page was created with or last published under; publishing sends the current one.
+page's `title` with `content:read`, and it never changes the page. On a
+collection with revisions that is the title the page was created with or last
+published under; publishing sends the current one. When that title is empty the
+form adds a "Product name" field and the Save uses it, so a page created
+untitled gets its product before it is published; a Save with neither is
+refused. A page with a title has no such field, and its title wins over any
+name submitted. Reading the saved draft itself would need the
+`content:revisions:read` capability.
 The panel declares no `draft` access: `admin.editor-draft:read` together with
 `network:request` makes EmDash warn that unsaved content may leave the site.
 Commerce holds the link between a page and its product
@@ -29,15 +34,15 @@ product field, so there is nothing on the page to type into or save.
   `products create` finds or makes the page first.
 - That Save calls `createProductForPage`, the one kernel function the panel,
   the catalog API's `create` and the CLI all use: it checks the weight first,
-  makes the product named from the page title (the SKU typed, or one made from
-  the title), claims the page in `product_pages`, then saves the price and
-  stock status and the weight. The product starts as a Draft (`offSale: true`)
-  in its first write, so a stop before linking never leaves it on the shop,
-  and a retry with the same create command finds that same Draft and saves the
-  price again. A price Commerce refuses (a typo, or Sale above Regular) leaves
-  the Draft made and linked and comes back with the reason and the typing in
-  the Pricing & stock form, so the owner fixes it there. Nothing waits on the
-  page's Save.
+  makes the product named from the page title, or from the form's Product name
+  when the page has none (the SKU typed, or one made from that name), claims
+  the page in `product_pages`, then saves the price and stock status and the
+  weight. The product starts as a Draft (`offSale: true`) in its first write,
+  so a stop before linking never leaves it on the shop, and a retry with the
+  same create command finds that same Draft and saves the price again. A price
+  Commerce refuses (a typo, or Sale above Regular) leaves the Draft made and
+  linked and comes back with the reason and the typing in the Pricing & stock
+  form, so the owner fixes it there. Nothing waits on the page's Save.
 - A linked page shows a status grid (Status, SKU and Name, which comes from the
   page title, `catalog-page-title-is-name-20261026`), then cards drawn as Block
   Kit accordions, like a Shopify product form (`catalog-panel-cards-20261031`):

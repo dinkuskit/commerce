@@ -56,6 +56,7 @@ test('the panel refuses to run outside a product page editor', async () => {
 
 test('an unlinked page opens on the price form whose Save makes the product: every product is made for its page', async () => {
   const { ctx } = await shop();
+  savePage(ctx, 'Tee');
   const out = await panel({ type: 'panel_load' }, ctx);
   assert.equal(validateBlockResponse(out).valid, true);
   const form = out.blocks.find((block) => block.type === 'form');
@@ -125,7 +126,7 @@ test('a blank page title is refused without minting a NEW-PRODUCT SKU, while an 
     ctx.content = content;
     const refused = await panel({ type: 'form_submit', action_id: action, values: { regular: '', sale: '', sku: '', stockStatus: 'in-stock', physical: true }, draft: { fields: { title: 'Unsaved title' } } }, ctx);
     assert.equal(refused.toast?.type, 'error');
-    assert.equal(refused.toast?.message, 'Save the page with a title before saving the product.');
+    assert.equal(refused.toast?.message, 'Enter a product name.');
     assert.equal(validateBlockResponse(refused).valid, true);
     assert.match(texts(refused.blocks), new RegExp('"action_id":"' + action + '"'), 'refused form keeps its create command');
     assert.equal(catalog.records.size, 1, 'no NEW-PRODUCT item is created');
@@ -144,6 +145,24 @@ test('a blank page title is refused without minting a NEW-PRODUCT SKU, while an 
   assert.equal(made.offSale, true);
   assert.match(made.sku, /^LINEN-SHIRT-/);
   assert.equal(await ctx.storage.catalog_prices.get(id), null);
+});
+
+test('a page read that fails keeps the product name typed for an untitled page', async () => {
+  const { ctx, catalog } = await shop();
+  ctx.content = { get: async () => { throw new Error('read hiccup'); } };
+  const failed = await panel({ type: 'form_submit', action_id: 'sell', values: { name: 'Linen shirt', sku: '' } }, ctx);
+  assert.equal(failed.toast?.type, 'error');
+  assert.equal(validateBlockResponse(failed).valid, true);
+  assert.equal(failed.blocks.find((block) => block.type === 'form').fields.find((field) => field.action_id === 'name')?.initial_value, 'Linen shirt');
+  assert.equal(catalog.records.size, 1, 'nothing is made');
+});
+
+test('a refused SKU keeps the product name typed for an untitled page', async () => {
+  const { ctx } = await shop();
+  savePage(ctx, '');
+  const refused = await panel({ type: 'form_submit', action_id: 'sell', values: { name: 'Linen shirt', sku: 'MUG' } }, ctx);
+  assert.equal(refused.toast?.type, 'error');
+  assert.equal(refused.blocks.find((block) => block.type === 'form').fields.find((field) => field.action_id === 'name')?.initial_value, 'Linen shirt');
 });
 
 test('a retried first Save resumes the product its first try made', async () => {
