@@ -6,4 +6,4 @@ and everything else is `minor`; `major` is rejected until the 1.0.0 gate.
 Docs, tests, and CI-only pull requests use an empty changeset
 (`npx changeset --empty`).
 
-See [RELEASING.md](../RELEASING.md) for the full release flow.
+See [docs/RELEASING.md](../docs/RELEASING.md) for the full release flow.

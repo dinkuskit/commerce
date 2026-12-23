@@ -76,7 +76,7 @@ plugin entry (`createPlugin` and `dinkusCommerce` are removed; breaking for a
 site that mounted them, which installs the Registry build instead), and the
 pending changes in [`.changeset/`](.changeset/). They reach stores through the
 next beta and then a final release, each on the owner's go; see
-[RELEASING.md](RELEASING.md). Older release records are in
+[docs/RELEASING.md](docs/RELEASING.md). Older release records are in
 [docs/implementation/releases.md](docs/implementation/releases.md).
 
 Development and the private package's runtime peer are pinned to exact
