@@ -23,15 +23,19 @@ const selectorVersion = selectorAt > 0 ? selector.slice(selectorAt + 1) : '';
 // real slug; any other pairing is refused so a beta can never become
 // the stable package's latest version.
 const beta = selectorSlug === `${manifest.slug}${BETA_SLUG_SUFFIX}`;
+const effectiveVersion = pkg.version;
 if (
-  pkg.version !== manifest.version ||
-  selectorVersion !== manifest.version ||
+  typeof effectiveVersion !== 'string' ||
+  !effectiveVersion ||
+  (manifest.version !== undefined && pkg.version !== manifest.version) ||
+  selectorVersion !== effectiveVersion ||
   (!beta && selectorSlug !== manifest.slug) ||
-  beta !== isPrereleaseVersion(manifest.version)
+  beta !== isPrereleaseVersion(effectiveVersion)
 ) {
   throw new Error('Release selector must match the package and plugin version (prereleases use the beta slug)');
 }
 const effectiveManifest = beta ? betaManifest(manifest) : manifest;
+const mediaManifest = { ...effectiveManifest, version: effectiveVersion };
 const staged = resolve(root, '.tmp/sandbox-source');
 if (await readFile(join(staged, 'emdash-plugin.jsonc'), 'utf8') !== manifestSource ||
     await readFile(join(staged, 'package.json'), 'utf8') !== packageSource) {
@@ -60,8 +64,8 @@ try {
     const separator = line.indexOf('=');
     return [line.slice(0, separator), line.slice(separator + 1)];
   }));
-  const bundle = `.emdash-release/${effectiveManifest.slug}-${manifest.version}.tar.gz`;
-  if (fields['package-slug'] !== effectiveManifest.slug || fields.version !== manifest.version ||
+  const bundle = `.emdash-release/${effectiveManifest.slug}-${effectiveVersion}.tar.gz`;
+  if (fields['package-slug'] !== effectiveManifest.slug || fields.version !== effectiveVersion ||
       fields['publisher-did'] !== manifest.publisher || fields['plugin-directory'] !== '.' ||
       fields['bundle-file'] !== bundle) {
     throw new Error('Official release preparation returned unexpected metadata');
@@ -69,7 +73,7 @@ try {
   const output = resolve(root, '.emdash-release', basename(bundle));
   await mkdir(resolve(root, '.emdash-release'), { recursive: true });
   await copyFile(join(directory, bundle), output);
-  await writeFile(resolve(root, '.emdash-release/emdash-plugin.jsonc'), `${JSON.stringify(effectiveManifest, null, 2)}\n`);
+  await writeFile(resolve(root, '.emdash-release/emdash-plugin.jsonc'), `${JSON.stringify(mediaManifest, null, 2)}\n`);
   fields['bundle-file'] = output;
   if (Object.values(fields).some(value => /[\r\n]/.test(value))) throw new Error('Invalid release output');
   if (process.env.GITHUB_OUTPUT) {

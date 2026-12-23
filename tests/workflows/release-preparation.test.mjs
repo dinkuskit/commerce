@@ -12,16 +12,18 @@ import { stageRegistryListing } from '../../scripts/stage-registry-listing.mjs';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const script = join(root, 'scripts/prepare-emdash-release.mjs');
 const manifest = JSON.parse(await readFile(join(root, 'emdash-plugin.jsonc'), 'utf8'));
+const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 // main is stable or in Changesets pre mode, and the Changesets release PR
 // carries a prerelease version. Exercise both release shapes from the same
 // prebundle so neither one depends on which branch the suite runs on.
-const stableVersion = manifest.version.split('-')[0];
+const currentVersion = pkg.version;
+const stableVersion = currentVersion.split('-')[0];
 const releases = [
   { kind: 'stable', version: stableVersion, slug: manifest.slug },
   { kind: 'beta', version: `${stableVersion}-beta.0`, slug: `${manifest.slug}${BETA_SLUG_SUFFIX}` },
 ];
 
-async function fixture(t, version = manifest.version) {
+async function fixture(t, version = currentVersion) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'commerce-release-test-')));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(join(directory, '.tmp/sandbox-source/src'), { recursive: true });
@@ -29,7 +31,7 @@ async function fixture(t, version = manifest.version) {
   // Raw source must never be selected by the release preparation path.
   await writeFile(join(directory, 'src/plugin.ts'), 'throw new Error("raw source selected");\n');
   for (const name of ['package.json', 'emdash-plugin.jsonc']) {
-    if (version === manifest.version) {
+    if (name === 'emdash-plugin.jsonc' || version === currentVersion) {
       await copyFile(join(root, name), join(directory, name));
       await copyFile(join(root, '.tmp/sandbox-source', name), join(directory, '.tmp/sandbox-source', name));
     } else {
@@ -90,6 +92,15 @@ for (const release of releases) {
 test('release preparation refuses a selector that does not match the package', async t => {
   const f = await fixture(t);
   assert.throws(() => f.run(`${manifest.slug}@9.9.9`), /Release selector must match/);
+  await assert.rejects(readFile(f.output), { code: 'ENOENT' });
+});
+
+test('release preparation refuses an explicit mismatched plugin manifest version', async t => {
+  const f = await fixture(t, `${stableVersion}-beta.0`);
+  const mismatched = `${JSON.stringify({ ...manifest, version: '0.0.1' }, null, 2)}\n`;
+  await writeFile(join(f.directory, 'emdash-plugin.jsonc'), mismatched);
+  await writeFile(join(f.directory, '.tmp/sandbox-source/emdash-plugin.jsonc'), mismatched);
+  assert.throws(() => f.run(), /Release selector must match/);
   await assert.rejects(readFile(f.output), { code: 'ENOENT' });
 });
 
