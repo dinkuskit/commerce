@@ -416,7 +416,8 @@ export function verifyVersionOnlyPluginManifest({ version, betaManifestText, rel
   }
 
   const releaseManifest = releaseRes.value;
-  if (releaseManifest.version !== version) {
+  const hasReleaseVersion = Object.prototype.hasOwnProperty.call(releaseManifest, "version");
+  if (hasReleaseVersion && releaseManifest.version !== version) {
     return {
       ok: false,
       code: "unapproved_plugin_manifest_change",
@@ -424,7 +425,12 @@ export function verifyVersionOnlyPluginManifest({ version, betaManifestText, rel
     };
   }
 
-  const normalizedBetaManifest = { ...betaRes.value, version };
+  const normalizedBetaManifest = { ...betaRes.value };
+  if (hasReleaseVersion) {
+    normalizedBetaManifest.version = version;
+  } else {
+    delete normalizedBetaManifest.version;
+  }
   if (canonicalizeJson(normalizedBetaManifest) !== canonicalizeJson(releaseManifest)) {
     const changedKeys = diffTopLevelObjectKeys(normalizedBetaManifest, releaseManifest);
     return {
