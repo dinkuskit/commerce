@@ -48,13 +48,13 @@ test("changeset audit allows 0.x bumps and empty changesets only", () => {
 	assert.match(audit("no frontmatter")[0], /missing frontmatter/);
 });
 
-test("version sync rewrites only the plugin manifest version", () => {
+test("version sync rewrites only an explicit plugin manifest version", () => {
 	const source = '{\n  "slug": "dinkus-commerce",\n  "version": "0.2.0"\n}\n';
 	assert.equal(
 		syncPluginVersion(source, "0.3.0-beta.1"),
 		'{\n  "slug": "dinkus-commerce",\n  "version": "0.3.0-beta.1"\n}\n',
 	);
-	assert.throws(() => syncPluginVersion("{}", "0.3.0"), /no "version" field/);
+	assert.equal(syncPluginVersion("{}", "0.3.0"), "{}");
 });
 
 test("release workflow carries Cut beta, Add fix to beta and Promote, tags merged release PRs on their branch, and publishes from tags", async () => {
