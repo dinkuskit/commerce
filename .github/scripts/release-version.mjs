@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 export function syncPluginVersion(manifestSource, version) {
 	const pattern = /"version":\s*"[^"]*"/;
 	if (!pattern.test(manifestSource)) {
-		throw new Error('emdash-plugin.jsonc has no "version" field to sync');
+		return manifestSource;
 	}
 	return manifestSource.replace(pattern, `"version": "${version}"`);
 }
