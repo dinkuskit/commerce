@@ -226,9 +226,9 @@ first), `invalid` (carrier or tracking over 64 characters or with a line break;
 for `address`, a missing or too-long line, an order with no delivery address,
 or a country outside the store's shipping countries) or `not_found`; `order` is
 the order as it now stands. Commerce
-sends no email either way. When the store has Ship's hosted service, a saved
-change goes to Ship right away, and Ship emails the shopper when the order
-becomes Completed ([Orders and Ship](implementation/registry-ship-sync.md)).
+sends no email either way; with the Store emails plugin, a completed order's
+shopper gets the shipping email. With Ship, a saved change waits for the store's
+next minute to reach it ([handoffs](contracts/commerce-handoffs.md)).
 
 - `orders list` prints one page and, when more exist, an opaque keyset cursor
   (`nextCursor`, falling back to `next` on older stores) for `--cursor`;

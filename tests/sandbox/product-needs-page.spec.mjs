@@ -96,3 +96,44 @@ test("every product is made for its page: catalog API, CLI, panel and settings",
     database.close();
   }
 });
+
+test("a page created untitled, then titled in the editor, gets its product before it is published", async ({ page, request }) => {
+  expect((await request.get("/_emdash/api/setup/dev-bypass")).status()).toBe(200);
+  await page.goto("/_emdash/api/auth/dev-bypass?redirect=/_emdash/admin/plugins/dinkus-commerce/settings");
+  const started = page.getByRole("button", { name: "Get Started" });
+  await started.or(page.getByRole("heading", { name: "Commerce settings" })).first().waitFor({ state: "visible", timeout: 60000 });
+  if (await started.isVisible()) await started.click();
+  await ensureProductsCollection(page.request);
+  // Products keep drafts and revisions here, as the Template Store's do; the other journeys get their setting back.
+  const collection = "/_emdash/api/schema/collections/products";
+  const supports = async (value) => { const set = await page.request.put(collection, { headers, data: { supports: value } }); expect(set.ok(), await set.text()).toBe(true); };
+  const read = (await (await page.request.get(collection, { headers })).json()).data;
+  const before = (read.item ?? read).supports ?? [];
+  await supports(["drafts", "revisions"]);
+  try {
+    const { id, panel, endpoint } = await openProductPage(page, "");
+    const name = panel.getByRole("textbox", { name: "Product name", exact: true });
+    await expect(name).toBeVisible();
+    await panel.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(panel.getByText("Enter a product name.", { exact: true }).first()).toBeVisible();
+
+    // The editor saves the title itself, then opens the panel again for the page's new version.
+    const saved = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().split("?")[0].endsWith("/content/products/" + id));
+    const reopened = page.waitForResponse((r) => r.url().split("?")[0].endsWith(endpoint) && r.request().postDataJSON()?.type === "panel_load");
+    await page.getByRole("main").getByRole("textbox", { name: "Title (optional)", exact: true }).fill("Linen shirt");
+    expect((await saved).ok()).toBe(true);
+    await reopened;
+
+    await expect(panel.getByText("Enter a product name.", { exact: true })).toHaveCount(0);
+    await name.fill("Linen shirt");
+    await panel.getByRole("textbox", { name: "Regular", exact: true }).fill("48");
+    await panel.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(panel.getByText("Draft: publish to sell it", { exact: true })).toBeVisible();
+    await expect(panel.getByText("Linen shirt", { exact: true })).toBeVisible();
+    await page.screenshot({ path: process.env.COMMERCE_PROOF_ARTIFACTS + "/untitled-page-recovered.png", animations: "disabled", fullPage: true });
+    const entry = (await (await page.request.get("/_emdash/api/content/products/" + id, { headers })).json()).data;
+    expect((entry.item ?? entry).status).toBe("draft");
+  } finally {
+    await supports(before);
+  }
+});

@@ -1,5 +1,5 @@
 // commerce-cart-key-expiry-20261125 through the installed plugin: the compiled Registry backend in workerd, EmDash's
-// real storage bridge, its routes as the store's pages call them, and its 5-minute background check.
+// real storage bridge, its routes as the store's pages call them, and its one-minute background check.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runtimeFixture } from '../features/checkout/registry-runtime.mjs';
@@ -35,11 +35,11 @@ test('installed routes: a live key reads its checkout; once the cart is past its
 
   // A key the check has not reached yet is refused all the same, and Payments is never asked.
   await keys.put(keyId, key);
-  const transport = state.counts.transport;
+  const requests = state.requests.length;
   const read = await state.invoke('checkout/guest/cart', {}, token);
   const again = await state.invoke('checkout/guest/start', { contact: basket.contact }, token);
   assert.equal(read.error?.code, 'CAPABILITY_DENIED', JSON.stringify(read));
   assert.equal(again.error?.code, 'CAPABILITY_DENIED', JSON.stringify(again));
-  assert.equal(state.counts.transport, transport);
-  t.diagnostic(`expired key: cart=${read.error.code} start=${again.error.code} payments calls=${state.counts.transport - transport}`);
+  assert.equal(state.requests.length, requests);
+  t.diagnostic(`expired key: cart=${read.error.code} start=${again.error.code} payments calls=${state.requests.length - requests}`);
 });

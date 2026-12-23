@@ -30,8 +30,6 @@ test('detail reads stay bounded as the modern history grows, and later pages sti
       assert.equal(detail.recordsRead, 1);
       assert.equal(detail.recordsValidated, 1);
       assert.equal(detail.recordsSorted, 0);
-      assert.equal(detail.ship, 0);
-      assert.equal(detail.labels, 1);
       assert.deepEqual(detail.shapes, ['{"paidKey":null} paidKey desc']);
     }
     const first = row(measured, 'modern', n, 'first-page', 'warm');
@@ -40,16 +38,12 @@ test('detail reads stay bounded as the modern history grows, and later pages sti
     assert.equal(first.gets, 0);
     assert.equal(first.recordsRead, n === 25 ? 25 : 100);
     assert.equal(first.recordsValidated, 25);
-    assert.equal(first.ship, 1);
-    assert.equal(first.labels, 0);
     const later = row(measured, 'modern', n, 'later-page', 'warm');
-    assert.equal(later.ship, 0);
     assert.equal(later.recordsValidated, n);
     assert.equal(later.queries, Math.ceil(n / 100) + 1);
     assert.equal(later.recordsRead, n);
   }
   assert.equal(row(measured, 'modern', 1000, 'full-traversal', 'warm').queries, 260);
-  assert.equal(row(measured, 'modern', 1000, 'full-traversal', 'warm').ship, 1);
   assert.equal(row(measured, 'modern', 1000, 'pageOrders-first', 'warm').recordsValidated, 25);
   assert.equal(row(measured, 'modern', 1000, 'pageOrders-first', 'warm').recordsRead, 100);
   assert.equal(row(measured, 'modern', 1000, 'pageOrders-later', 'warm').recordsValidated, 1000);
@@ -64,7 +58,6 @@ test('detail reads stay bounded as the modern history grows, and later pages sti
     assert.equal(warm.writes, 0);
     assert.equal(warm.recordsRead, n + 1);
     assert.equal(warm.recordsValidated, n + 1);
-    assert.equal(warm.ship, 0);
     assert.ok(warm.shapes.every((shape) => shape.startsWith('{"paidKey":null}')));
     const cold = row(measured, 'legacy', n, 'detail', 'cold');
     assert.equal(cold.writes, n);
@@ -78,13 +71,12 @@ test('detail reads stay bounded as the modern history grows, and later pages sti
   assert.equal(mixed.queries, 1);
   assert.equal(mixed.recordsRead, 101);
   assert.equal(mixed.recordsValidated, 101);
-  assert.equal(mixed.ship, 0);
   assert.equal(row(measured, 'mixed', 1000, 'detail', 'cold').writes, 100);
 });
 
 test('the bench index lists paidKey order the same way the orders stand-in does', async () => {
   const memory = ordersMemory();
-  const stats = { queries: 0, counts: 0, gets: 0, writes: 0, recordsRead: 0, recordsValidated: 0, recordsSorted: 0, ship: 0, labels: 0, shapes: [] };
+  const stats = { queries: 0, counts: 0, gets: 0, writes: 0, recordsRead: 0, recordsValidated: 0, recordsSorted: 0, shapes: [] };
   const indexed = createOrders(stats);
   for (let index = 1; index <= 40; index += 1) {
     const record = historyRecord('mixed', index);
@@ -134,7 +126,7 @@ test('a malformed order on another page does not hide a valid order, and the ope
   assert.match(JSON.stringify(await ordersBlocks(open('order-00004'), { storage: { orders: legacy, order_numbers: legacyNumbers } })), /Orders unavailable/);
 });
 
-test('opening one order numbers the pre-paidKey set oldest first and does not ask Ship', async () => {
+test('opening one order numbers the pre-paidKey set oldest first', async () => {
   const seed = async () => {
     const orders = ordersMemory();
     const numbers = ordersMemory();
@@ -147,24 +139,15 @@ test('opening one order numbers the pre-paidKey set oldest first and does not as
   };
   const byList = await seed();
   const byDetail = await seed();
-  let ships = 0;
-  const services = { ship: async () => { ships += 1; }, labelPage: async () => 'https://ship.example.test/kept' };
-  await ordersBlocks(load, byList, services);
-  assert.equal(ships, 1);
-  ships = 0;
-  const detail = JSON.stringify(await ordersBlocks(open('kept'), byDetail, services));
-  assert.equal(ships, 0);
+  await ordersBlocks(load, byList);
+  const detail = JSON.stringify(await ordersBlocks(open('kept'), byDetail));
   assert.match(detail, /#1001/);
-  assert.match(detail, /https:\/\/ship\.example\.test\/kept/);
   const numbersOf = (ctx) => ['early', 'mid', 'late'].map((id) => ctx.storage.orders.rows.get(id).value.number);
   assert.deepEqual(numbersOf(byDetail), [1002, 1003, 1004]);
   assert.deepEqual(numbersOf(byDetail), numbersOf(byList));
   const again = byDetail.storage.orders.writes;
-  await ordersBlocks(open('kept'), byDetail, services);
+  await ordersBlocks(open('kept'), byDetail);
   assert.equal(byDetail.storage.orders.writes, again);
-  ships = 0;
-  await ordersBlocks(route({ type: 'block_action', action_id: 'orders.list', value: 0 }), byList, services);
-  assert.equal(ships, 0);
 });
 
 test('an order with a paidKey and no number is numbered directly when opened, even past page 0 with a malformed page-0 record', async () => {

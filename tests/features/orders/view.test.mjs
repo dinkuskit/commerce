@@ -105,26 +105,17 @@ test('only live orders drop the TEST mark, in the list and the detail', () => {
  assert.ok(test.blocks.some(b => b.type === 'banner' && b.title === 'Test order'));
  assert.doesNotMatch(JSON.stringify(ordersView({ status: 'available', orders }, paid.orderId)), /TEST|Test order/);
 });
-test('a Processing order with an address links to Ship\'s label page when the store has Ship', () => {
+test('Complete order is the main action of a Processing order, and no order links to a hosted service', () => {
  const delivery = { name: 'Fixture Shopper', line1: '1 Example Way', city: 'Testville', region: 'NC', postalCode: '28906', country: 'US' };
- const page = 'https://ship.example.test/stores/site/orders/' + encodeURIComponent(paid.orderId);
  const shipping = { paidOrder: paid, delivery };
- const elements = (record, labelPage) => controls(ordersView({ status: 'available', orders: [record] }, paid.orderId, labelPage))
-   .filter(e => e.label !== 'Back to orders');
- const detail = ordersView({ status: 'available', orders: [shipping] }, paid.orderId, page);
- assert.equal(validateBlocks(detail.blocks).valid, true);
+ const detail = record => ordersView({ status: 'available', orders: [record] }, paid.orderId);
+ const elements = record => controls(detail(record)).filter(e => e.label !== 'Back to orders');
+ assert.equal(validateBlocks(detail(shipping).blocks).valid, true);
  // Correct address sits under Ship to; the ready-to-ship line carries the main action.
- assert.deepEqual(elements(shipping, page).map(e => e.label), ['Correct address', 'Create shipping label', 'Complete order']);
- assert.deepEqual(elements(shipping, page)[1], { type: 'link', label: 'Create shipping label', target: { kind: 'external', url: page }, appearance: 'primary' });
- // The label link is the main action when it is there; otherwise Complete order is.
- assert.equal(elements(shipping, page)[2].style, undefined);
- assert.equal(elements(shipping)[1].style, 'primary');
- // No Ship service, no address to ship to, or a Completed order: no link.
- assert.deepEqual(elements(shipping).map(e => e.label), ['Correct address', 'Complete order']);
- assert.deepEqual(elements(kept(paid), page).map(e => e.label), ['Complete order']);
- assert.deepEqual(elements({ ...shipping, completed: { at: '2026-10-10T20:00:00.000Z' } }, page).map(e => e.label), ['Move back to Processing']);
- // The list never links.
- assert.doesNotMatch(JSON.stringify(ordersView({ status: 'available', orders: [shipping] }, undefined, page)), /Create shipping label/);
+ assert.deepEqual(elements(shipping).map(e => [e.label, e.style]), [['Correct address', undefined], ['Complete order', 'primary']]);
+ assert.deepEqual(elements(kept(paid)).map(e => e.label), ['Complete order']);
+ assert.deepEqual(elements({ ...shipping, completed: { at: '2026-10-10T20:00:00.000Z' } }).map(e => e.label), ['Move back to Processing']);
+ assert.doesNotMatch(JSON.stringify(detail(shipping)), /external|https:/);
 });
 test('detail text is wrapping sections and table cells, never newline-delimited or truncating fields', () => {
  const view = ordersView(input, paid.orderId);

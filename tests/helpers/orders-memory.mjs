@@ -19,6 +19,7 @@ export function ordersMemory() {
   };
   return { rows, get writes() { return writes; },
     async get(id) { return structuredClone(rows.get(id)?.value ?? null); },
+    async getMany(ids) { return new Map(ids.filter(id => rows.has(id)).map(id => [id, structuredClone(rows.get(id).value)])); },
     async getVersioned(id) { return structuredClone(rows.get(id) ?? null); },
     async compareAndSet(id, expected, value) {
       if ((rows.get(id)?.revision ?? null) !== expected) return { applied: false };

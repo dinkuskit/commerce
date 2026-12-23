@@ -1,5 +1,6 @@
 import type { EmailBeforeSendEvent, EmailMessage, PluginContext, StorageCollection } from "emdash";
 import { isRecord, sortedKeys } from "../../shared/record.js";
+import { refuse } from "../../shared/refuse.js";
 import { mintGuestCapability } from "./capability.js";
 import { cartLines, stopKey } from "./guest.js";
 import { currentAttempt } from "./orchestrate.js";
@@ -71,7 +72,7 @@ const stripUrl = (s: string) => {
 };
 
 function door(code: string, words: string, status: number): never {
-  throw Object.assign(new Error(`${code}: ${words}`), { name: "PluginRouteError", code, status });
+  throw refuse(code, words, status);
 }
 
 /**

@@ -7,9 +7,9 @@ import {
 } from "../features/storefront-availability/kernel/index.js";
 import { merchantStoreSettingsBlocks } from "../features/store-settings/kernel/index.js";
 import { actionsBlock, adminAuthorized, formBlock, navigation } from "../shared/admin-blocks.js";
-import { connectedTo, connectState, type ConnectState } from "../features/checkout/kernel/index.js";
-import { connectBlocks, finishedConnect } from "./connect.js";
-import { alert, bool, button, failed, fresh, header, message, note, object, refused, submit, text, toastMessage } from "./common.js";
+import { loadShippingRate, saveShippingRate } from "../features/checkout/kernel/index.js";
+import { formatClerkDollar } from "../features/catalog/kernel/index.js";
+import { alert, bool, button, failed, fresh, header, input as field, message, note, object, refused, submit, text, toastMessage } from "./common.js";
 import { library, preview, target } from "./media.js";
 
 function placeholderStorage(ctx: PluginContext) {
@@ -40,16 +40,29 @@ function settingsResponse(hideOutOfStock: boolean, catalog: boolean, failure?: s
     ], submit("Save", "settings.save")),
   ] };
 }
-export async function settings(ctx: PluginContext, route: SandboxedRouteContext, toast?: string, merchant?: BlockResponse, load = false): Promise<BlockResponse> {
+const SHIPPING_FORM = "shipping-rate:";
+type ShippingDraft = { failure: string; values: Record<string, unknown> };
+/** The store's one shipping rate, saved in Commerce's own settings. The form names the revision it was drawn at, so a stale one saves nothing. */
+async function shippingBlocks(ctx: PluginContext, draft?: ShippingDraft): Promise<Block[]> {
+  const { rate, revision } = await loadShippingRate(ctx.settings), dollars = (amount?: Parameters<typeof formatClerkDollar>[0]) => amount ? formatClerkDollar(amount) : "";
+  const shown = draft?.values ?? { name: rate?.name, amount: rate ? dollars(rate.amount) || "0" : "", freeOver: dollars(rate?.freeOver) };
+  const typed = (key: string) => typeof shown[key] === "string" ? shown[key] : "";
+  return [
+    header("Shipping rate"),
+    note(rate ? `${rate.name}: ${rate.amount ? "$" + dollars(rate.amount) : "free"}${rate.freeOver ? `, free over $${dollars(rate.freeOver)}` : ""}.`
+      : "Not set. Shoppers cannot check out products you ship until you save a rate."),
+    ...(draft ? [alert(draft.failure)] : []),
+    formBlock(SHIPPING_FORM + revision, [
+      field("name", "Name", typed("name")),
+      field("amount", "Flat rate in US dollars (0 ships free)", typed("amount")),
+      field("freeOver", "Free over this amount in US dollars (optional)", typed("freeOver")),
+    ], submit("Save shipping rate", "shipping.save")),
+  ];
+}
+export async function settings(ctx: PluginContext, route: SandboxedRouteContext, toast?: string, merchant?: BlockResponse, shipping?: ShippingDraft): Promise<BlockResponse> {
   const listing = await loadOutOfStockListing(listingStorage(ctx));
   const response = settingsResponse(listing.hideOutOfStock, !listing.offCatalog);
-  // A waiting Connect is checked here, so the owner's return from DinkusKit.com's Approve lands connected.
-  const state = await connectState(ctx).catch((): ConnectState => ({ state: "disconnected" }));
-  // Connect finished on this load: fetch the checkout settings now and answer with the DinkusKit section alone, as its buttons do.
-  if (state.state === "connected" && state.finished) return finishedConnect(ctx, state, adminAuthorized(route));
-  // A plain page load also says what the store is connected to; saves skip it to stay within the sandbox's calls.
-  const dinkus = connectBlocks(state, adminAuthorized(route), undefined, load && state.state === "connected" ? await connectedTo(ctx, state) : undefined);
-  return { blocks: [...response.blocks.slice(0, 2), ...dinkus, ...response.blocks.slice(2), ...await placeholderBlocks(ctx),
+  return { blocks: [...response.blocks, ...await shippingBlocks(ctx, shipping), ...await placeholderBlocks(ctx),
     ...(merchant ?? await merchantStoreSettingsBlocks({ ...route, input: { type: "page_load", page: "/settings" } }, ctx)).blocks],
     ...(toast ? { toast: toastMessage("success", toast) } : {}) };
 }
@@ -58,7 +71,7 @@ export async function settingsAdmin(route: SandboxedRouteContext, ctx: PluginCon
   const input = route.input as Record<string, unknown>;
   let values: Record<string, unknown> = {};
   try {
-    if (input.type === "page_load" || (input.type === "block_action" && input.action_id === "settings")) return await settings(ctx, route, undefined, undefined, true);
+    if (input.type === "page_load" || (input.type === "block_action" && input.action_id === "settings")) return await settings(ctx, route);
     if (input.type === "block_action") {
       const v = object(input.value);
       if (target(v).t !== "placeholder") throw new Error("Unknown interaction");
@@ -69,6 +82,13 @@ export async function settingsAdmin(route: SandboxedRouteContext, ctx: PluginCon
     }
     if (input.type === "form_submit") {
       values = object(input.values);
+      if (input.action_id === "shipping.save") {
+        if (!adminAuthorized(route, 40)) throw new Error("Unauthorized");
+        const block = text(input.block_id), shown = block.slice(SHIPPING_FORM.length);
+        if (!block.startsWith(SHIPPING_FORM)) throw new Error("Invalid form");
+        await saveShippingRate(ctx.settings, { name: text(values.name), amount: text(values.amount), freeOver: text(values.freeOver) }, shown === "null" ? null : shown);
+        return await settings(ctx, route, "Shipping rate saved");
+      }
       // A form drawn before the catalog switch existed sends no catalog value; the stored choice is kept.
       await setOutOfStockListing(listingStorage(ctx), { hideOutOfStock: bool(values.hideOutOfStock), ...("catalog" in values ? { offCatalog: !bool(values.catalog) } : {}) });
       return await settings(ctx, route, "Settings saved");
@@ -76,6 +96,11 @@ export async function settingsAdmin(route: SandboxedRouteContext, ctx: PluginCon
     throw new Error("Unknown interaction");
   } catch (error) {
     const failure = message(error);
+    // A refused shipping rate keeps what was typed beside the reason.
+    if (input.action_id === "shipping.save") {
+      try { return refused(failure, (await settings(ctx, route, undefined, undefined, { failure, values })).blocks); }
+      catch { return failed(failure); }
+    }
     // A refused placeholder choice returns the clerk to Settings with the reason; stored values are unchanged.
     if (input.type === "block_action" && input.action_id !== "settings") {
       try { return refused(failure, [alert(failure), ...(await settings(ctx, route)).blocks]); }

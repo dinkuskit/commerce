@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 // One host: the Registry build (the native entry is gone, commerce-remove-native-entry-20261101).
 export const screenshots = ['registry'].flatMap(host =>
-  ['unconfigured', 'saved', 'invalid-input', 'failure'].map(state => `${host}-${state}.png`));
+  ['unconfigured', 'saved', 'invalid-input', 'shipping-rate', 'failure'].map(state => `${host}-${state}.png`));
 const statuses = new Set(['passed', 'failed', 'timedOut', 'timedout', 'skipped', 'interrupted']);
 export function collectSettingsEvidence(source, destination, root = resolve('.')) {
   const sourceRoot = realpathSync(source);

@@ -26,8 +26,7 @@ test('the native list shows the newest kept order first, 25 a page, without chan
   const storageOrder = await listOrders(orders);
   assert.deepEqual(storageOrder.map(r => r.paidOrder.orderId), chronologicalIds);
   const before = structuredClone([...orders.rows]), writes = orders.writes + numbers.writes;
-  let shipCalls = 0;
-  const ctx = { storage: { orders, order_numbers: numbers } }, services = { ship: async () => { shipCalls++; } };
+  const ctx = { storage: { orders, order_numbers: numbers } }, services = {};
   const first = await ordersBlocks(route(load), ctx, services);
   assert.deepEqual(ids(first), chronologicalIds.toReversed().slice(0, 25));
   const summaries = first.blocks.filter(block => block.type === 'fields');
@@ -49,7 +48,6 @@ test('the native list shows the newest kept order first, 25 a page, without chan
     assert.match(JSON.stringify(detail), new RegExp('receipt-' + id));
     assert.deepEqual(ids(await ordersBlocks(route({ type: 'block_action', action_id: 'orders.list' }), ctx, services)), ids(first));
   }
-  assert.equal(shipCalls, 1);
   assert.equal(orders.writes + numbers.writes, writes);
   assert.deepEqual([...orders.rows], before);
   assert.deepEqual(await listOrders(orders), storageOrder);

@@ -9,8 +9,6 @@ import { authorizeGuestCapability, CART_SECONDS, fenceCartKey, mintGuestCapabili
 import { projectGuestCheckout, projectPreparedGuestCheckout } from "./project.js";
 import { createCheckoutStore } from "./storage.js";
 import { sha256Hex } from "../../shared/secret.js";
-import { reconcilePaymentWakes } from "./wake.js";
-import { resolveTrustedSiteOrigin } from "./site-scope.js";
 import {
   CheckoutContactError,
   validateContactRequirements,
@@ -25,7 +23,6 @@ import type {
   GuestCheckoutResult,
   GuestCheckoutRuntime,
 } from "./types.js";
-import type { CommercePaymentWakePort } from "./wake.js";
 import type { StorageCollection } from "emdash";
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -64,14 +61,14 @@ function cartAttributes(bag: unknown): CartAttributes {
   return bag as CartAttributes;
 }
 
-async function cartLine(runtime: GuestCheckoutRuntime, line: unknown): Promise<CartLine> {
+async function cartLine(catalog: GuestCheckoutRuntime["catalog"]["catalog"], line: unknown): Promise<CartLine> {
   if (!isRecord(line)) fail("INVALID_CART");
   const keys = sortedKeys(line);
   if (keys === "catalogItemId,quantity") return line as unknown as CartLine;
   const { productId, options, quantity } = line as { productId: unknown; options: unknown; quantity: unknown };
   if (keys !== "options,productId,quantity" || typeof productId !== "string" || !isRecord(options)) fail("INVALID_CART");
   // Commerce picks the variant from the chosen option labels (template-cart-size-picker-20261113).
-  const product = (await resolveCatalogVariantMember(runtime.catalog.catalog, productId))?.product;
+  const product = (await resolveCatalogVariantMember(catalog, productId))?.product;
   const member = product?.members.find(m => m.selections.length === Object.keys(options).length &&
     variantSelections(product, m).every(s => options[s.optionLabel] === s.valueLabel));
   return member ? { catalogItemId: member.catalogItemId, quantity: quantity as number } : fail("PRODUCT_UNAVAILABLE");
@@ -101,10 +98,17 @@ export async function cartGuestCheckout(
     const { lines, version, key, attributes } = raw as { lines: unknown; version: unknown; key?: unknown; attributes?: unknown };
     let writeQuote: Awaited<ReturnType<typeof quoteCatalogBasket>> | undefined;
     let wroteLines: CartLine[] | undefined;
+    let saved = stored;
     if (!keys) {
       // A read is also the status check: it runs Commerce's payment check on the newest attempt.
       const newest = stored?.record.attempts.at(-1);
-      if (newest && paymentsReady(runtime.host)) await reconcileCheckout(executionOf(runtime), authorized.cartId, newest.attemptId);
+      if (newest && paymentsReady(runtime.host)) {
+        await reconcileCheckout(executionOf(runtime), authorized.cartId, newest.attemptId, undefined, stored);
+        if (newest.phase !== "paid" && newest.phase !== "released") {
+          saved = await store.read(authorized.cartId);
+          fenceCartKey(authorized, saved?.record, now);
+        }
+      }
     } else if (keys === "stop") {
       // The reminder email's stop link: no more cart reminders to the address that email went to.
       await stops!.put(authorized.emailHash ?? fail("CHECKOUT_NOT_FOUND"), { at: String(now) });
@@ -115,20 +119,32 @@ export async function cartGuestCheckout(
       if (!Array.isArray(lines) || lines.length > 100 || key !== undefined && (typeof key !== "string" || key.length > 128)) fail("INVALID_CART");
       const bag = attributes === undefined ? undefined : cartAttributes(attributes);
       if (version !== (stored?.version ?? null)) fail("CONTENTION");
-      const merged = lines.length ? cartInput(await Promise.all(lines.map(line => cartLine(runtime, line)))) : [];
+      const catalogSeen = new Map<string, ReturnType<typeof runtime.catalog.catalog.get>>();
+      const catalog = lines.length ? {
+        ...runtime.catalog,
+        catalog: {
+          ...runtime.catalog.catalog,
+          get: (id: string) => {
+            let p = catalogSeen.get(id);
+            if (!p) { p = runtime.catalog.catalog.get(id); catalogSeen.set(id, p); }
+            return p;
+          },
+        },
+      } : runtime.catalog;
+      const merged = lines.length ? cartInput(await Promise.all(lines.map(line => cartLine(catalog.catalog, line)))) : [];
       // Stock is checked again when checkout starts; any refusal here reads as unavailable.
-      writeQuote = await quoteCatalogBasket(runtime.catalog, merged.map(catalogItemIdOf),
+      writeQuote = await quoteCatalogBasket(catalog, merged.map(catalogItemIdOf),
         { resolveProvider: runtime.host.resolveAvailabilityProvider });
       if (!writeQuote.ok) fail("PRODUCT_UNAVAILABLE");
       wroteLines = merged;
       if (!await store.compareAndSet(authorized.cartId, stored?.version ?? null, {
         ...stored?.record, attempts: stored?.record.attempts ?? [], cart: { lines: merged, ...(key ? { key } : {}) }, ...(bag ? { attributes: bag } : {}), cartExpires: String(now + CART_SECONDS),
       })) fail("CONTENTION");
+      saved = await store.read(authorized.cartId);
+      fenceCartKey(authorized, saved?.record, now);
     }
-    const saved = await store.read(authorized.cartId);
-    fenceCartKey(authorized, saved?.record, now);
     // Project checkout and cart version from the same record on both reads and writes.
-    // A wake may have paid an earlier attempt, or another tab may have started a retry.
+    // An earlier attempt may have been paid late, or another tab may have started a retry.
     const keptAttempt = currentAttempt(saved?.record.attempts);
     const checkout = keptAttempt ? projectGuestCheckout(keptAttempt, !keys ? nowSeconds(runtime) : now) : projectPreparedGuestCheckout();
     // The cart key's holder also sees where Orders has the order now (commerce-guest-order-status-20261115).
@@ -198,9 +214,7 @@ function mapCheckoutError(error: unknown): never {
   if (error instanceof GuestCheckoutError) throw error;
   if (error instanceof CheckoutContactError) {
     if (error.code === "REQUIREMENTS_UNAVAILABLE") fail("UNAVAILABLE");
-    // Name the missing phone even when the cart was prepared before the store required it.
-    if (error.code === "PHONE_REQUIRED" || /^(DELIVERY|BILLING)_/.test(error.code)) fail("INVALID_CART", error.message);
-    fail("INVALID_CART");
+    fail("INVALID_CART", error.message);
   }
   const message = error instanceof Error ? error.message : "";
   if (/Reviewed cart mismatch/i.test(message)) fail("REVIEWED_CART_MISMATCH");
@@ -239,28 +253,6 @@ export function executionOf(runtime: GuestCheckoutRuntime) {
   };
 }
 
-/**
- * Trusted host-only wake seam. The caller supplies a Payments-owned list/ack
- * port; Commerce supplies its bound storage and canonical order writer.
- */
-export async function reconcileGuestPaymentWakes(
-  runtime: GuestCheckoutRuntime,
-  wakes: CommercePaymentWakePort,
-  signal?: AbortSignal,
-) {
-  const resolved = resolveTrustedSiteOrigin({
-    constructorSiteUrl: runtime.constructorSiteUrl ?? runtime.host.siteUrl,
-    runtimeSiteUrl: runtime.runtimeSiteUrl ?? runtime.siteUrl,
-    topLevelSiteUrl: runtime.topLevelSiteUrl ?? runtime.host.topLevelSiteUrl,
-    checkoutSiteUrl: runtime.checkoutSiteUrl ?? runtime.host.checkoutSiteUrl,
-  });
-  if (!resolved.ok || runtime.siteUrl !== resolved.origin ||
-      !runtime.paymentAssociations || !paymentsReady(runtime.host)) {
-    fail("UNAVAILABLE");
-  }
-  return reconcilePaymentWakes(executionOf(runtime), runtime.paymentAssociations, wakes, signal);
-}
-
 function nowSeconds(runtime: GuestCheckoutRuntime): number {
   return runtime.host.now?.() ?? wholeEpochSeconds();
 }
@@ -269,8 +261,12 @@ function nowSeconds(runtime: GuestCheckoutRuntime): number {
  * Checks the newest attempt, which may still hold a payment session, then answers with the current one: an earlier
  * attempt paid late stays the current one. The checked copy goes last, so it wins over its stale stored self.
  */
-const checkNewest = async (runtime: GuestCheckoutRuntime, cartId: string, attempts: CheckoutAttempt[]) =>
-  currentAttempt([...attempts, await reconcileCheckout(executionOf(runtime), cartId, attempts.at(-1)!.attemptId)])!;
+const checkNewest = async (
+  runtime: GuestCheckoutRuntime,
+  cartId: string,
+  stored: { version: string; record: CheckoutRecord },
+) =>
+  currentAttempt([...stored.record.attempts, await reconcileCheckout(executionOf(runtime), cartId, stored.record.attempts.at(-1)!.attemptId, undefined, stored)])!;
 
 function checkoutFailure(code: GuestCheckoutError["code"], message: string): GuestCheckoutResult {
   return { ok: false, error: { code, message } };
@@ -327,13 +323,22 @@ export async function startGuestCheckout(
       runtime,
       readGuestCapabilityHeader(headers),
     );
-    if (!paymentsReady(runtime.host)) fail("PAYMENTS_UNAVAILABLE");
+    const ready = paymentsReady(runtime.host), recover = door && !sortedKeys(input as object);
+    if (!ready && !recover) fail("PAYMENTS_UNAVAILABLE");
     const store = createCheckoutStore(runtime.carts);
     const existing = await store.read(authorized.cartId);
     const previous = existing ? currentAttempt(existing.record.attempts) : undefined;
     const retryAfter =
       previous?.phase === "released" ? previous.attemptId : undefined;
     const currentNow = nowSeconds(runtime);
+    // Sent with nothing, the door gives back the checkout already under way, so the store's own code recovers its lock
+    // after a lost answer or a start made elsewhere without knowing the add-ons it was priced with, and can end it even
+    // once no payment account is bound.
+    if (recover && previous && !retryAfter) {
+      fenceCartKey(authorized, existing!.record, currentNow);
+      return projected(authorized.capabilityId, ready ? await checkNewest(runtime, authorized.cartId, existing!) : previous, currentNow);
+    }
+    if (!ready) fail("PAYMENTS_UNAVAILABLE");
     // An open or paid attempt replays its own frozen lines; otherwise the live cart is bought.
     const lines = previous && !retryAfter ? previous.cart : cartLines(existing?.record, currentNow);
     if (!lines.length) fail("INVALID_CART");
@@ -381,7 +386,9 @@ export async function statusGuestCheckout(
     if (hinted && !stored?.record.attempts.some((attempt) => attempt.attemptId === hinted)) {
       fail("CHECKOUT_NOT_FOUND");
     }
-    const attempt = hinted ? await reconcileCheckout(executionOf(runtime), authorized.cartId, hinted) : await checkNewest(runtime, authorized.cartId, stored!.record.attempts);
+    const attempt = hinted
+      ? await reconcileCheckout(executionOf(runtime), authorized.cartId, hinted, undefined, stored)
+      : await checkNewest(runtime, authorized.cartId, stored!);
     return projected(authorized.capabilityId, attempt, currentNow);
   } catch (error) {
     return guestSafeResult(error);

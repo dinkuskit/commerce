@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { auditRepository, checkWorkerBundle, repositoryRoot } from "../scripts/repo-contract.mjs";
+import { auditRepository, checkWorkerBundle, releaseBudget, repositoryRoot, workerBudget } from "../scripts/repo-contract.mjs";
 
 test("Workers budget rejects missing, empty and oversized output and accepts the exact byte limit", async t => {
   const root = await mkdtemp(join(tmpdir(), "commerce-worker-"));
@@ -17,6 +17,19 @@ test("Workers budget rejects missing, empty and oversized output and accepts the
   assert.equal((await checkWorkerBundle(path)).length, 131072);
   await writeFile(path, Buffer.alloc(131073));
   await assert.rejects(checkWorkerBundle(path), /bundle 131073 bytes/);
+});
+
+test("the release gate fails backend.js one byte over 120 KiB, 8 KiB under the Registry's own limit", async t => {
+  assert.deepEqual([releaseBudget, workerBudget - releaseBudget], [122_880, 8192]);
+  const root = await mkdtemp(join(tmpdir(), "commerce-release-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "backend.js");
+  await writeFile(path, Buffer.alloc(releaseBudget));
+  assert.equal((await checkWorkerBundle(path, releaseBudget)).length, 122_880);
+  await writeFile(path, Buffer.alloc(releaseBudget + 1));
+  await assert.rejects(checkWorkerBundle(path, releaseBudget), /bundle 122881 bytes, expected 1..122880/);
+  // The build's own check holds the released file to it.
+  assert.match(await readFile(join(repositoryRoot, "scripts/check-registry-bundle.mjs"), "utf8"), /checkWorkerBundle\(resolve\(extracted, 'backend\.js'\), releaseBudget\)/);
 });
 
 const requiredPublicFiles = [

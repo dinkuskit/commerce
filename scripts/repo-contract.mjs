@@ -7,11 +7,13 @@ export const repositoryRoot = join(here, "..");
 
 // The Registry per-file ceiling is tighter than the Workers upload limit.
 export const workerBudget = 128 * 1024;
+// Commerce's own ceiling for the released backend.js, 8 KiB under the Registry's, so a fix always has room to ship.
+export const releaseBudget = 122_880;
 
-export async function checkWorkerBundle(path) {
+export async function checkWorkerBundle(path, budget = workerBudget) {
   const bytes = await readFile(path);
-  if (!bytes.length || bytes.length > workerBudget) {
-    throw new Error(`${path}: Workers bundle ${bytes.length} bytes, expected 1..${workerBudget}`);
+  if (!bytes.length || bytes.length > budget) {
+    throw new Error(`${path}: Workers bundle ${bytes.length} bytes, expected 1..${budget}`);
   }
   return bytes;
 }

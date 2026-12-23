@@ -116,8 +116,7 @@ price, and the existing storefront availability configuration. Registry
 identity, installation flags, native aliases, and test overrides do not imply
 readiness. A public catalog read does not activate Payments or establish
 checkout readiness, regardless of the installed plugin's other capabilities or
-network allowlist. See [installed-checkout-context.md](./installed-checkout-context.md)
-and [installed-checkout-services.md](./installed-checkout-services.md) for the
+network allowlist. See [the host seam](../contracts/host-seam.md) for the
 separate checkout requirements.
 
 The compiled package exports `readPublicCatalog(ctx, cursor?)` and

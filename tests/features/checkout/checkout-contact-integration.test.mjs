@@ -285,7 +285,7 @@ test('actual default workerd bindings enforce current SDK phone setting and keep
   const body={lines:[{catalogItemId:'hat',quantity:1}],contact:{email:'workerd-shopper@example.test',billing:{name:'Bill Payer',line1:'9 Billing Way',city:'Billtown',postalCode:'00009',country:'US'}}};
   const denied=await f.invoke(start,body,token);
   assert.equal(denied.error.code,'INVALID_CART');
-  assert.equal(f.counts.transport,0);
+  assert.equal(f.requests.length,0);
   assert.deepEqual((await f.cartRecords()).flatMap(r=>r.attempts),[]);
   const started=await f.invoke(start,{...body,contact:{...body.contact,phone:'555 0134'}},token);
   assert.equal(started.ok,true);

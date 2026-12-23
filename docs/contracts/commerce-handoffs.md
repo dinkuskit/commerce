@@ -2,8 +2,7 @@
 
 Commerce is three areas: **Catalog** (products, prices, whether an item can be
 sold), **Checkout** (cart, totals, payment handoff) and **Orders** (paid orders,
-packing, shipping). Payments and Inventory are hosted services outside the
-plugin; Coupons is its own plugin in the store, whose answer reaches Checkout
+packing, shipping). Payments, Inventory and Ship are outside the plugin; Coupons is its own plugin in the store, whose answer reaches Checkout
 through the add-ons door. This document names the three messages that cross between
 the areas, so each area can change on its own and the same messages survive
 however Commerce is packaged later.
@@ -72,8 +71,8 @@ GrillTrack decision `commerce-paid-order-handoff-001`.
   (`contactSnapshot.contact.delivery`, commerce#33); digital-only orders and
   orders paid before addresses were collected have none. `mode` (GrillTrack
   `commerce-payment-mode-001`) is the mode the checkout started in, and it is
-  `live` only when the store's checkout setting and Payments' binding were
-  both live then and when the payment was looked up; `test`, or no `mode` on
+  `live` only when the store was bound to a live payment account then
+  ([host seam](host-seam.md)); `test`, or no `mode` on
   orders paid before it was recorded, is a test order: no money moved, Orders
   shows it as TEST and Ship must not buy postage for it. `addons` names each
   add-on whose answer priced the order (`from`, its `ref`, and the `codes` the
@@ -104,10 +103,16 @@ GrillTrack decision `commerce-paid-order-handoff-001`.
   move it back to Processing, which removes `completed`; cancelling a Ship
   label never does that on its own. Both are owner changes and raise the
   revision. A Completed order's delivery address is locked.
+- **The order's money:** with the record, and again after every later payment
+  operation, Checkout sends what the money adds up to (`OrderFinance`): `state`,
+  `captured`, `refunded`, `lost`, the `review` codes of every checkout of that
+  cart, and `seq`, the number of operations recorded, which only grows. Orders
+  keeps it beside the copy as `finance` and never replaces a newer one with an
+  older. It does not raise the revision, so an open owner form still saves.
 - **Delivery:** Checkout hands the record over when it records the payment and
-  again on every later check of that paid checkout (status checks and payment
-  wakes), so a failed hand-off is retried and never changes the shopper's
-  outcome. Orders paid before this handoff, and any missed one, come over when
+  again on every later check of that paid checkout, so a failed hand-off is retried and never changes the shopper's
+  outcome. The background check retries each minute what a stopped payment event
+  left ([host seam](host-seam.md)). Orders paid before this handoff, and any missed one, come over when
   the Orders page opens with no copies and from its Bring in missing orders
   button, which asks Checkout for every paid order (`listPaidOrders`).
 - **Under a split:** Checkout posts the same record; Orders' receiver applies
@@ -125,40 +130,58 @@ order so it can be labeled.
   is a digest of the command so a retry replays Inventory's stored answer. No
   order number is sent. Only Inventory's confirmation of that exact command
   counts as packed; Orders records nothing itself.
-- **Ship** (GrillTrack `commerce-ship-sync-001`, `src/features/orders/ship.ts`,
-  [details](../implementation/registry-ship-sync.md)): Orders sends Ship's
-  hosted service one `dinkuskit.commerce.ship-order/v1` record per order
-  version: the order id, short number, version, status, whether it is a test
-  order, the current delivery address (the owner's correction, else the
-  paid-order copy's), the shopper's email, the completion once Completed, the
-  store's name for Ship's emails (`storeName`, EmDash's Site title, left out
-  when empty), and the lines that go in the box (catalog item id, name,
-  quantity, the price the shopper paid for one, `unitPrice`, the options the
-  shopper chose as the order page shows them, `options` such as `Size: M`,
-  when the line has any (GrillTrack `commerce-ship-line-options-20261113`), and
-  each product's current shipping weight in ounces, `weightOz`, when set). A
-  matching paid variant snapshot decides whether a line is physical; lines
-  without one still use the catalog's fulfillment. Digital items, order totals,
-  the shipping charge, payment details and phone numbers are never sent. Text
-  people typed (the address, item names, carrier and
-  tracking number, and the store's name) goes as one line, as Ship requires:
-  each run of whitespace or control characters, line breaks and the Unicode
-  line and paragraph separators included, becomes one space and the ends are
-  trimmed, and an address field, carrier or tracking number with nothing left
-  is left out. The order keeps what was typed.
-  Each new version goes to Ship: when the order arrives, and after an address
-  fix, Complete order or Move back to Processing. Ship labels only the latest
-  version and buys no postage for a test order. Ship reports each label it
-  bought as `{ eventId, orderId, version, carrier, tracking }`; Orders asks for
-  them on its background check and when the Orders page opens, acknowledges
-  each one, and completes the order with Ship's carrier and tracking number
-  when it is still Processing at that version. Cancelling a label never moves
-  an order back. Each Processing order with an address links to Ship's label
-  page for it, `<ship origin>/stores/<siteId>/orders/<orderId>` (each part
-  URL-encoded), where the owner signs in with DinkusKit.com; the link carries
-  no pass (GrillTrack `commerce-ship-label-link-001`). Ship emails the
-  shopper under the store's name when an order becomes Completed; Commerce
-  sends no email. Ship is
-  its own plugin and service, so this message is the same in every packaging.
-- **Under a split:** unchanged. Inventory and Ship are already outside
-  Commerce, so this handoff is HTTP to a hosted service in every direction.
+- **Ship** (`src/features/orders/fulfillment.ts`): Commerce calls nobody. Each
+  minute the store's own code moves orders and labels between Commerce's private
+  `fulfillment` route and Ship's own plugin, which alone talks to hosted Ship:
+
+  ```text
+  Commerce  fulfillment { op: "pending" }                -> { orders }  at most 8, longest waiting first
+  Ship      sync { orders }                              -> { taken, labels, … }
+  Commerce  fulfillment { op: "settle", labels, taken }  -> { done }    label event ids Ship may forget
+  Ship      sync { done }
+  ```
+
+  The route takes POST only and refuses anyone signed in (`STORE_ONLY`).
+
+  Each order is one `dinkuskit.commerce.ship-order/v1` record: the order id,
+  short number, `version`, status, whether it is a test order, the current
+  delivery address (the owner's correction, else the paid-order copy's), the
+  completion once Completed, and the lines that go in the box (catalog item id,
+  name, quantity, the price paid for one, `fulfillment: "physical"`, the options
+  as the order page shows them, and today's shipping weight in ounces,
+  `weightOz`, when set). `email` is always `null`: Store emails sends the one
+  shipping email, from `order.shipped`. A matching paid variant snapshot decides
+  whether a line is physical; lines without one use the catalog's fulfillment.
+  Digital items, order totals, the shipping charge, payment details, emails and
+  phone numbers are never sent. Text people typed goes as one line: each run of
+  whitespace or control characters becomes one space, and a field with nothing
+  left is left out. The order keeps what was typed.
+
+  **Which orders wait.** Orders keeps an indexed `shipKey` on each order while
+  Ship has not taken its current version, so reading the line costs the same
+  however many orders the store has. An order joins when it is stored with a
+  delivery address, and again with every new version: an address fix, Complete
+  order, Move back to Processing, or a label completing it. Ship is told of a
+  completed order too, because until it is it still offers a label for it.
+  Orders kept by an earlier release join a few at a time. A Processing order
+  whose money went back in full, or is disputed, leaves the line, and joins again
+  if the dispute is won. Ship is not told about an order it already has: check
+  the Orders page before buying its label.
+
+  **Settling.**
+  - `labels: [{ eventId, orderId, version, carrier, tracking }]`: a label
+    completes its order, with Ship's carrier and tracking number, only while the
+    order is Processing at exactly that version, in one conditional write that
+    also gives the courier's `order.shipped` news. A repeat changes nothing.
+  - `taken: [{ orderId, version }]`: that version stops waiting. An order that
+    changed meanwhile keeps waiting.
+  - `done` names every label Commerce has decided on, including one for an older
+    version, a Completed order or an order it does not have: those complete
+    nothing, and Ship would otherwise offer them for ever. A label left out was
+    not decided (the order was busy, or the call was full at 12 orders); send it
+    again.
+
+  Cancelling a label never moves an order back. Ship buys no postage for a test
+  order.
+- **Under a split:** unchanged. Inventory and Ship are already outside Commerce,
+  and the store's own code carries the message to Ship's plugin.

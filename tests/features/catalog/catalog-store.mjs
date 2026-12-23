@@ -27,6 +27,11 @@ export class Store {
   }
 }
 
+/** Makes `page-1` the store's one saved product page, as the panel reads it through content:read. */
+export function savePage(ctx, title, fields = {}) {
+  ctx.content = { get: async (collection, id) => collection === 'products' && id === 'page-1' ? { id, data: { title, ...fields } } : null };
+}
+
 export function shop() {
   const names = ['catalog_items', 'catalog_prices', 'catalog_manual_availability', 'catalog_media', 'product_pages', 'product_feed_eligibility',
     'catalog_backorder_policies', 'store_inventory_configurations', 'storefront_availability_settings', 'storefront_out_of_stock_listing',

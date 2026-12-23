@@ -4,7 +4,7 @@ import { scanAll } from "../../shared/scan.js";
 import { canonical, isRecord } from "../../shared/record.js";
 import { isCheckoutContactSnapshot, isValidUsPostalCode, normalizeCheckoutDelivery, type CheckoutDeliveryAddress } from "../checkout-contact/index.js";
 import { normalizeMoney } from "../catalog/kernel/index.js";
-import { PAID_ORDER_SCHEMA, type PaidOrder, type PaidOrderReceiver } from "../../handoffs/paid-order.js";
+import { PAID_ORDER_SCHEMA, type OrderFinance, type PaidOrder, type PaidOrderReceiver } from "../../handoffs/paid-order.js";
 
 export const ORDERS_COLLECTION = "orders";
 export const ORDER_NUMBERS_COLLECTION = "order_numbers";
@@ -25,9 +25,18 @@ export interface OrderRecord {
   completed?: OrderCompletion;
   /** `<completed.at> <orderId>` while Completed, set by this version on: the indexed order of the courier's `order.shipped` news. */
   shippedKey?: string;
+  /** What Checkout last said of the order's money. Absent until a payment operation is recorded through the host seam. */
+  finance?: OrderFinance;
+  /** `<time> <orderId>`, moved each time more money goes back: the indexed order of the courier's `order.refunded` news. */
+  refundedKey?: string;
   /** `<stored at> <orderId>`, set when this version on stores the paid order: the indexed order of the courier's `order.paid` news. */
   paidKey?: string;
-  /** The version Ship last took, or refused for good. Recording it never raises the version. */
+  /**
+   * `<time> <orderId>` while Ship has not taken this version, `""` otherwise: the indexed list `fulfillment` reads.
+   * Absent on orders kept by an older release until `fulfillment` marks them.
+   */
+  shipKey?: string;
+  /** Written by older releases: the version Ship last took, or refused for good. */
   shipVersion?: number;
   /** Left by the retired isolated Ship TEST profile (0.3.0-beta.0 to beta.2): such an order never goes to Ship. */
   shipPin?: unknown;
@@ -83,16 +92,26 @@ function emailKeyOf(order: PaidOrder): string {
 }
 
 /** Orders' receiving side of the Checkout to Orders handoff. The first copy is kept for good. */
-export function createPaidOrderReceiver(collection: Pick<OrdersCollection, "get" | "compareAndSet">, numbers?: OrderNumbers): PaidOrderReceiver {
+export function createPaidOrderReceiver(collection: Pick<OrdersCollection, "get" | "getVersioned" | "compareAndSet">, numbers?: OrderNumbers): PaidOrderReceiver {
   return {
-    async receive(order) {
+    async receive(order, finance) {
       admit(order);
       const kept = await collection.get(order.orderId);
       if (kept) return same(kept, order);
       // A number taken for an order that lost the race is skipped, never reused.
       const number = numbers ? { number: await takeOrderNumber(numbers) } : {};
-      if ((await collection.compareAndSet(order.orderId, null, { paidOrder: structuredClone(order), emailKey: emailKeyOf(order), ...number, revision: 1, paidKey: `${utcTimestamp()} ${order.orderId}` })).applied) return "stored";
+      const at = utcTimestamp(), first: OrderRecord = { paidOrder: structuredClone(order), emailKey: emailKeyOf(order), ...number, revision: 1, paidKey: `${at} ${order.orderId}` }, record = finance ? withFinance(first, finance, at) : first;
+      if ((await collection.compareAndSet(order.orderId, null, { ...record, shipKey: shipKeyOf(record, at) })).applied) return "stored";
       return same(await collection.get(order.orderId), order);
+    },
+    // The order's version stays, so a form the owner has open still saves.
+    async finance(orderId, finance) {
+      for (let tries = 0; tries < 5; tries++) {
+        const kept = await collection.getVersioned(orderId), before = kept?.value.finance?.seq ?? 0;
+        if (before >= finance.seq) return;
+        if (kept && (await collection.compareAndSet(orderId, kept.revision, withFinance(kept.value, finance, utcTimestamp()))).applied) return;
+      }
+      throw new Error("Order busy");
     },
     async status(orderId) {
       const kept = await collection.get(orderId);
@@ -134,18 +153,32 @@ export async function numberOrders(collection: Pick<OrdersCollection, "getVersio
 
 type OwnerChange = "saved" | "outdated" | "invalid";
 
-/** Applies one owner change to the order's current version and raises it; a stale version changes nothing. */
+/** Not shipped yet, and its money went back in full or is disputed: Ship is not offered it. One already shipped still reaches Ship, or Ship would label it again. */
+const stopped = ({ completed, finance }: OrderRecord) => !completed && /^(refunded|voided|dispute)/.test(finance?.state ?? "");
+
+/** The order with the newest word on its money: news when more went back and not when none did after all, out of Ship's line while stopped, and in it again after. */
+function withFinance(record: OrderRecord, finance: OrderFinance, at: string): OrderRecord {
+  const next = { ...record, finance, refundedKey: finance.refunded > (record.finance?.refunded ?? 0) ? `${at} ${record.paidOrder.orderId}` : finance.refunded ? record.refundedKey : undefined };
+  return stopped(next) || stopped(record) ? { ...next, shipKey: shipKeyOf(next, at) } : next;
+}
+
+/** The order's place in line for Ship from `at`, or `""` when it has no delivery address, is stopped, or an older release pinned it away from Ship. */
+export function shipKeyOf(record: OrderRecord, at: string): string {
+  return deliveryOf(record) && !record.shipPin && !stopped(record) ? `${at} ${record.paidOrder.orderId}` : "";
+}
+
+/** Applies one change to the order's current version and raises it, so the new version waits for Ship; a stale version changes nothing. */
 async function change(
   collection: Pick<OrdersCollection, "getVersioned" | "compareAndSet">, orderId: string, revision: number,
-  edit: (record: OrderRecord) => OrderRecord | OwnerChange,
+  edit: (record: OrderRecord) => OrderRecord | OwnerChange, most = 8,
 ): Promise<OwnerChange> {
-  for (let tries = 0; tries < 8; tries++) {
+  for (let tries = 0; tries < most; tries++) {
     const current = await collection.getVersioned(orderId);
     if (!current) throw new Error("Invalid order");
     if ((current.value.revision ?? 1) !== revision) return "outdated";
     const next = edit(current.value);
     if (typeof next === "string") return next;
-    if ((await collection.compareAndSet(orderId, current.revision, { ...next, emailKey: emailKeyOf(next.paidOrder), revision: revision + 1 })).applied) return "saved";
+    if ((await collection.compareAndSet(orderId, current.revision, { ...next, emailKey: emailKeyOf(next.paidOrder), revision: revision + 1, shipKey: shipKeyOf(next, utcTimestamp()) })).applied) return "saved";
   }
   throw new Error("Order busy");
 }
@@ -177,10 +210,10 @@ function note(value: unknown): string | undefined | null {
   return !trimmed ? undefined : trimmed.length <= 64 && !/[\u0000-\u001f\u007f]/.test(trimmed) ? trimmed : null;
 }
 
-/** The owner marks a Processing order Completed by hand; carrier and tracking number are optional. */
+/** Marks a Processing order Completed: by the owner's hand, carrier and tracking number optional, or by a label Ship bought. */
 export function completeOrder(
   collection: Pick<OrdersCollection, "getVersioned" | "compareAndSet">,
-  orderId: string, revision: number, raw: unknown, at: string,
+  orderId: string, revision: number, raw: unknown, at: string, most?: number,
 ): Promise<OwnerChange> {
   return change(collection, orderId, revision, record => {
     if (record.completed) return "outdated";
@@ -188,7 +221,7 @@ export function completeOrder(
     const carrier = note(values.carrier), tracking = note(values.tracking);
     if (carrier === null || tracking === null) return "invalid";
     return { ...record, shippedKey: `${at} ${orderId}`, completed: { at, ...(carrier && { carrier }), ...(tracking && { tracking }) } };
-  });
+  }, most);
 }
 
 /** The owner moves a Completed order back to Processing; its carrier, tracking and completion time are cleared. */

@@ -131,8 +131,7 @@
     "test:sandbox:orders": "playwright test --config=tests/orders-blocks.playwright.config.mjs",
     "test:registry-upgrade": "node scripts/registry-upgrade-proof.mjs",
     "test:consumer:package": "npm run build && node scripts/check-package-consumer.mjs",
-    "test:settings": "npm run build && node scripts/run-settings-ci.mjs",
-    "test:merchant:local": "node scripts/local-merchant-run.mjs"
+    "test:settings": "npm run build && node scripts/run-settings-ci.mjs"
   },
   "devDependencies": {
     "@astrojs/node": "11.0.2",
