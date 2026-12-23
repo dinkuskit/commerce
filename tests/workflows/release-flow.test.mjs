@@ -620,6 +620,20 @@ test("verifyVersionOnlyPluginManifest lets the release PR sync emdash-plugin.jso
   assert.equal(isAllowedReleaseTreePath("emdash-plugin.jsonc"), true);
   assert.equal(tree(releaseManifest).ok, true);
 
+  // Versionless emdash-plugin.jsonc (package.json drives version) passes promotion when unchanged
+  // and still rejects any non-version manifest change.
+  const versionless = { slug: STABLE_REGISTRY_SLUG, publisher: TEST_PUBLISHER, capabilities: [] };
+  assert.equal(verifyVersionOnlyPluginManifest({
+    version: "0.3.1",
+    betaManifestText: JSON.stringify(versionless),
+    releaseManifestText: JSON.stringify(versionless),
+  }).ok, true);
+  assert.equal(verifyVersionOnlyPluginManifest({
+    version: "0.3.1",
+    betaManifestText: JSON.stringify(versionless),
+    releaseManifestText: JSON.stringify({ ...versionless, capabilities: ["network:request"] }),
+  }).ok, false);
+
   const widened = tree({ ...releaseManifest, capabilities: ["network:request", "users:read"] });
   assert.equal(widened.ok, false);
   assert.equal(widened.code, "unapproved_plugin_manifest_change");

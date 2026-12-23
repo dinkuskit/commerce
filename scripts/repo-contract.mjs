@@ -113,7 +113,7 @@ export async function auditRepository(root = repositoryRoot) {
   if (files.includes("emdash-plugin.jsonc")) {
     const pluginManifest = await readFile(join(root, "emdash-plugin.jsonc"), "utf8");
     const pluginVersion = /"version":\s*"([^"]*)"/.exec(pluginManifest)?.[1];
-    if (pluginVersion !== manifest.version) {
+    if (pluginVersion !== undefined && pluginVersion !== manifest.version) {
       findings.push("emdash-plugin.jsonc version must match package.json version");
     }
   }
