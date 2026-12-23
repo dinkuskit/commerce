@@ -6,7 +6,7 @@ const MINOR_PATTERN = /^(0|[1-9][0-9]*)$/;
 const MAX_SAFE_MINOR = BigInt(Number.MAX_SAFE_INTEGER);
 
 export function parseMinorUnits(minor: string): bigint {
-  if (!MINOR_PATTERN.test(minor)) {
+  if (typeof minor !== "string" || !MINOR_PATTERN.test(minor)) {
     invalidCatalogInput("money.minor must be a non-negative integer string");
   }
   const value = BigInt(minor);

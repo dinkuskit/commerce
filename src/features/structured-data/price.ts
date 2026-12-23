@@ -7,7 +7,7 @@ const MINOR = /^(0|[1-9][0-9]*)$/;
  * USD uses two fraction digits. No floating-point rounding.
  */
 export function formatMinorUnitsAsDecimal(money: StructuredMoney): string {
-  if (money.currency !== "USD" || typeof money.minor !== "string" || !MINOR.test(money.minor)) {
+  if (!money || typeof money !== "object" || money.currency !== "USD" || typeof money.minor !== "string" || !MINOR.test(money.minor)) {
     throw new Error("structured-data price requires USD integer minor units");
   }
   const value = BigInt(money.minor);
