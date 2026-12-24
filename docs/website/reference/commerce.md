@@ -15,7 +15,9 @@ This reference describes Commerce `{{version}}`, released on the EmDash Registry
 
 ## Taking payments
 
-Commerce asks for no network access and calls no outside service. The store's own server code connects it to Payments: it tells Commerce which payment account the store uses, takes each locked checkout to Payments, and brings back the payment page. There is nothing to connect or paste in Commerce itself. Until the store's code has done that, checkout is unavailable and carts stay editable. Site builders: see [the host seam](https://github.com/dinkuskit/commerce/blob/v{{version}}/docs/contracts/host-seam.md).
+Commerce asks for no network access and calls no outside service. The store's own server code connects it to Payments: it tells Commerce which payment account the store uses, takes each locked checkout to Payments, and brings back the payment page. There is nothing to connect or paste in Commerce itself. Until the store's code has done that, checkout is unavailable and carts stay editable. Site builders: see [the host seam](https://github.com/dinkuskit/commerce/blob/v{{version}}/docs/contracts/host-seam.md). The Store Template already includes that code, as [`@dinkuskit/host`](https://github.com/dinkuskit/template-store/tree/main/packages/host).
+
+**Running the store on your own Cloudflare account?** Install this same listing, `dinkus-commerce`. There is no separate self-hosted one. Commerce runs inside your store's own Worker, so its products, carts and orders stay in your store's database and it needs no DinkusKit.com account or address. [Payments](/docs/reference/payments) and [Ship](/docs/reference/ship) have connections of their own; Ship is optional.
 
 Whether orders are test or live comes from the payment account the store uses. A checkout keeps the account it started with.
 

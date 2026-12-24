@@ -224,9 +224,9 @@ The answer carries `data.cart`:
 `expiresAt` in Unix seconds, beside the usual `checkout` projection.
 
 `POST checkout/guest/start` starts checkout from the saved cart. The browser
-sends no lines. The body is `{}` or `{ "contact": { ... } }` (plus
-`couponCode` on self-hosted stores), with `"news": true` when the shopper
-ticked "Email me with news and offers". An empty cart answers `INVALID_CART`.
+sends no lines. The body is `{}` or `{ "contact": { ... } }`, with
+`"news": true` when the shopper ticked "Email me with news and offers". An
+empty cart answers `INVALID_CART`.
 
 The start saves `remindAt` (10 hours on, indexed) and the tick on the cart
 record. The one-minute background check reads up to 5 carts past `remindAt` a
