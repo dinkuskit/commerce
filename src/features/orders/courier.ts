@@ -2,6 +2,7 @@ import type { PluginContext, StorageCollection } from "emdash";
 import { ORDERS_COLLECTION, billingOf, orderFacts, type OrderRecord, type OrdersCollection } from "./store.js";
 import { cut, lineOptions } from "../../shared/line-text.js";
 import { jsonBytes } from "../../shared/record.js";
+import { readMany } from "../../shared/read-many.js";
 import { refuse } from "../../shared/refuse.js";
 import type { Money } from "../catalog/kernel/index.js";
 import type { AddonUse, CheckoutRecord } from "../checkout/kernel/index.js";
@@ -106,19 +107,46 @@ export interface CourierCartLeftData {
   moreLines?: number;
 }
 
+/**
+ * Each `readMany` call reads at most 80 IDs to stay under D1's 100-parameter ceiling, and the sandbox allows 30
+ * storage calls per request. Keep `order.paid` SKU reads well within that budget (at most 10 calls = 800 IDs) by
+ * deferring later orders on the page with `more: true` and advancing `next` only to the last emitted order.
+ */
+const MAX_SKU_IDS_PER_PAGE = 80 * 10;
+const MAX_SKU_IDS_WITHOUT_GET_MANY = 16;
+const MAX_OUTBOX_LINES = 50;
+
 type CatalogSkuCollection = {
   get?(id: string): Promise<{ sku?: unknown } | null>;
   getMany?(ids: string[]): Promise<Map<string, { sku?: unknown }>>;
 };
 
-async function loadLineSkus(ctx: PluginContext, records: readonly OrderRecord[]): Promise<Map<string, string | null>> {
+function selectPaidPage(items: readonly { id: string; data: OrderRecord }[], maxSkuIds = MAX_SKU_IDS_PER_PAGE): {
+  selected: readonly { id: string; data: OrderRecord }[];
+  skuIds: readonly string[];
+  deferred: boolean;
+} {
+  const selected: { id: string; data: OrderRecord }[] = [];
+  const seen = new Set<string>();
+  for (const entry of items) {
+    const lineIds = entry.data.paidOrder.lines.slice(0, MAX_OUTBOX_LINES).map(line => line.catalogItemId);
+    const added = new Set<string>();
+    for (const id of lineIds) if (!seen.has(id)) added.add(id);
+    if (selected.length > 0 && seen.size + added.size > maxSkuIds) {
+      return { selected, skuIds: [...seen], deferred: true };
+    }
+    for (const id of added) seen.add(id);
+    selected.push(entry);
+  }
+  return { selected, skuIds: [...seen], deferred: false };
+}
+
+async function loadLineSkus(ctx: PluginContext, ids: readonly string[]): Promise<Map<string, string | null>> {
   const skus = new Map<string, string | null>();
   const catalog = ctx.storage.catalog_items as CatalogSkuCollection | undefined;
-  if (!catalog) return skus;
-  const ids = [...new Set(records.flatMap(record => record.paidOrder.lines.map(line => line.catalogItemId)))];
-  if (!ids.length) return skus;
+  if (!catalog || !ids.length) return skus;
   if (typeof catalog.getMany === "function") {
-    const found = await catalog.getMany(ids);
+    const found = await readMany(batch => catalog.getMany!(batch), ids);
     for (const id of ids) {
       const sku = found.get(id)?.sku;
       skus.set(id, typeof sku === "string" && sku.trim() ? sku : null);
@@ -126,10 +154,10 @@ async function loadLineSkus(ctx: PluginContext, records: readonly OrderRecord[])
     return skus;
   }
   if (typeof catalog.get === "function") {
-    await Promise.all(ids.map(async id => {
-      const row = await catalog.get!(id);
+    for (const id of ids) {
+      const row = await catalog.get(id);
       skus.set(id, typeof row?.sku === "string" && row.sku.trim() ? row.sku : null);
-    }));
+    }
   }
   return skus;
 }
@@ -141,7 +169,7 @@ async function loadLineSkus(ctx: PluginContext, records: readonly OrderRecord[])
  */
 function fit<T extends { data: { lines: unknown[] | null; moreLines?: number } }>(item: T): T {
   const lines = item.data.lines, all = lines?.length ?? 0;
-  lines?.splice(50);
+  lines?.splice(MAX_OUTBOX_LINES);
   while (lines?.length && jsonBytes(item) > 7500) lines.pop();
   if (lines && lines.length < all) item.data.moreLines = all - lines.length;
   return item;
@@ -204,7 +232,14 @@ export async function courierOutbox(route: { input: unknown; user?: unknown }, c
   const query = { where: { [key]: { gt: after ?? "", lt: new Date(Date.now() - SETTLED_MS).toISOString() } }, orderBy: { [key]: "asc" }, limit };
   const page = await (key === "leftKey" ? ctx.storage.checkout_carts as StorageCollection<CheckoutRecord> : ctx.storage[ORDERS_COLLECTION] as OrdersCollection)
     .query(query as never) as { items: { id: string; data: OrderRecord & CheckoutRecord }[]; hasMore: boolean };
-  const skus = key === "paidKey" ? await loadLineSkus(ctx, page.items.map(({ data }) => data)) : new Map<string, string | null>();
-  const items = page.items.map(({ id, data }) => key === "leftKey" ? left(id, data) : key === "paidKey" ? paid(data, skus) : key === "refundedKey" ? refunded(data) : shipped(data));
+  if (key === "paidKey") {
+    const catalog = ctx.storage.catalog_items as CatalogSkuCollection | undefined;
+    const maxSkuIds = !catalog || typeof catalog.getMany === "function" ? MAX_SKU_IDS_PER_PAGE : MAX_SKU_IDS_WITHOUT_GET_MANY;
+    const { selected, skuIds, deferred } = selectPaidPage(page.items, maxSkuIds);
+    const skus = await loadLineSkus(ctx, skuIds);
+    const items = selected.map(({ data }) => paid(data, skus));
+    return { courier: 1, items, next: selected.at(-1)?.data.paidKey ?? after, more: page.hasMore || deferred };
+  }
+  const items = page.items.map(({ id, data }) => key === "leftKey" ? left(id, data) : key === "refundedKey" ? refunded(data) : shipped(data));
   return { courier: 1, items, next: page.items.at(-1)?.data[key] ?? after, more: page.hasMore };
 }

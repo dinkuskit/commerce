@@ -250,3 +250,67 @@ test('the rows waiting for Orders and the refund news are read through their ind
     }
   } finally { await shop.stop(); }
 });
+
+test('order.paid chunks SKU reads under D1 100-parameter limit and defers large pages within 30 storage calls', async () => {
+  const shop = await store();
+  try {
+    skew = 0;
+    const paidAt = new Date(Date.now() - 120_000).toISOString();
+    // 32 orders * 45 distinct catalog IDs = 1,440 distinct IDs (> 100 D1 param limit and > 1,280 per-page SKU cap).
+    const expectedIds = [];
+    for (let o = 0; o < 32; o++) {
+      const orderId = `order-bulk-${String(o).padStart(2, '0')}`;
+      expectedIds.push(`${orderId}:paid`);
+      const lines = [];
+      for (let i = 0; i < 45; i++) {
+        const cid = `sku-${o}-${i}`;
+        lines.push([cid, `Item ${o}-${i}`]);
+        if (i === 0) {
+          await shop.catalogItems.put(cid, {
+            itemId: cid, kind: 'simple', name: `Item ${o}-0`, sku: `SKU-${o}-0`, skuKey: `sku-${o}-0`,
+            fulfillment: 'physical', sellable: true, createdAt: paidAt, updatedAt: paidAt,
+          });
+        }
+      }
+      await shop.keep(orderId, 'bulk@buyer.test', 'Bulk Buyer', lines, { paidKey: `${paidAt} ${orderId}` });
+    }
+
+    // Track SQLite parameter count per query and total DB queries per courier/outbox call.
+    let maxBoundParams = 0;
+    let queriesInCall = 0;
+    const origExecute = shop.runtime.db.getExecutor().executeQuery.bind(shop.runtime.db.getExecutor());
+    shop.runtime.db.getExecutor().executeQuery = async (compiledQuery, ...rest) => {
+      queriesInCall++;
+      const count = compiledQuery.parameters?.length ?? 0;
+      if (count > maxBoundParams) maxBoundParams = count;
+      if (count > 100) throw new Error(`D1_ERROR: too many SQL variables (${count})`);
+      return origExecute(compiledQuery, ...rest);
+    };
+
+    const collected = [];
+    let after = null;
+    let pages = 0;
+    for (;;) {
+      queriesInCall = 0;
+      const res = await shop.since(after, 50, { topic: 'order.paid' });
+      assert.equal(res.success, true, JSON.stringify(res.error));
+      pages++;
+      assert.ok(queriesInCall <= 30, `expected <= 30 storage queries per page, got ${queriesInCall}`);
+      collected.push(...res.data.items);
+      if (!res.data.more) break;
+      assert.notEqual(res.data.next, after, 'bookmark must advance when more is true');
+      after = res.data.next;
+      assert.ok(pages < 10, 'pagination must terminate');
+    }
+
+    assert.ok(pages >= 2, `expected multi-page deferral for 1,440 distinct IDs, got ${pages} page(s)`);
+    assert.ok(maxBoundParams <= 100, `expected <= 100 bound params per statement, got ${maxBoundParams}`);
+    assert.deepEqual(collected.map(item => item.id), expectedIds, 'every paid order emitted once in order');
+    assert.equal(collected[0].data.lines[0].sku, 'SKU-0-0');
+    assert.equal(collected[0].data.lines[1].sku, null);
+    assert.equal(collected[31].data.lines[0].sku, 'SKU-31-0');
+  } finally {
+    skew = 0;
+    await shop.stop();
+  }
+});
