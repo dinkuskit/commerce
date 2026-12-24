@@ -161,7 +161,7 @@ test("guest checkout hot path stays within tightened storage round-trip budgets 
   assert.equal(typeof wrote.cart.version, "string");
   assert.equal(f.counts["carts.getVersioned"], 2);
   assert.equal(f.counts["carts.compareAndSet"], 1);
-  assert.equal(f.total(), 10);
+  assert.equal(f.total(), 7);
 
   // Idempotent key replay skips both compareAndSet and a second getVersioned.
   f.reset();
@@ -181,7 +181,7 @@ test("guest checkout hot path stays within tightened storage round-trip budgets 
   assert.equal(readPre.ok, true);
   assert.equal(readPre.reviewToken, wrote.reviewToken);
   assert.equal(f.counts["carts.getVersioned"], 1);
-  assert.equal(f.total(), 8);
+  assert.equal(f.total(), 5);
 
   // Unmanaged startCheckout claims directly (0 assoc.get) and commits paying+session in 1 drive CAS.
   f.reset();
@@ -197,7 +197,7 @@ test("guest checkout hot path stays within tightened storage round-trip budgets 
   assert.equal(f.counts["assoc.compareAndSet"], 1);
   assert.equal(f.counts["carts.compareAndSet"], 2);
   assert.equal(f.counts["carts.getVersioned"], 3);
-  assert.equal(f.total(), 13);
+  assert.equal(f.total(), 10);
 
   // Open status poll seeds drive with the initial read (2 getVersioned total: initial + unchanged check).
   f.reset();
