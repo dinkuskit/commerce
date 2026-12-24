@@ -1,5 +1,6 @@
 import {
   loadCatalogItemBackorderPolicy,
+  rememberReads,
   resolveCatalogItemPrice,
   resolveCatalogVariantMember,
   variantSelections,
@@ -19,18 +20,6 @@ type QuoteFailReason = Extract<CatalogQuote, { ok: false }>["reason"];
 type LineOutcome =
   | { ok: true; line: CatalogQuoteLine; inventoryBinding?: InventoryProviderBinding; skuId?: string; allowBackorders?: boolean }
   | { ok: false; reason: QuoteFailReason };
-
-function memoGet<K, V>(fn: (key: K) => V): (key: K) => V {
-  const seen = new Map<K, V>();
-  return (key: K) => {
-    let value = seen.get(key);
-    if (value === undefined) {
-      value = fn(key);
-      seen.set(key, value);
-    }
-    return value;
-  };
-}
 
 async function resolveQuoteLine(
   storage: StorefrontAvailabilityResolverStorage,
@@ -74,27 +63,28 @@ export async function quoteCatalogBasket(
   execution: ResolveStorefrontAvailabilityExecution,
 ): Promise<CatalogQuote> {
   if (!catalogItemIds.length) return { ok: true, lines: [] };
-  // Request-scoped singleflight memos (never module-scope, never reused across writes).
+  // Request-scoped, never reused across writes. The basket's records come in a few batched reads however many lines it
+  // has: from a sandboxed plugin each read is one of the 30 calls a run may make.
+  const reads = rememberReads(storage as never), once = reads.storage as unknown as StorefrontAvailabilityResolverStorage;
+  await reads.prefetch("catalog", catalogItemIds);
+  const items = await Promise.all(catalogItemIds.map(id => once.catalog.get(id).catch(() => null)));
+  await Promise.all([
+    reads.prefetch("catalog", items.flatMap(item => item?.recordKind === "catalog-item" && item.variantProductId || [])),
+    reads.prefetch("prices", catalogItemIds), reads.prefetch("manualAvailability", catalogItemIds),
+  ]);
   const queryMemo = new Map<string, ReturnType<typeof storage.configurations.query>>();
-  const memoed: StorefrontAvailabilityResolverStorage = {
-    ...storage,
-    catalog: { ...storage.catalog, get: memoGet((k: string) => storage.catalog.get(k)) },
-    prices: { ...storage.prices, get: memoGet((k: string) => storage.prices.get(k)) },
-    ...(storage.manualAvailability ? { manualAvailability: { ...storage.manualAvailability, get: memoGet((k: string) => storage.manualAvailability.get(k)) } } : {}),
-    ...(storage.listing ? { listing: { ...storage.listing, get: memoGet((k: string) => storage.listing!.get(k)) } } : {}),
-    ...(REGISTRY_BUILD ? {} : {
-      ...(storage.backorderPolicies ? { backorderPolicies: { ...storage.backorderPolicies, get: memoGet((k: string) => storage.backorderPolicies.get(k)) } } : {}),
-      settings: { ...storage.settings, get: memoGet((k: string) => storage.settings.get(k)) },
-      configurations: {
-        ...storage.configurations,
-        query(...args: Parameters<typeof storage.configurations.query>) {
-          const key = JSON.stringify(args);
-          let p = queryMemo.get(key);
-          if (!p) { p = storage.configurations.query(...args); queryMemo.set(key, p); }
-          return p;
-        },
+  const memoed: StorefrontAvailabilityResolverStorage = REGISTRY_BUILD ? once : {
+    catalog: once.catalog, prices: once.prices, manualAvailability: once.manualAvailability, listing: once.listing,
+    backorderPolicies: once.backorderPolicies, settings: once.settings,
+    configurations: {
+      ...storage.configurations,
+      query(...args: Parameters<typeof storage.configurations.query>) {
+        const key = JSON.stringify(args);
+        let p = queryMemo.get(key);
+        if (!p) { p = storage.configurations.query(...args); queryMemo.set(key, p); }
+        return p;
       },
-    }),
+    },
   };
   let memoedExecution = execution;
   if (!REGISTRY_BUILD && typeof execution.resolveProvider === "function") {

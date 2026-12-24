@@ -4,7 +4,7 @@ import { catalogItemIdOf, isRecord, jsonBytes, sortedKeys } from "../../shared/r
 import { failGuestCheckout as fail, GuestCheckoutError, guestCheckoutErrorMessage } from "./errors.js";
 import { activeAttemptReviewToken, cartInput, computeReviewedCartToken, currentAttempt, startCheckout, reconcileCheckout, REVIEW_TOKEN_PATTERN } from "./orchestrate.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
-import { resolveCatalogVariantMember, variantSelections } from "../catalog/kernel/index.js";
+import { rememberReads, resolveCatalogVariantMember, variantSelections } from "../catalog/kernel/index.js";
 import { authorizeGuestCapability, CART_SECONDS, fenceCartKey, mintGuestCapability, readGuestCapabilityHeader } from "./capability.js";
 import { projectGuestCheckout, projectPreparedGuestCheckout } from "./project.js";
 import { createCheckoutStore } from "./storage.js";
@@ -119,18 +119,9 @@ export async function cartGuestCheckout(
       if (!Array.isArray(lines) || lines.length > 100 || key !== undefined && (typeof key !== "string" || key.length > 128)) fail("INVALID_CART");
       const bag = attributes === undefined ? undefined : cartAttributes(attributes);
       if (version !== (stored?.version ?? null)) fail("CONTENTION");
-      const catalogSeen = new Map<string, ReturnType<typeof runtime.catalog.catalog.get>>();
-      const catalog = lines.length ? {
-        ...runtime.catalog,
-        catalog: {
-          ...runtime.catalog.catalog,
-          get: (id: string) => {
-            let p = catalogSeen.get(id);
-            if (!p) { p = runtime.catalog.catalog.get(id); catalogSeen.set(id, p); }
-            return p;
-          },
-        },
-      } : runtime.catalog;
+      // One memory for resolving the lines and for quoting them. Products named with their options come in one batched read.
+      const reads = rememberReads({ catalog: runtime.catalog.catalog }), catalog = { ...runtime.catalog, ...reads.storage } as typeof runtime.catalog;
+      await reads.prefetch("catalog", lines.flatMap(line => isRecord(line) && typeof line.productId === "string" ? [line.productId] : []));
       const merged = lines.length ? cartInput(await Promise.all(lines.map(line => cartLine(catalog.catalog, line)))) : [];
       // Stock is checked again when checkout starts; any refusal here reads as unavailable.
       writeQuote = await quoteCatalogBasket(catalog, merged.map(catalogItemIdOf),

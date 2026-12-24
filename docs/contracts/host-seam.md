@@ -179,6 +179,8 @@ start left.
 
 EmDash's sandbox allows 30 calls per invocation. Every call here stays under it,
 the scheduler registration on an isolate's first call included; the tests count
-the real bridge calls (a first capture makes 9, a refund 8, a repeat 3). A
-financial event and the background check also count their own calls and stop at
-the limit, so the money is recorded first and unfinished work waits a minute.
+the real bridge calls (a first capture makes 9, a refund 8, a repeat 3). A cart's
+lines are read in batches, so 100 lines cost what one does: at most 10 calls to
+write the cart, 8 to read it and 16 to start checkout. A financial event and the
+background check also count their own calls and stop at the limit, so the money
+is recorded first and unfinished work waits a minute.
