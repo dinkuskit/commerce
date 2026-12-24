@@ -337,6 +337,29 @@ test('an order first seen by a cart read or an owner before the outbox drains st
   assert.deepEqual([(await state.orders()).map(order => order.finance.state), await state.outbox()], [['refunded', 'refunded'], []]);
 });
 
+test('an order with nothing to pay whose run dies before Orders hears: the next minute makes the order, and the one after changes nothing', async t => {
+  const state = await store(t), { catalog_prices: prices, checkout_carts: carts } = state.collections;
+  await prices.put('hat', { ...await prices.get('hat'), regular: { currency: 'USD', minor: '0' } });
+  const free = async () => {
+    const key = (await state.call('checkout/guest/prepare')).capability.capability;
+    assert.equal((await state.call(CART, { lines: [{ catalogItemId: 'hat', quantity: 1 }], version: null }, key)).ok, true);
+    return (await state.call(ADDONS_DOOR, { contact }, key)).checkout;
+  };
+  for (const down of [['orders'], ['orders', 'order_numbers'], ['order_numbers']]) {
+    const known = (await state.orders()).length, stop = broken(t, ...down), { state: phase, order } = await free();
+    stop();
+    assert.deepEqual([phase, order.total.minor, (await state.orders()).length, (await state.outbox()).length], ['paid', '0', known, 1], down.join());
+    await state.cron();
+    assert.deepEqual([(await state.collections.orders.get(order.orderId)).paidOrder.total.minor, (await state.orders()).length, await state.outbox()], ['0', known + 1, []], down.join());
+    const settled = state.rows();
+    await state.cron();
+    assert.deepEqual(state.rows(), settled, down.join());
+  }
+  // One that nothing cut short leaves nothing for the background check.
+  assert.equal((await free()).state, 'paid');
+  assert.deepEqual([(await state.orders()).map(order => order.number).sort(), await state.outbox(), (await carts.query()).items.length], [[1001, 1002, 1003, 1004], [], 4]);
+});
+
 test('a wrong payment on an ended checkout is shown on the free order the same cart makes next', async t => {
   const state = await store(t), locked = await state.lock({ session: true });
   assert.deepEqual((await state.pay(locked, 'capture', 'pi_1', 1)).review, ['AMOUNT_MISMATCH']);

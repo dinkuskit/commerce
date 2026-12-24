@@ -1,4 +1,4 @@
-import { epochSeconds } from "../../shared/clock.js";
+import { epochSeconds, utcTimestamp } from "../../shared/clock.js";
 import { catalogItemIdOf, fieldHasText, isRecord, sortedKeys } from "../../shared/record.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { sha256Hex } from "../../shared/secret.js";
@@ -392,14 +392,23 @@ function validateOutcome(value: PaymentOutcome, attempt: CheckoutAttempt): void 
   if (value.outcome === "paid" && !value.paymentId) fail("Missing payment identity");
 }
 
+/**
+ * Hands Orders the paid order as this read of its cart holds it. A first copy carries everything the row says, so the row
+ * then leaves the outbox, unless it changed meanwhile or holds another order. The background check sees to the rest.
+ */
 async function finishPaid(
   e: CheckoutExecution,
-  attempts: readonly CheckoutAttempt[],
+  cartId: string,
+  { version, record }: NonNullable<StoredCheckoutRead>,
   attempt: CheckoutAttempt,
   settling?: SettlementProbe,
 ): Promise<CheckoutAttempt> {
-  const handoff = await handOffPaidOrder(e, attempt, attempts);
+  const handoff = await handOffPaidOrder(e, attempt, record.attempts);
   if (settling) settling.handoff = handoff;
+  const { outboxKey, ...rest } = record;
+  if (outboxKey && e.paidOrders && handoff === "stored" && record.attempts.filter(({ order }) => order).length === 1) {
+    await e.store.compareAndSet(cartId, version, rest).catch(() => {});
+  }
   return attempt;
 }
 
@@ -454,13 +463,13 @@ async function drive(
     const index = stored.record.attempts.findIndex(a => a.attemptId === attemptId);
     const attempt = stored.record.attempts[index];
     if (!attempt) fail("Checkout not found");
-    if (attempt.phase === "paid") return finishPaid(e, stored.record.attempts, attempt, settling);
+    if (attempt.phase === "paid") return finishPaid(e, cartId, stored, attempt, settling);
     const isZero = attempt.payment.total.currency === "USD" && attempt.payment.total.minor === "0";
     const paidSibling = stored.record.attempts.find(a => (a.phase === "paid" || !!a.order) && a.attemptId !== attemptId);
     const supersededBy = create || isZero ? paidSibling : undefined;
     // Only a settling caller asks again about a checkout that ended unpaid (commerce-late-payment-makes-order-20261123).
     if (attempt.phase === "released" && !(settling && attempt.paymentReleaseReason === "expired-unpaid")) {
-      return supersededBy ? finishPaid(e, stored.record.attempts, supersededBy, settling) : attempt;
+      return supersededBy ? finishPaid(e, cartId, stored, supersededBy, settling) : attempt;
     }
     const next = structuredClone(attempt);
     if (attempt.contactSnapshot) {
@@ -504,7 +513,7 @@ async function drive(
       // never initiate another payment or complete a $0 retry; retain non-zero
       // paying retries until Payments authoritatively fences creation or confirms expiry.
       if (supersededBy) {
-        if (!isZero) return finishPaid(e, stored.record.attempts, supersededBy, settling);
+        if (!isZero) return finishPaid(e, cartId, stored, supersededBy, settling);
         release(next, "never-started");
       } else {
         if (enteringPaying) next.phase = "paying";
@@ -563,15 +572,22 @@ async function drive(
     }
     const attempts = [...stored.record.attempts];
     attempts[index] = next;
-    if (await e.store.compareAndSet(cartId, stored.version, { ...stored.record, attempts })) {
+    // The order and the note that Orders has yet to hear of it are one write, as in financial.ts.
+    const record: CheckoutRecord = { ...stored.record, attempts,
+      ...next.order && e.paidOrders && { outboxKey: stored.record.outboxKey ?? `${utcTimestamp()} ${cartId}` } };
+    if (await e.store.compareAndSet(cartId, stored.version, record)) {
       if (next.phase === "paying" && next.session) {
         // A local clock can suppress an old redirect but never authorize release.
         if ((e.now ?? epochSeconds)() >= next.session.expiresAt) return { ...next, session: undefined };
         return next;
       }
       if (paymentsFailed) return next;
-      if (next.phase === "paid") return finishPaid(e, attempts, next, settling);
-      if (next.phase === "released") return supersededBy ? finishPaid(e, stored.record.attempts, supersededBy, settling) : next;
+      if (next.phase === "paid") {
+        // The order is recorded, so a failed read changes nothing for the shopper.
+        const saved = e.paidOrders && await e.store.read(cartId).catch(() => null) || { version: stored.version, record };
+        return finishPaid(e, cartId, saved, saved.record.attempts.find(a => a.attemptId === attemptId) ?? next, settling);
+      }
+      if (next.phase === "released") return supersededBy ? finishPaid(e, cartId, stored, supersededBy, settling) : next;
     }
   }
   return fail("Checkout contention; retry");

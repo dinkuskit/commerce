@@ -264,7 +264,7 @@ export interface CheckoutRecord {
    * `emailed` was set by 0.9.0 betas that sent the email themselves; like `leftKey`, it keeps a cart from being left twice.
    */
   remindAt?: string; news?: true; emailed?: true; leftKey?: string; leftLink?: string; leftAttempt?: string;
-  /** `<time> <cartId>`, indexed: this cart's order or its money changed and Orders has yet to hear of it (financial.ts). */
+  /** `<time> <cartId>`, indexed: this cart's order or its money changed and Orders has yet to hear of it (financial.ts, orchestrate.ts). */
   outboxKey?: string;
 }
 export interface CheckoutPaymentAssociation {

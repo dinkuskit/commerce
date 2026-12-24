@@ -231,7 +231,7 @@ The Registry build asks for no network access and names no hosts. It takes payme
 
 Each item in the locked request the store takes to Payments carries the shopper's choices as the order page shows them, such as "Size: M", so Stripe's payment page shows them under the item name; items without options send none.
 
-Commerce runs a background check every minute while it is switched on. It brings Orders any payment an earlier request could not, notes left carts, deletes expired ones and finishes work an earlier request could not. If the site's scheduler fails or stalls when Commerce is switched on, the next request to Commerce registers the check instead, so the plugin does not need switching off and on.
+Commerce runs a background check every minute while it is switched on. It brings Orders any payment, or any order with nothing to pay, that an earlier request could not, notes left carts, deletes expired ones and finishes work an earlier request could not. If the site's scheduler fails or stalls when Commerce is switched on, the next request to Commerce registers the check instead, so the plugin does not need switching off and on.
 
 A browser return cannot establish payment success, and neither can the payment page the store attaches to a checkout. Use the [test-order checks](/docs/store-owners/test-order) and confirm the order in Commerce's Orders screen.
 

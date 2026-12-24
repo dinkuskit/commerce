@@ -171,7 +171,9 @@ that never became an order is visible only in this answer.
 **One write.** The event, its effect, the paid order and the cart's `outboxKey` (`<time> <cartId>`, indexed text) are one
 compare-and-set of the cart's row, tried at most five times. Commerce then tells Orders and clears `outboxKey`. If the run
 dies in between, the background check, now every minute, tells Orders of the two rows waiting longest. A row Orders cannot
-take goes to the back of the line. A cart with any payment recorded is never deleted.
+take goes to the back of the line. A cart with any payment recorded is never deleted. An order with nothing to pay has no
+event: checkout start makes it, with `outboxKey` in the same write, and the same background check finishes what a stopped
+start left.
 
 ## Limits
 
