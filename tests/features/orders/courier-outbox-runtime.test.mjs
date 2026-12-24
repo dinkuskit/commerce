@@ -46,9 +46,10 @@ async function store() {
   });
   await runtime.ensureStorageIndexesSynced();
   const orders = new PluginStorageRepository(runtime.db, ID, 'orders', descriptor.storage.orders.indexes);
+  const catalogItems = new PluginStorageRepository(runtime.db, ID, 'catalog_items', descriptor.storage.catalog_items.indexes);
   const call = (route, body, user) => runtime.handlePluginApiRoute(ID, 'POST', route, new Request('https://shop.test/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), user);
   return {
-    runtime, orders,
+    runtime, orders, catalogItems,
     keep: (id, email, name, lines, { variant, ...extra } = {}) => orders.put(id, { paidOrder: { ...paidOrder(id, email, name, lines), ...(variant && { variantSelections: [{
       schema: 'dinkuskit.commerce.checkout-variant-selection/v1', ...variant, fulfillment: 'physical', selections: [{ optionId: 'size', optionLabel: 'Size', valueId: 'm', valueLabel: 'M' }] }] }) },
       emailKey: email, number: 1000 + Number(id.slice(-1)), revision: 1, ...extra }),
@@ -123,6 +124,7 @@ test('order.paid gives each order this version stored, with what the order confi
     const pricing = { schema: 'dinkuskit.commerce.checkout-pricing/v1', merchandiseSubtotal: usd('4800'), couponDiscount: usd('0'), netMerchandise: usd('4800'),
       shipping: { configurationId: 'flat', revision: 1, mode: 'flat', charge: usd('600') }, finalTotal: usd('5400'), lines: [] };
     // Two size M tees, paid on this version: a paid-news key and the pricing the checkout froze.
+    await shop.catalogItems.put('tee-m', { itemId: 'tee-m', kind: 'variant_member', name: 'Smoky Mountain Tee', sku: 'TEE-M', skuKey: 'tee-m', fulfillment: 'physical', sellable: true, variantProductId: 'tee', createdAt: paidAt, updatedAt: paidAt });
     await shop.keep('order-5', 'ana@buyer.test', 'Ana Buyer', [['tee-m', 'Smoky Mountain Tee']], { variant: { productId: 'tee', catalogItemId: 'tee-m' }, paidKey: `${paidAt} order-5` });
     await shop.orders.put('order-5', { ...(await shop.orders.get('order-5')), paidOrder: { ...(await shop.orders.get('order-5')).paidOrder,
       lines: [{ catalogItemId: 'tee-m', quantity: 2, name: 'Smoky Mountain Tee', unitPrice: usd('2400') }], total: usd('5400'), pricing,
@@ -141,9 +143,10 @@ test('order.paid gives each order this version stored, with what the order confi
     assert.deepEqual(paid.items.map(item => item.id), ['order-5:paid', 'order-7:paid']);
     assert.deepEqual(paid.items[0], { id: 'order-5:paid', at: paidAt, data: {
       orderId: 'order-5', number: 1005, test: true, email: 'ana@buyer.test', name: 'Ana Buyer', shipTo: delivery('Ana Buyer'),
-      lines: [{ name: 'Smoky Mountain Tee', options: 'Size: M', quantity: 2, unitPrice: usd('2400') }],
+      lines: [{ catalogItemId: 'tee-m', productId: 'tee', sku: 'TEE-M', name: 'Smoky Mountain Tee', options: 'Size: M', quantity: 2, unitPrice: usd('2400') }],
       subtotal: usd('4800'), discount: null, shipping: usd('600'), tax: null, total: usd('5400'), addons: [],
       attributes: { account_id: 'acct_42', 'credit.sku': 'compute-100' } } });
+    assert.deepEqual([paid.items[1].data.lines[0].catalogItemId, paid.items[1].data.lines[0].productId, paid.items[1].data.lines[0].sku], ['item-0', 'item-0', null], 'deleted/missing catalog item falls back to productId=catalogItemId and sku=null');
     const bytes = item => new TextEncoder().encode(JSON.stringify(item)).length;
     const big = paid.items[1].data;
     assert.ok(bytes(fullBag) > 950 && bytes(fullBag) <= 1000, String(bytes(fullBag)));
@@ -246,4 +249,68 @@ test('the rows waiting for Orders and the refund news are read through their ind
       assert.match(plan, new RegExp(`USING INDEX \\S*${key}\\S* .*>`), plan);
     }
   } finally { await shop.stop(); }
+});
+
+test('order.paid chunks SKU reads under D1 100-parameter limit and defers large pages within 30 storage calls', async () => {
+  const shop = await store();
+  try {
+    skew = 0;
+    const paidAt = new Date(Date.now() - 120_000).toISOString();
+    // 32 orders * 45 distinct catalog IDs = 1,440 distinct IDs (> 100 D1 param limit and > 1,280 per-page SKU cap).
+    const expectedIds = [];
+    for (let o = 0; o < 32; o++) {
+      const orderId = `order-bulk-${String(o).padStart(2, '0')}`;
+      expectedIds.push(`${orderId}:paid`);
+      const lines = [];
+      for (let i = 0; i < 45; i++) {
+        const cid = `sku-${o}-${i}`;
+        lines.push([cid, `Item ${o}-${i}`]);
+        if (i === 0) {
+          await shop.catalogItems.put(cid, {
+            itemId: cid, kind: 'simple', name: `Item ${o}-0`, sku: `SKU-${o}-0`, skuKey: `sku-${o}-0`,
+            fulfillment: 'physical', sellable: true, createdAt: paidAt, updatedAt: paidAt,
+          });
+        }
+      }
+      await shop.keep(orderId, 'bulk@buyer.test', 'Bulk Buyer', lines, { paidKey: `${paidAt} ${orderId}` });
+    }
+
+    // Track SQLite parameter count per query and total DB queries per courier/outbox call.
+    let maxBoundParams = 0;
+    let queriesInCall = 0;
+    const origExecute = shop.runtime.db.getExecutor().executeQuery.bind(shop.runtime.db.getExecutor());
+    shop.runtime.db.getExecutor().executeQuery = async (compiledQuery, ...rest) => {
+      queriesInCall++;
+      const count = compiledQuery.parameters?.length ?? 0;
+      if (count > maxBoundParams) maxBoundParams = count;
+      if (count > 100) throw new Error(`D1_ERROR: too many SQL variables (${count})`);
+      return origExecute(compiledQuery, ...rest);
+    };
+
+    const collected = [];
+    let after = null;
+    let pages = 0;
+    for (;;) {
+      queriesInCall = 0;
+      const res = await shop.since(after, 50, { topic: 'order.paid' });
+      assert.equal(res.success, true, JSON.stringify(res.error));
+      pages++;
+      assert.ok(queriesInCall <= 30, `expected <= 30 storage queries per page, got ${queriesInCall}`);
+      collected.push(...res.data.items);
+      if (!res.data.more) break;
+      assert.notEqual(res.data.next, after, 'bookmark must advance when more is true');
+      after = res.data.next;
+      assert.ok(pages < 10, 'pagination must terminate');
+    }
+
+    assert.ok(pages >= 2, `expected multi-page deferral for 1,440 distinct IDs, got ${pages} page(s)`);
+    assert.ok(maxBoundParams <= 100, `expected <= 100 bound params per statement, got ${maxBoundParams}`);
+    assert.deepEqual(collected.map(item => item.id), expectedIds, 'every paid order emitted once in order');
+    assert.equal(collected[0].data.lines[0].sku, 'SKU-0-0');
+    assert.equal(collected[0].data.lines[1].sku, null);
+    assert.equal(collected[31].data.lines[0].sku, 'SKU-31-0');
+  } finally {
+    skew = 0;
+    await shop.stop();
+  }
 });
