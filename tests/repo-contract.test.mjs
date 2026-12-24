@@ -58,13 +58,13 @@ const requiredPublicManifest = {
   },
   files: ["dist", "emdash-plugin.jsonc", "cli"],
   peerDependencies: {
-    emdash: "1.7.1",
+    emdash: "1.8.0",
   },
   dinkuskit: {
     emdashCompatibility: {
-      apiPeer: "1.7.1",
+      apiPeer: "1.8.0",
       nodeEngine: ">=24.15.0 <25",
-      packageIntegrity: "sha512-mZsJTsXtInYTr6o/7RZ9J+DrHbQKzc3ukHoSxREYBqQzzItF9eUfOLkjwhRzRkBBq0fZmbI0RhTSvHtVFA6jsQ==",
+      packageIntegrity: "sha512-gJ0l7F3pnDUyShwik/nYrrEChdWM0Vc2bqn1xkPcKlfp5LjXcFqwMSVTxgp1/zkn1GAz8BCu5atOpQIpz+olqA==",
       mountedSitePilot: "private",
       requiredSourceVisibility: "public",
       requiredSourceRepository: "https://github.com/emdash-cms/emdash",

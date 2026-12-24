@@ -118,14 +118,14 @@ export async function auditRepository(root = repositoryRoot) {
   if (manifest.repository?.url !== "git+https://github.com/dinkuskit/commerce.git") {
     findings.push("package repository must be dinkuskit/commerce");
   }
-  if (manifest.peerDependencies?.emdash !== "1.7.1") {
-    findings.push("runtime peer must pin exact emdash 1.7.1");
+  if (manifest.peerDependencies?.emdash !== "1.8.0") {
+    findings.push("runtime peer must pin exact emdash 1.8.0");
   }
   const compatibility = manifest.dinkuskit?.emdashCompatibility;
   const requiredCompatibility = {
-    apiPeer: "1.7.1",
+    apiPeer: "1.8.0",
     nodeEngine: ">=24.15.0 <25",
-    packageIntegrity: "sha512-mZsJTsXtInYTr6o/7RZ9J+DrHbQKzc3ukHoSxREYBqQzzItF9eUfOLkjwhRzRkBBq0fZmbI0RhTSvHtVFA6jsQ==",
+    packageIntegrity: "sha512-gJ0l7F3pnDUyShwik/nYrrEChdWM0Vc2bqn1xkPcKlfp5LjXcFqwMSVTxgp1/zkn1GAz8BCu5atOpQIpz+olqA==",
     mountedSitePilot: "private",
     requiredSourceVisibility: "public",
     requiredSourceRepository: "https://github.com/emdash-cms/emdash",
