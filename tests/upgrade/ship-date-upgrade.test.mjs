@@ -114,8 +114,9 @@ if (process.env.SHIP_DATE_UPGRADE_PHASE === 'old') {
   assert.deepEqual(stock(await shop.item(hat)), stock(oldHat), 'the 0.8.0 hat\'s stock reads exactly as before');
   assert.deepEqual(stock(await shop.item(tee)), stock(oldTee), 'the 0.8.0 tee\'s stock, M and L, reads exactly as before');
   assert.equal(JSON.stringify(await shop.item(tee)).includes('shipBy'), false);
+  const channel = { title: 'Shop', link: 'https://shop.test/', description: 'Proof' };
   const facts = (product) => ({ product, content: { canonicalUrl: `https://shop.test/products/${product.id}`, title: product.name, description: 'Proof', imageUrls: [] }, eligibility: ['google-merchant'] });
-  assert.equal(buildGoogleMerchantFeed([facts((await shop.item(hat)))]).includes('<item>'), false, 'an undated backorder stays out of Google');
+  assert.equal(buildGoogleMerchantFeed([facts((await shop.item(hat)))], { channel }).includes('<item>'), false, 'an undated backorder stays out of Google');
 
   // The panel opens on the 0.8.0 hat with an empty date box under On backorder.
   const panel = await shop.panel('page-hat', { type: 'panel_load' });
@@ -136,7 +137,7 @@ if (process.env.SHIP_DATE_UPGRADE_PHASE === 'old') {
   assert.equal(newHat.availability.shipBy, hatDate);
   assert.deepEqual(newTee.variants.members.map(m => [m.sku, m.availability.status, m.availability.shipBy]),
     [['TEE', 'in-stock', undefined], ['TEE-L', 'available-on-backorder', largeDate]]);
-  const google = buildGoogleMerchantFeed([facts(newHat), facts(newTee)]);
+  const google = buildGoogleMerchantFeed([facts(newHat), facts(newTee)], { channel });
   assert.match(google, new RegExp(`<g:availability_date>${hatDate}T00:00:00Z</g:availability_date>`));
   assert.match(google, new RegExp(`<g:availability_date>${largeDate}T00:00:00Z</g:availability_date>`));
   t.diagnostic(`after upgrade: hat shipBy=${newHat.availability.shipBy}; tee L shipBy=${newTee.variants.members[1].availability.shipBy}, M none; Google rows ${google.match(/<item>/g).length} with availability_date ${google.match(/availability_date>/g).length / 2}`);

@@ -38,13 +38,13 @@ A product with no standard category sends none of these, and a category with
 no Google number sends only the agent fields. Stores type the category id in the
 product page's own `product_category` field; Commerce has no panel for it.
 
-For a complete RSS 2.0 document, call `buildGoogleMerchantFeed(rows, { channel })`
-with the public store's `title`, canonical home `link`, and `description`. These
+Call `buildGoogleMerchantFeed(rows, { channel })` with the public store's
+`title`, canonical home `link`, and `description`, which RSS 2.0 requires. These
 three escaped elements appear directly in `<channel>`, even if no rows qualify.
 The title and description must contain only XML 1.0 characters. Use `now` in
-the options to supply a clock for date-based tests. The former
-`(rows, now?)` call still returns its original item-only channel for compatibility;
-update public feeds to supply metadata rather than guessing it from a product.
+the options to supply a clock for date-based tests. A call without `channel`
+throws a `TypeError`, including the former `(rows, now?)` call that returned an
+item-only channel; supply store metadata rather than guessing it from a product.
 
 Every item carries `g:condition` `new` (Commerce has no used or refurbished
 condition, and the Meta CSV already sends `new`). When an item has neither a

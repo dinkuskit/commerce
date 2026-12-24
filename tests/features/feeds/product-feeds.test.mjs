@@ -14,6 +14,8 @@ import {
 } from "../../../dist/features/feeds/index.js";
 import { buildProductJsonLd } from "../../../dist/features/structured-data/index.js";
 
+const channel = { title: "Example Store", link: "https://shop.example.test/", description: "Everything in the shop" };
+
 function product(overrides = {}) {
   return {
     id: "item-hat",
@@ -60,13 +62,13 @@ test("new products are not eligible until explicitly opted in", async () => {
 
 test("opt-in and opt-out are reflected in both deterministic feeds", async () => {
   const row = facts();
-  const google = buildGoogleMerchantFeed([row]);
+  const google = buildGoogleMerchantFeed([row], { channel });
   const meta = buildMetaCatalogFeed([row]);
   assert.match(google, /<g:id>item-hat<\/g:id>/);
   assert.match(google, /<g:price>19\.99 USD<\/g:price>/);
   assert.match(meta, /"item-hat","item-hat"/);
   assert.match(meta, /"19\.99 USD"/);
-  assert.equal(buildGoogleMerchantFeed([{ ...row, eligibility: [] }]).includes("item-hat"), false);
+  assert.equal(buildGoogleMerchantFeed([{ ...row, eligibility: [] }], { channel }).includes("item-hat"), false);
   assert.equal(buildMetaCatalogFeed([{ ...row, eligibility: [] }]).split("\n").length, 2);
 });
 
@@ -85,9 +87,9 @@ test("catalog facts, JSON-LD and feeds share price and availability", () => {
   assert.equal(row.product.price.minor, "1999");
   assert.equal(jsonLd.offers.price, "19.99");
   assert.equal(jsonLd.offers.availability, "https://schema.org/InStock");
-  assert.match(buildGoogleMerchantFeed([row]), /19\.99 USD/);
+  assert.match(buildGoogleMerchantFeed([row], { channel }), /19\.99 USD/);
   assert.match(buildMetaCatalogFeed([row]), /19\.99 USD/);
-  assert.match(buildGoogleMerchantFeed([row]), /in stock/);
+  assert.match(buildGoogleMerchantFeed([row], { channel }), /in stock/);
   assert.match(buildMetaCatalogFeed([row]), /in stock/);
 });
 
@@ -100,7 +102,7 @@ test("backorder rows keep backorder availability, matching JSON-LD BackOrder", (
     page: { url: row.content.canonicalUrl, name: row.content.title },
   });
   assert.equal(jsonLd.offers.availability, "https://schema.org/BackOrder");
-  const google = buildGoogleMerchantFeed([row], new Date("2026-11-25T01:00:00Z"));
+  const google = buildGoogleMerchantFeed([row], { channel, now: new Date("2026-11-25T01:00:00Z") });
   const meta = buildMetaCatalogFeed([row]);
   assert.match(google, /<g:availability>backorder<\/g:availability><g:availability_date>2026-12-12T00:00:00Z<\/g:availability_date>/);
   assert.equal(google.includes("preorder"), false);
@@ -111,20 +113,20 @@ test("backorder rows keep backorder availability, matching JSON-LD BackOrder", (
 test("Google needs a ship date on a backorder row: none, a passed one or one over a year ahead leaves the row out of Google only", () => {
   const now = new Date("2026-11-25T01:00:00Z");
   const row = shipBy => facts({ product: product({ availability: { status: "available-on-backorder", sellable: true, listable: true, ...(shipBy ? { shipBy } : {}) } }) });
-  const sent = shipBy => buildGoogleMerchantFeed([row(shipBy)], now).includes("<g:id>item-hat</g:id>");
+  const sent = shipBy => buildGoogleMerchantFeed([row(shipBy)], { channel, now }).includes("<g:id>item-hat</g:id>");
   assert.deepEqual([undefined, "2026-11-24", "2026-11-25", "2026-11-26", "2027-11-25", "2027-11-26", "12/12/2026"].map(sent),
     [false, false, false, true, true, false, false], "only tomorrow up to a year from today counts");
   for (const shipBy of [undefined, "2026-11-24"]) assert.match(buildMetaCatalogFeed([row(shipBy)]), /"available for order"/, "Meta needs no date");
   assert.equal(backorderShipDate({ status: "in-stock", shipBy: "2026-12-12" }, now), undefined, "a date on an item no longer on backorder is not shown");
   assert.equal(backorderShipDate({ status: "available-on-backorder", shipBy: "2026-12-12" }, now), "2026-12-12");
   for (const shipBy of ["2027-02-31", "2026-13-01", "12/12/2026", ["2026-12-12"]]) assert.equal(backorderShipDate({ status: "available-on-backorder", shipBy }, now), undefined, `${shipBy} is not a calendar day`);
-  assert.equal(buildGoogleMerchantFeed([facts()], now).includes("availability_date"), false, "an in-stock row carries no date");
+  assert.equal(buildGoogleMerchantFeed([facts()], { channel, now }).includes("availability_date"), false, "an in-stock row carries no date");
 });
 
 test("secondary images are kept as additional image links in both feeds", () => {
   const urls = Array.from({ length: 23 }, (_, index) => `https://cdn.example.test/hat-${index}.jpg`);
   const row = facts({ content: { ...facts().content, imageUrls: urls } });
-  const google = buildGoogleMerchantFeed([row]);
+  const google = buildGoogleMerchantFeed([row], { channel });
   assert.match(google, /<g:image_link>https:\/\/cdn\.example\.test\/hat-0\.jpg<\/g:image_link>/);
   const googleExtra = [...google.matchAll(/<g:additional_image_link>([^<]+)<\/g:additional_image_link>/g)].map((match) => match[1]);
   assert.deepEqual(googleExtra, urls.slice(1, 11));
@@ -133,7 +135,7 @@ test("secondary images are kept as additional image links in both feeds", () => 
   assert.match(header, /"image_link","additional_image_link"/);
   assert.equal(meta.includes(`"${urls.slice(1, 21).join(",")}"`), true);
   assert.equal(meta.includes("hat-21.jpg"), false);
-  const single = buildGoogleMerchantFeed([facts()]);
+  const single = buildGoogleMerchantFeed([facts()], { channel });
   assert.equal(single.includes("g:additional_image_link"), false);
 });
 
@@ -141,7 +143,7 @@ test("optional identifiers and images are not invented", () => {
   const row = facts({
     content: { canonicalUrl: "https://shop.example.test/products/hat", title: "Hat" },
   });
-  const google = buildGoogleMerchantFeed([row]);
+  const google = buildGoogleMerchantFeed([row], { channel });
   const meta = buildMetaCatalogFeed([row]);
   assert.equal(google.includes("g:image_link"), false);
   assert.equal(google.includes("g:gtin"), false);
@@ -153,15 +155,15 @@ test("optional identifiers and images are not invented", () => {
 
 test("identifiers come from the catalog public product, including MPN", () => {
   const row = facts({ product: product({ gtin: "00012345678905", mpn: "HAT-MPN-7", brand: "Acme Wool" }) });
-  const google = buildGoogleMerchantFeed([row]);
+  const google = buildGoogleMerchantFeed([row], { channel });
   assert.match(google, /<g:gtin>00012345678905<\/g:gtin>/);
   assert.match(google, /<g:mpn>HAT-MPN-7<\/g:mpn>/);
   assert.match(google, /<g:brand>Acme Wool<\/g:brand>/);
   assert.match(google, /<g:condition>new<\/g:condition>/);
   assert.equal(google.includes("g:identifier_exists"), false);
-  const brandAndMpn = buildGoogleMerchantFeed([facts({ product: product({ mpn: "HAT-MPN-7", brand: "Acme Wool" }) })]);
+  const brandAndMpn = buildGoogleMerchantFeed([facts({ product: product({ mpn: "HAT-MPN-7", brand: "Acme Wool" }) })], { channel });
   assert.equal(brandAndMpn.includes("g:identifier_exists"), false);
-  const brandOnly = buildGoogleMerchantFeed([facts({ product: product({ brand: "Acme Wool" }) })]);
+  const brandOnly = buildGoogleMerchantFeed([facts({ product: product({ brand: "Acme Wool" }) })], { channel });
   assert.match(brandOnly, /<g:identifier_exists>no<\/g:identifier_exists>/);
   const [header, line] = buildMetaCatalogFeed([row]).trim().split("\n");
   const columns = header.split(",").map((cell) => cell.replaceAll('"', ""));
@@ -170,7 +172,7 @@ test("identifiers come from the catalog public product, including MPN", () => {
   assert.equal(cells[columns.indexOf("mpn")], "HAT-MPN-7");
   assert.equal(cells[columns.indexOf("brand")], "Acme Wool");
   const hostOnly = facts({ gtin: "99999999999999", brand: "Host Brand" });
-  assert.equal(buildGoogleMerchantFeed([hostOnly]).includes("99999999999999"), false);
+  assert.equal(buildGoogleMerchantFeed([hostOnly], { channel }).includes("99999999999999"), false);
   assert.equal(buildMetaCatalogFeed([hostOnly]).includes("Host Brand"), false);
 });
 
@@ -179,7 +181,7 @@ test("identifiers come from the catalog public product, including MPN", () => {
 test("a standard category reaches every feed, and Uncategorized sends none", () => {
   const hats = { taxonomy: "shopify", version: "2026-11", id: "aa-2-17", name: "Hats", googleId: "173" };
   const row = facts({ content: { ...facts().content, standardCategory: hats, productType: "Winter & hats" } });
-  const google = buildGoogleMerchantFeed([row]);
+  const google = buildGoogleMerchantFeed([row], { channel });
   assert.match(google, /<g:google_product_category>173<\/g:google_product_category>/);
   assert.match(google, /<g:product_type>Winter &amp; hats<\/g:product_type>/);
   const [header, line] = buildMetaCatalogFeed([row]).trim().split("\n");
@@ -194,12 +196,12 @@ test("a standard category reaches every feed, and Uncategorized sends none", () 
   // A category Shopify maps to nothing keeps its agent entry and sends Google nothing, never a guess.
   const seeds = { taxonomy: "shopify", version: "2026-11", id: "fb-4-3-2", name: "Non-Viable Seeds" };
   const unmapped = facts({ content: { ...facts().content, standardCategory: seeds } });
-  assert.equal(buildGoogleMerchantFeed([unmapped]).includes("google_product_category"), false);
+  assert.equal(buildGoogleMerchantFeed([unmapped], { channel }).includes("google_product_category"), false);
   assert.equal(buildMetaCatalogFeed([unmapped]).includes("google_product_category"), false);
 
   // Uncategorized: no category anywhere, and Meta's header is what it was.
   const plain = facts();
-  assert.equal(/google_product_category|product_type/.test(buildGoogleMerchantFeed([plain])), false);
+  assert.equal(/google_product_category|product_type/.test(buildGoogleMerchantFeed([plain], { channel })), false);
   assert.equal(buildMetaCatalogFeed([plain]).split("\n")[0].includes("product_type"), false);
   assert.equal("category" in buildAgentCatalogFeed({ storeName: "Shop", siteOrigin: "https://shop.example.test", products: [plain] }).products[0], false);
 });
@@ -217,7 +219,7 @@ test("feed paging is bounded and deterministic", () => {
 
 test("XML-illegal characters in product text are dropped, so one product cannot break the whole feed", () => {
   const bad = facts({ content: { ...facts().content, title: "Wool\u0000 hat\u000B\uD800", description: "Warm\u001F and \uD83E\uDDE2 useful\uFFFF" } });
-  const google = buildGoogleMerchantFeed([bad, facts({ product: product({ id: "item-scarf" }) })]);
+  const google = buildGoogleMerchantFeed([bad, facts({ product: product({ id: "item-scarf" }) })], { channel });
   assert.doesNotMatch(google, /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/);
   assert.doesNotMatch(google, /[\uD800-\uDFFF]/u, "no lone surrogate is left");
   assert.match(google, /Wool hat/);
