@@ -75,7 +75,7 @@ test("add-on answers price the lines, flat shipping, conservation, and replay im
   assert.equal(calls, 2);
 });
 
-// checkout-free-shipping-over-20261027: the owner's amount from DinkusKit.com waives flat shipping.
+// checkout-free-shipping-over-20261027: the owner's amount from Commerce settings waives flat shipping.
 test("flat shipping is free once the goods reach the owner's free-shipping amount", async (t) => {
   const state = await setup();
   t.after(() => state.opened.db.close());

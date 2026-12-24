@@ -33,13 +33,21 @@ Commerce runs one build everywhere, the Registry (sandboxed) build
 (`commerce-one-build-registry-20261031`, Ronald, 31 Oct 2026). It comes from
 `emdash-plugin.jsonc` and `src/plugin.ts` (see Sandbox distribution below), and
 an EmDash site installs it from the Registry or from `@dinkuskit/commerce/sandbox`
-with `@dinkuskit/commerce/descriptor`. It serves Block Kit admin only (no React
+with `@dinkuskit/commerce/descriptor`. That includes a store on its owner's own
+Cloudflare account: there is one listing, `dinkus-commerce`, and no self-hosted
+edition (`dinkus-commerce-beta` is its test channel). Commerce runs inside the
+store's own Worker, declares no network access and no allowed hosts, and needs
+no `dinkuskit.com` address. It serves Block Kit admin only (no React
 admin screens; `commerce-admin-block-kit-only-20261024`): the product panels,
 the Orders and Commerce settings pages, the private `catalog` and `orders`
 routes, the store's publish check, the public catalog reads, checkout, the order
 lookup and the private doors for the store's own code (`checkout/host`,
-`checkout/session`, `fulfillment`). The Template Store's local dev, demo,
-playground and browser tests all install it.
+`checkout/session`, `checkout/financial-event`, `fulfillment`). In the Template
+Store that code is
+[`@dinkuskit/host`](https://github.com/dinkuskit/template-store/tree/main/packages/host);
+the contract is [the host seam](docs/contracts/host-seam.md). The Template
+Store's local dev, demo, playground and browser tests all install the Registry
+build.
 
 The package root (`@dinkuskit/commerce`) is a library, not an EmDash plugin
 entry: it exports Commerce's feature libraries (catalog, checkout,
@@ -70,13 +78,13 @@ and Ship in
 [run 18](https://github.com/saariuslystoned/SaariusSkills/actions/runs/39533111037)
 on 21 Oct 2026.
 
-The package's latest release is `0.8.0` ([changes](CHANGELOG.md)). On `main`,
-not released yet: the package root is a library only, with no native EmDash
-plugin entry (`createPlugin` and `dinkusCommerce` are removed; breaking for a
-site that mounted them, which installs the Registry build instead), and the
-pending changes in [`.changeset/`](.changeset/). They reach stores through the
-next beta and then a final release, each on the owner's go; see
-[docs/RELEASING.md](docs/RELEASING.md). Older release records are in
+The package's latest release is `0.9.0` ([changes](CHANGELOG.md)). It still
+declares `network:request` and four `dinkuskit.com` hosts, and takes payments
+through DinkusKit's hosted service. On `main` and in beta `0.10.0-beta.2`, not
+in a stable release yet: Commerce with no network access and no allowed hosts,
+as described above. The other pending changes are in
+[`.changeset/`](.changeset/). They reach stores through the next beta and then a
+final release, each on the owner's go; see [docs/RELEASING.md](docs/RELEASING.md). Older release records are in
 [docs/implementation/releases.md](docs/implementation/releases.md).
 
 Development and the private package's runtime peer are pinned to exact

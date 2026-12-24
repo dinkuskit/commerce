@@ -18,8 +18,9 @@ untitled gets its product before it is published; a Save with neither is
 refused. A page with a title has no such field, and its title wins over any
 name submitted. Reading the saved draft itself would need the
 `content:revisions:read` capability.
-The panel declares no `draft` access: `admin.editor-draft:read` together with
-`network:request` makes EmDash warn that unsaved content may leave the site.
+The panel declares no `draft` access, and Commerce declares no
+`network:request`: the two together make EmDash warn that unsaved content may
+leave the site.
 Commerce holds the link between a page and its product
 (`catalog-page-link-in-commerce-20261029`): a product page has no Commerce
 product field, so there is nothing on the page to type into or save.
