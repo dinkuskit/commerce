@@ -1,6 +1,6 @@
 import { catalogValue, saveProductData, type CatalogReader } from "./product-state.js";
 import { hasText, isRecord } from "../../shared/record.js";
-import { CatalogError, catalogFail, catalogStorage } from "./errors.js";
+import { CatalogError, catalogFail, catalogStorage, invalidCatalogInput } from "./errors.js";
 import { moneyEquals, normalizeMoney, saleIsStrictlyLower } from "./money.js";
 import type {
   CatalogItemPriceResolution,
@@ -19,17 +19,17 @@ export function catalogPriceRecord(catalogItemId: string, regular: Money, sale?:
 
 function requireCatalogItemId(value: unknown): string {
   if (!hasText(value)) {
-    catalogFail("INVALID_INPUT", "catalogItemId must be a non-empty string");
+    invalidCatalogInput("catalogItemId must be a non-empty string");
   }
   return value.trim();
 }
 
 function normalizeSetInput(value: unknown): SetCatalogItemPriceInput {
   if (!isRecord(value)) {
-    catalogFail("INVALID_INPUT", "price input must be an object");
+    invalidCatalogInput("price input must be an object");
   }
   if (Object.keys(value).length !== 2) {
-    catalogFail("INVALID_INPUT", "price setting accepts only catalogItemId and amount",);
+    invalidCatalogInput("price setting accepts only catalogItemId and amount",);
   }
   return {
     catalogItemId: requireCatalogItemId(value.catalogItemId),
@@ -39,10 +39,10 @@ function normalizeSetInput(value: unknown): SetCatalogItemPriceInput {
 
 function normalizeClearInput(value: unknown): ClearCatalogItemPriceInput {
   if (!isRecord(value)) {
-    catalogFail("INVALID_INPUT", "price clear input must be an object");
+    invalidCatalogInput("price clear input must be an object");
   }
   if (Object.keys(value).length !== 1) {
-    catalogFail("INVALID_INPUT", "price clear accepts only catalogItemId");
+    invalidCatalogInput("price clear accepts only catalogItemId");
   }
   return { catalogItemId: requireCatalogItemId(value.catalogItemId) };
 }

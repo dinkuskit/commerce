@@ -1,7 +1,7 @@
 import { catalogItemState } from "./product-state.js";
 import { readMany } from "../../shared/read-many.js";
 import { catalogItemIdOf, isRecord } from "../../shared/record.js";
-import { catalogFail } from "./errors.js";
+import { catalogFail, invalidCatalogInput } from "./errors.js";
 import { createCatalogItem } from "./create-catalog-item.js";
 import type {
   CatalogFulfillment, CatalogItemRecord, CatalogStorageRecord, CatalogVariantMember,
@@ -47,17 +47,17 @@ export interface CatalogVariantReader {
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,159}$/;
 const id = (v: unknown, field: string) => {
-  if (typeof v !== "string" || !ID.test(v)) catalogFail("INVALID_INPUT", `invalid ${field}`);
+  if (typeof v !== "string" || !ID.test(v)) invalidCatalogInput(`invalid ${field}`);
   return v;
 };
 // Measured after NFKC, as product names are: one character can grow to 18.
 const text = (v: unknown, field: string) => {
   const t = typeof v === "string" ? v.normalize("NFKC").trim() : "";
-  if (!t || t.length > 160) catalogFail("INVALID_INPUT", `${field} must be a non-empty string`);
+  if (!t || t.length > 160) invalidCatalogInput(`${field} must be a non-empty string`);
   return t;
 };
 const fill = (v: unknown): CatalogFulfillment => {
-  if (v !== "physical" && v !== "digital") catalogFail("INVALID_INPUT", "fulfillment must be physical or digital");
+  if (v !== "physical" && v !== "digital") invalidCatalogInput("fulfillment must be physical or digital");
   return v;
 };
 const key = (s: readonly CatalogVariantSelection[]) =>
@@ -187,17 +187,17 @@ const hasValue = (option: CatalogVariantOption, valueId: string) => option.value
 
 function ensureVariantValue(option: ReturnType<typeof copyOptions>[number], valueId: string, selection: Record<string, unknown>) {
   if (hasValue(option, valueId)) return;
-  if (selection.label === undefined || option.values.length >= 50) catalogFail("INVALID_INPUT", "unknown variant value");
+  if (selection.label === undefined || option.values.length >= 50) invalidCatalogInput("unknown variant value");
   option.values.push({ valueId, label: text(selection.label, "value label") });
 }
 
 function checkRevision(input: { expectedRevision?: number }, revision: () => number): void {
-  if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision! < 0) catalogFail("INVALID_INPUT", "invalid expectedRevision");
+  if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision! < 0) invalidCatalogInput("invalid expectedRevision");
   if (input.expectedRevision !== revision()) catalogFail("COMMAND_CONFLICT", "options changed; reload first");
 }
 
 function checkVariantInput(input: unknown): asserts input is Record<string, unknown> {
-  if (!isRecord(input)) catalogFail("INVALID_INPUT", "variant input must be an object");
+  if (!isRecord(input)) invalidCatalogInput("variant input must be an object");
 }
 
 function newVariantItem(input: VariantMemberInput) {
@@ -223,32 +223,32 @@ export async function addCatalogVariantMember(
     catalogFail("CATALOG_ITEM_NOT_FOUND", "product has no options");
   const p = valid(parent.value.variantProduct, productId);
   if (p.creationPayload === payload(raw)) return { changed: false, product: p };
-  if (!p.options.length) catalogFail("INVALID_INPUT", "variant product has no options");
+  if (!p.options.length) invalidCatalogInput("variant product has no options");
   // A new member is always fenced by the caller's revision, so a stale request cannot write old member values.
   checkRevision(raw, () => p.revision);
-  if (p.members.length >= 50) catalogFail("INVALID_INPUT", "variant member cap exceeded");
+  if (p.members.length >= 50) invalidCatalogInput("variant member cap exceeded");
   if (!Array.isArray(raw.selections) || raw.selections.length !== p.options.length)
-    catalogFail("INVALID_INPUT", "new member needs every option's value");
+    invalidCatalogInput("new member needs every option's value");
   const nextOptions = copyOptions(p);
   const seenOptions = new Set<string>(), byOption = new Map<string, string>();
   for (const s of raw.selections) {
-    if (!isRecord(s)) catalogFail("INVALID_INPUT", "variant selection is required");
+    if (!isRecord(s)) invalidCatalogInput("variant selection is required");
     const oId = id(s.optionId, "optionId"), vId = id(s.valueId, "valueId");
     const o = nextOptions.find(x => x.optionId === oId);
-    if (!o || seenOptions.has(oId)) catalogFail("INVALID_INPUT", "new member needs every option's value");
+    if (!o || seenOptions.has(oId)) invalidCatalogInput("new member needs every option's value");
     seenOptions.add(oId);
     ensureVariantValue(o, vId, s);
     byOption.set(oId, vId);
   }
   const selections = nextOptions.map(o => ({ optionId: o.optionId, valueId: byOption.get(o.optionId)! }));
-  if (p.members.some(m => same(m.selections, selections))) catalogFail("INVALID_INPUT", "duplicate variant combination");
+  if (p.members.some(m => same(m.selections, selections))) invalidCatalogInput("duplicate variant combination");
   const item = newVariantItem(raw);
   const f = item.fulfillment;
   const created = await createCatalogItem(storage.catalog as never, item, {
     ...options, variantMember: { productId, selections, fulfillment: f },
   });
   if (created.item.itemId === productId || p.members.some(m => m.catalogItemId === created.item.itemId))
-    catalogFail("INVALID_INPUT", "only the default item may be reused");
+    invalidCatalogInput("only the default item may be reused");
   const next: CatalogVariantProduct = {
     ...p, creationPayload: payload(raw), revision: p.revision + 1, options: nextOptions,
     members: [...p.members, { catalogItemId: created.item.itemId, selections, fulfillment: f }],
@@ -284,37 +284,37 @@ export async function addCatalogVariantOption(
   }
   const optionId = id(input.optionId, "optionId"), optionLabel = text(input.optionLabel, "option label");
   if (p.options.some(o => o.optionId === optionId))
-    catalogFail("INVALID_INPUT", "variant option already exists");
-  if (p.options.length >= 3) catalogFail("INVALID_INPUT", "variant option cap exceeded");
+    invalidCatalogInput("variant option already exists");
+  if (p.options.length >= 3) invalidCatalogInput("variant option cap exceeded");
   const empty = p.options.length === 0;
   if (!Array.isArray(input.values) || input.values.length < 2 || input.values.length > 50 ||
       (empty && input.members === undefined && (!input.values[0]?.member || input.values[0].member.catalogItemId !== productId)))
-    catalogFail("INVALID_INPUT", "an option needs 2-50 values");
+    invalidCatalogInput("an option needs 2-50 values");
   const values: CatalogVariantOptionValue[] = [], seenValues = new Set<string>();
   const entries: { entry: VariantMemberInput; defaultValueId?: string }[] = [];
   for (const [i, v] of input.values.entries()) {
-    if (!isRecord(v)) catalogFail("INVALID_INPUT", "variant value is required");
+    if (!isRecord(v)) invalidCatalogInput("variant value is required");
     const valueId = id(v.valueId, "valueId"), label = text(v.label, "value label");
-    if (seenValues.has(valueId)) catalogFail("INVALID_INPUT", "duplicate variant values are invalid");
+    if (seenValues.has(valueId)) invalidCatalogInput("duplicate variant values are invalid");
     seenValues.add(valueId); values.push({ valueId, label });
-    if (empty && input.members === undefined && (!v.member || typeof v.member !== "object")) catalogFail("INVALID_INPUT", "variant member is required");
+    if (empty && input.members === undefined && (!v.member || typeof v.member !== "object")) invalidCatalogInput("variant member is required");
     if (v.member !== undefined) {
-      if (!isRecord(v.member)) catalogFail("INVALID_INPUT", "variant member is required");
-      if (empty && i > 0 && v.member.catalogItemId !== undefined) catalogFail("INVALID_INPUT", "only the default item may be reused");
+      if (!isRecord(v.member)) invalidCatalogInput("variant member is required");
+      if (empty && i > 0 && v.member.catalogItemId !== undefined) invalidCatalogInput("only the default item may be reused");
       entries.push({ entry: v.member, defaultValueId: valueId });
     }
     if (v.members !== undefined) {
-      if (!Array.isArray(v.members)) catalogFail("INVALID_INPUT", "invalid variant members");
+      if (!Array.isArray(v.members)) invalidCatalogInput("invalid variant members");
       for (const m of v.members) {
-        if (!isRecord(m)) catalogFail("INVALID_INPUT", "variant member is required");
+        if (!isRecord(m)) invalidCatalogInput("variant member is required");
         entries.push({ entry: m, defaultValueId: valueId });
       }
     }
   }
   if (input.members !== undefined) {
-    if (!Array.isArray(input.members)) catalogFail("INVALID_INPUT", "invalid variant members");
+    if (!Array.isArray(input.members)) invalidCatalogInput("invalid variant members");
     for (const m of input.members) {
-      if (!isRecord(m)) catalogFail("INVALID_INPUT", "variant member is required");
+      if (!isRecord(m)) invalidCatalogInput("variant member is required");
       entries.push({ entry: m });
     }
   }
@@ -325,15 +325,15 @@ export async function addCatalogVariantOption(
   for (const { entry, defaultValueId } of entries) {
     const selVal = Array.isArray(entry.selections) ? entry.selections.find(s => isRecord(s) && s.optionId === optionId)?.valueId : undefined;
     const valueId = id(entry.valueId ?? selVal ?? defaultValueId, "valueId");
-    if (!seenValues.has(valueId)) catalogFail("INVALID_INPUT", "unknown variant value");
+    if (!seenValues.has(valueId)) invalidCatalogInput("unknown variant value");
     if (entry.catalogItemId !== undefined) {
       const memberId = id(entry.catalogItemId, "catalogItemId"), prev = existingById.get(memberId);
       if (!prev || assigned.has(memberId) || entry.commandId !== undefined || entry.sku !== undefined)
-        catalogFail("INVALID_INPUT", "members may be reused once");
+        invalidCatalogInput("members may be reused once");
       if (Array.isArray(entry.selections)) {
         for (const s of entry.selections) {
           if (!isRecord(s) || (s.optionId !== optionId && !prev.selections.some(x => x.optionId === s.optionId && x.valueId === s.valueId)))
-            catalogFail("INVALID_INPUT", "existing member selection mismatch");
+            invalidCatalogInput("existing member selection mismatch");
         }
       }
       assigned.set(memberId, { valueId, fulfillment: entry.fulfillment !== undefined ? fill(entry.fulfillment) : prev.fulfillment });
@@ -344,13 +344,13 @@ export async function addCatalogVariantOption(
         const seen = new Set<string>();
         for (const s of entry.selections) {
           if (!isRecord(s) || seen.has(String(s.optionId)) || !nextOptions.some(o => o.optionId === s.optionId))
-            catalogFail("INVALID_INPUT", "variant selection is invalid");
+            invalidCatalogInput("variant selection is invalid");
           seen.add(String(s.optionId));
         }
       }
       for (const o of nextOptions.slice(0, -1)) {
         const s = Array.isArray(entry.selections) ? entry.selections.find(x => isRecord(x) && x.optionId === o.optionId) : undefined;
-        if (!s) catalogFail("INVALID_INPUT", "new member needs every option's value");
+        if (!s) invalidCatalogInput("new member needs every option's value");
         const vId = id(s.valueId, "valueId");
         ensureVariantValue(o, vId, s);
         selections.push({ optionId: o.optionId, valueId: vId });
@@ -359,19 +359,19 @@ export async function addCatalogVariantOption(
       toCreate.push({ item, selections });
     }
   }
-  if (assigned.size !== p.members.length) catalogFail("INVALID_INPUT", "each existing member needs a value");
+  if (assigned.size !== p.members.length) invalidCatalogInput("each existing member needs a value");
   // Each new variant is two storage calls after one proof of the unique indexes; seven keep one sandbox request within
   // Template Store's 32 with the panel's redraw, so a request making more is refused before anything is written.
-  if (toCreate.length > 7) catalogFail("INVALID_INPUT", "Up to 7 new variants at once; add more with Add a variant.");
+  if (toCreate.length > 7) invalidCatalogInput("Up to 7 new variants at once; add more with Add a variant.");
   const totalMembers = p.members.length + toCreate.length;
-  if (totalMembers < 2 || totalMembers > 50) catalogFail("INVALID_INPUT", "a product has 2-50 variants");
+  if (totalMembers < 2 || totalMembers > 50) invalidCatalogInput("a product has 2-50 variants");
   const comboSet = new Set<string>();
   for (const sel of [
     ...p.members.map(m => [...m.selections, { optionId, valueId: assigned.get(m.catalogItemId)!.valueId }]),
     ...toCreate.map(c => c.selections),
   ]) {
     const k = key(sel);
-    if (comboSet.has(k)) catalogFail("INVALID_INPUT", "duplicate variant combination");
+    if (comboSet.has(k)) invalidCatalogInput("duplicate variant combination");
     comboSet.add(k);
   }
   const createdMembers: CatalogVariantMember[] = [];
@@ -380,7 +380,7 @@ export async function addCatalogVariantOption(
       ...options, proven: createdMembers.length > 0, variantMember: { productId, selections: c.selections, fulfillment: c.item.fulfillment },
     });
     if (created.item.itemId === productId || existingById.has(created.item.itemId) || createdMembers.some(m => m.catalogItemId === created.item.itemId))
-      catalogFail("INVALID_INPUT", "only the default item may be reused");
+      invalidCatalogInput("only the default item may be reused");
     createdMembers.push({ catalogItemId: created.item.itemId, selections: c.selections, fulfillment: c.item.fulfillment });
   }
   const members: CatalogVariantMember[] = [
@@ -408,7 +408,7 @@ export async function updateCatalogVariantLabels(storage: CatalogVariantStorage,
       (raw.options !== undefined && !Array.isArray(raw.options)) ||
       (raw.members !== undefined && !Array.isArray(raw.members)) ||
       (raw.values === undefined && raw.options === undefined && raw.optionLabel === undefined && raw.members === undefined))
-    catalogFail("INVALID_INPUT", "invalid variant label update");
+    invalidCatalogInput("invalid variant label update");
   const parent = await storage.catalog.getVersioned(productId);
   if (!parent || parent.value.recordKind !== "catalog-item" || !parent.value.variantProduct) catalogFail("CATALOG_ITEM_NOT_FOUND", "product has no options");
   const p = valid(parent.value.variantProduct, productId);
@@ -416,33 +416,33 @@ export async function updateCatalogVariantLabels(storage: CatalogVariantStorage,
   const optionLabels = new Map<string, string>();
   if (raw.optionLabel !== undefined) {
     const targetId = raw.optionId !== undefined ? id(raw.optionId, "optionId") : p.options[0]?.optionId;
-    if (!targetId || !p.options.some(o => o.optionId === targetId)) catalogFail("INVALID_INPUT", "unknown or duplicate option");
+    if (!targetId || !p.options.some(o => o.optionId === targetId)) invalidCatalogInput("unknown or duplicate option");
     optionLabels.set(targetId, text(raw.optionLabel, "option label"));
   }
   for (const o of raw.options ?? []) {
-    if (!isRecord(o)) catalogFail("INVALID_INPUT", "invalid variant label update");
+    if (!isRecord(o)) invalidCatalogInput("invalid variant label update");
     const oId = id(o.optionId, "optionId"), label = text(o.label, "option label");
-    if (optionLabels.has(oId) || !p.options.some(x => x.optionId === oId)) catalogFail("INVALID_INPUT", "unknown or duplicate option");
+    if (optionLabels.has(oId) || !p.options.some(x => x.optionId === oId)) invalidCatalogInput("unknown or duplicate option");
     optionLabels.set(oId, label);
   }
   const scopedValues = new Map<string, string>(), unscopedValues = new Map<string, string>();
   for (const v of raw.values ?? []) {
-    if (!isRecord(v)) catalogFail("INVALID_INPUT", "invalid variant label update");
+    if (!isRecord(v)) invalidCatalogInput("invalid variant label update");
     const vId = id(v.valueId, "valueId"), label = text(v.label, "value label");
     if (v.optionId !== undefined) {
       const oId = id(v.optionId, "optionId"), k = JSON.stringify([oId, vId]);
       if (scopedValues.has(k) || !p.options.some(o => o.optionId === oId && hasValue(o, vId)))
-        catalogFail("INVALID_INPUT", "unknown or duplicate value");
+        invalidCatalogInput("unknown or duplicate value");
       scopedValues.set(k, label);
     } else {
       if (unscopedValues.has(vId) || !p.options.some(o => hasValue(o, vId)))
-        catalogFail("INVALID_INPUT", "unknown or duplicate value");
+        invalidCatalogInput("unknown or duplicate value");
       unscopedValues.set(vId, label);
     }
   }
   const fulfillment = new Map((raw.members ?? []).map(m => [id(m?.catalogItemId, "catalogItemId"), fill(m?.fulfillment)]));
   if (fulfillment.size !== (raw.members?.length ?? 0) || [...fulfillment.keys()].some(k => !p.members.some(m => m.catalogItemId === k)))
-    catalogFail("INVALID_INPUT", "unknown or duplicate member");
+    invalidCatalogInput("unknown or duplicate member");
   const next = { ...p, revision: p.revision + 1, options: p.options.map(o => ({
     ...o, ...(optionLabels.has(o.optionId) ? { label: optionLabels.get(o.optionId)! } : {}),
     values: o.values.map(v => {

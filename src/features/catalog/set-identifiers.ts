@@ -1,6 +1,6 @@
 import { isRecord } from "../../shared/record.js";
 import type { StorageCollection } from "emdash";
-import { CatalogError } from "./errors.js";
+import { CatalogError, invalidCatalogInput } from "./errors.js";
 import { normalizeIdentifierPatch, type CatalogProductIdentifiers } from "./identifiers.js";
 import type {
   CatalogItemReadStorage,
@@ -29,7 +29,7 @@ export async function setCatalogItemIdentifiers(
   rawInput: unknown,
 ): Promise<SetCatalogItemIdentifiersResult> {
   if (!isRecord(rawInput)) {
-    throw new CatalogError("INVALID_INPUT", "request body must be an object");
+    invalidCatalogInput("request body must be an object");
   }
   const input = rawInput as Record<string, unknown>;
   if (
@@ -37,7 +37,7 @@ export async function setCatalogItemIdentifiers(
     !input.catalogItemId ||
     input.catalogItemId.length > 1024
   ) {
-    throw new CatalogError("INVALID_INPUT", "catalogItemId must be a valid itemId");
+    invalidCatalogInput("catalogItemId must be a valid itemId");
   }
   const { catalogItemId: _id, ...fields } = input;
   const patch = normalizeIdentifierPatch(fields);

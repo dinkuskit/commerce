@@ -1,6 +1,6 @@
 import { isRecord } from "../../shared/record.js";
 import type { StorageCollection } from "emdash";
-import { CatalogError } from "./errors.js";
+import { CatalogError, invalidCatalogInput } from "./errors.js";
 import { normalizeSku } from "./normalize.js";
 import { creationOf } from "./product-state.js";
 import {
@@ -38,7 +38,7 @@ export async function setCatalogItemSku(
   options: SetCatalogItemSkuOptions = {},
 ): Promise<SetCatalogItemSkuResult> {
   if (!isRecord(rawInput)) {
-    throw new CatalogError("INVALID_INPUT", "request body must be an object");
+    invalidCatalogInput("request body must be an object");
   }
   const input = rawInput as Partial<SetCatalogItemSkuInput>;
   if (
@@ -46,7 +46,7 @@ export async function setCatalogItemSku(
     !input.catalogItemId ||
     input.catalogItemId.length > 1024
   ) {
-    throw new CatalogError("INVALID_INPUT", "catalogItemId must be a valid itemId");
+    invalidCatalogInput("catalogItemId must be a valid itemId");
   }
   const sku = normalizeSku(input.sku);
   await assertCatalogStorageConstraints(storage, options.collection, options.pluginId);

@@ -1,5 +1,5 @@
 import { isRecord } from "../../shared/record.js";
-import { CatalogError } from "./errors.js";
+import { invalidCatalogInput } from "./errors.js";
 
 /** Optional merchant-supplied product identifiers. Absent means omitted; never invent. */
 export interface CatalogProductIdentifiers {
@@ -18,11 +18,11 @@ function digitsOnly(value: string): string {
  */
 export function normalizeGtin(raw: unknown): string {
   if (typeof raw !== "string") {
-    throw new CatalogError("INVALID_INPUT", "gtin must be a string");
+    invalidCatalogInput("gtin must be a string");
   }
   const digits = digitsOnly(raw.trim());
   if (![8, 12, 13, 14].includes(digits.length)) {
-    throw new CatalogError("INVALID_INPUT", "gtin must be GTIN-8, GTIN-12, GTIN-13, or GTIN-14");
+    invalidCatalogInput("gtin must be GTIN-8, GTIN-12, GTIN-13, or GTIN-14");
   }
   let sum = 0;
   for (let i = 0; i < digits.length - 1; i += 1) {
@@ -32,7 +32,7 @@ export function normalizeGtin(raw: unknown): string {
   }
   const check = (10 - (sum % 10)) % 10;
   if (check !== digits.charCodeAt(digits.length - 1) - 48) {
-    throw new CatalogError("INVALID_INPUT", "gtin check digit is invalid");
+    invalidCatalogInput("gtin check digit is invalid");
   }
   return digits;
 }
@@ -40,12 +40,12 @@ export function normalizeGtin(raw: unknown): string {
 function normalizeOptionalText(raw: unknown, label: string, max = 256): string | undefined {
   if (raw === undefined || raw === null || raw === "") return undefined;
   if (typeof raw !== "string") {
-    throw new CatalogError("INVALID_INPUT", `${label} must be a string`);
+    invalidCatalogInput(`${label} must be a string`);
   }
   const value = raw.trim();
   if (!value) return undefined;
   if (value.length > max) {
-    throw new CatalogError("INVALID_INPUT", `${label} exceeds ${max} characters`);
+    invalidCatalogInput(`${label} exceeds ${max} characters`);
   }
   return value;
 }
@@ -60,13 +60,13 @@ export function normalizeIdentifierPatch(raw: unknown): {
   brand?: string | null;
 } {
   if (!isRecord(raw)) {
-    throw new CatalogError("INVALID_INPUT", "identifiers input must be an object");
+    invalidCatalogInput("identifiers input must be an object");
   }
   const input = raw as Record<string, unknown>;
   const allowed = new Set(["gtin", "mpn", "brand"]);
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) {
-      throw new CatalogError("INVALID_INPUT", `unknown identifier field: ${key}`);
+      invalidCatalogInput(`unknown identifier field: ${key}`);
     }
   }
   const patch: { gtin?: string | null; mpn?: string | null; brand?: string | null } = {};
@@ -89,7 +89,7 @@ export function normalizeIdentifierPatch(raw: unknown): {
         : (normalizeOptionalText(input.brand, "brand") ?? null);
   }
   if (!Object.keys(patch).length) {
-    throw new CatalogError("INVALID_INPUT", "identifiers requires at least one of gtin, mpn, brand");
+    invalidCatalogInput("identifiers requires at least one of gtin, mpn, brand");
   }
   return patch;
 }
