@@ -15,7 +15,7 @@ Native plugin: `createPlugin()` / `dinkusCommerce()`.
 Registry/sandbox entry: `@dinkuskit/commerce/sandbox` built from
 `emdash-plugin.jsonc` + `src/plugin.ts`.
 Runtime slug: `dinkus-commerce`.
-EmDash API peer: `1.7.1`.
+EmDash API peer: `1.8.0`.
 
 ## Routes
 

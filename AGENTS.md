@@ -1,6 +1,6 @@
 # AGENTS.md — DinkusKit Commerce
 
-Open-source commerce plugin (`@dinkuskit/commerce`) for EmDash `1.7.1` (Node `24.22.0` per `.nvmrc`). Org guidelines, vision, and security live in [dinkuskit/.github](https://github.com/dinkuskit/.github) ([CONTRIBUTING](https://github.com/dinkuskit/.github/blob/main/CONTRIBUTING.md), [VISION](https://github.com/dinkuskit/.github/blob/main/VISION.md), [SECURITY](https://github.com/dinkuskit/.github/blob/main/SECURITY.md)); feature ownership lives in [FEATURE_MAP.md](FEATURE_MAP.md).
+Open-source commerce plugin (`@dinkuskit/commerce`) for EmDash `1.8.0` (Node `24.22.0` per `.nvmrc`). Org guidelines, vision, and security live in [dinkuskit/.github](https://github.com/dinkuskit/.github) ([CONTRIBUTING](https://github.com/dinkuskit/.github/blob/main/CONTRIBUTING.md), [VISION](https://github.com/dinkuskit/.github/blob/main/VISION.md), [SECURITY](https://github.com/dinkuskit/.github/blob/main/SECURITY.md)); feature ownership lives in [FEATURE_MAP.md](FEATURE_MAP.md).
 
 ## Boundary
 
@@ -21,7 +21,7 @@ Open-source commerce plugin (`@dinkuskit/commerce`) for EmDash `1.7.1` (Node `24
 ## Hard traps
 
 - **Source guards (`npm run audit:repo`):** zero explicit `any` (`no-explicit-any`), no empty `catch {}` (outside optional `wakes?.()`), no root `/` path classifiers, and no unguarded `ensureSession` retry inside loops (`scripts/check-source-guards.mjs`).
-- **Concurrency & manifest pins:** keep one CAS primitive per mutable collection on racing writes; preserve `peerDependencies.emdash` (`1.7.1`) and `dinkuskit.emdashCompatibility` in `package.json` (`scripts/repo-contract.mjs` fails closed).
+- **Concurrency & manifest pins:** keep one CAS primitive per mutable collection on racing writes; preserve `peerDependencies.emdash` (`1.8.0`) and `dinkuskit.emdashCompatibility` in `package.json` (`scripts/repo-contract.mjs` fails closed).
 - **Changeset required:** every PR needs `.changeset/*.md` (`patch` or `minor` only on `0.x`; empty `---\n\n---\n` for docs/tests/CI-only PRs; checked by `.github/scripts/check-changeset.mjs`; see [docs/RELEASING.md](docs/RELEASING.md)).
 - **Reference article & secrets:** update [docs/website/reference/commerce.md](docs/website/reference/commerce.md) in the same PR for user/developer-visible changes (keep `{{version}}` and `{{release_date}}` placeholders). Never commit secrets, `.env*`, `.sql`, or private coordinates; every committed byte is public.
 
