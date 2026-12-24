@@ -138,6 +138,98 @@ const isDirectCall = id => ts.isCallExpression(id.parent) && id.parent.expressio
 const boundNames = name => ts.isIdentifier(name) ? [name] : name.elements.flatMap(e => e.name ? boundNames(e.name) : []);
 
 /**
+ * Replaces calls of small top-level arrow functions with their expression body where that is shorter than
+ * a call and a declaration: isX=a=>a.b==="c" ... isX(d) -> d.b==="c". It needs unique local names. Every
+ * argument has to be a constant or a variable that is never reassigned, so when or how often the body reads
+ * it makes no difference. Async functions stay calls: their promise is part of what they do.
+ */
+export function inlineHelpers(code) {
+  const ast = parseRuntime(code), references = variableReferences(ast), { edit, render } = createRenderer(code);
+  const unwrap = node => ts.isParenthesizedExpression(node) ? unwrap(node.expression) : node;
+  const isReassigned = id => {
+    let node = id;
+    while (ts.isParenthesizedExpression(node.parent) || ts.isArrayLiteralExpression(node.parent) || ts.isObjectLiteralExpression(node.parent) ||
+      ts.isSpreadElement(node.parent) || ts.isSpreadAssignment(node.parent) || ts.isShorthandPropertyAssignment(node.parent) ||
+      ts.isPropertyAssignment(node.parent)) node = node.parent;
+    const { parent } = node;
+    return ts.isBinaryExpression(parent) && parent.left === node && ts.isAssignmentOperator(parent.operatorToken.kind) ||
+      ts.isPostfixUnaryExpression(parent) || ts.isPrefixUnaryExpression(parent) &&
+        [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(parent.operator) ||
+      (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === node;
+  };
+  const isConstant = argument => {
+    const node = unwrap(argument);
+    if (!ts.isIdentifier(node)) {
+      return ts.isStringLiteralLike(node) || ts.isNumericLiteral(node) || node.kind === ts.SyntaxKind.NullKeyword ||
+        ts.isPrefixUnaryExpression(node) && ts.isNumericLiteral(node.operand) ||
+        ts.isVoidExpression(node) && ts.isNumericLiteral(node.expression);
+    }
+    const uses = references.get(node.text);
+    const isDeclared = uses.some(id => 'name' in id.parent && id.parent.name === id && !ts.isShorthandPropertyAssignment(id.parent));
+    return isDeclared && !uses.some(isReassigned);
+  };
+  // Roughly what an expression costs once names are mangled and long strings and properties are shared.
+  const size = node => {
+    if (ts.isIdentifier(node)) {
+      const isKey = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node || ts.isPropertyAssignment(node.parent) && node.parent.name === node;
+      return isKey ? Math.min(node.text.length, 3.5) : node.text.startsWith(LOCAL_NAME) ? 1 : 2;
+    }
+    if (ts.isStringLiteralLike(node)) return Math.min(node.text.length + 2, 3);
+    let total = node.end - node.getStart(ast);
+    ts.forEachChild(node, child => { total += size(child) - (child.end - child.getStart(ast)); });
+    return total;
+  };
+
+  const chosen = new Map();
+  const reaches = (from, target) => [...chosen].some(([declaration, calls]) =>
+    calls.some(call => call.pos >= from.pos && call.end <= from.end) && (declaration === target || reaches(declaration, target)));
+  for (const statement of ast.statements) {
+    if (!ts.isVariableStatement(statement) || statement.modifiers?.length) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      const { name, initializer: fn } = declaration;
+      if (!fn || !ts.isIdentifier(name) || !ts.isArrowFunction(fn) || fn.modifiers?.length || ts.isBlock(fn.body) ||
+          ts.isFunctionLike(unwrap(fn.body)) || ts.isClassLike(unwrap(fn.body)) ||
+          fn.parameters.some(p => !ts.isIdentifier(p.name) || p.initializer || p.dotDotDotToken)) continue;
+      const uses = references.get(name.text).filter(id => id !== name), calls = uses.map(id => id.parent);
+      const parameters = fn.parameters.map(p => references.get(p.name.text).filter(id => id !== p.name));
+      if (!uses.length || !uses.every(isDirectCall) || parameters.flat().some(isReassigned)) continue;
+      // A call that is itself called would hand the inlined expression's object over as `this`.
+      if (!calls.every(call => call.arguments.length <= parameters.length && call.arguments.every(isConstant) &&
+          !(ts.isCallExpression(call.parent) && call.parent.expression === call) && !ts.isTaggedTemplateExpression(call.parent))) continue;
+      const inlined = call => size(fn.body) + 1 + parameters.reduce((total, ids, index) =>
+        total + ids.length * ((call.arguments[index] ? size(call.arguments[index]) : 4) - 1), 0);
+      if (size(declaration) + 1 <= calls.reduce((total, call) => total + inlined(call) - size(call), 0)) continue;
+      chosen.set(declaration, calls);
+      if (reaches(declaration, declaration)) chosen.delete(declaration);
+    }
+  }
+
+  const values = new Map();
+  for (const [{ initializer: fn }, calls] of chosen) {
+    for (const parameter of fn.parameters) for (const id of references.get(parameter.name.text)) {
+      if (id !== parameter.name) edit(id.getStart(ast), id.end, () => (isShorthand(id) ? `${id.text}:` : '') + values.get(parameter));
+    }
+    for (const call of calls) edit(call.getStart(ast), call.end, () => {
+      const texts = fn.parameters.map((_, index) => {
+        const argument = call.arguments[index];
+        return argument ? `(${render(argument.getStart(ast), argument.end)})` : '(void 0)';
+      });
+      fn.parameters.forEach((parameter, index) => values.set(parameter, texts[index]));
+      return `(${render(fn.body.getStart(ast), fn.body.end)})`;
+    });
+  }
+  for (const statement of ast.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    const { declarations, flags } = statement.declarationList, kept = declarations.filter(d => !chosen.has(d));
+    if (kept.length < declarations.length) {
+      edit(statement.getStart(ast), statement.end, () => kept.length
+        ? `${flags & ts.NodeFlags.BlockScoped ? 'let' : 'var'} ${kept.map(d => render(d.getStart(ast), d.end)).join(',')};` : ';');
+    }
+  }
+  return render();
+}
+
+/**
  * Declares a function's locals as extra parameters: (a)=>{let b=f(a);return b.c+b.d} -> (a,b=f(a))=>b.c+b.d.
  * Leading declarations become defaults; later ones become assignments where they stood. This drops `let`
  * and lets the minifier fold a body into one expression. It needs unique local names, and applies only
@@ -258,7 +350,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const compact = await transform(bundled, { loader: 'js', format: 'esm', target: 'esnext', minify: true, legalComments: 'none' });
   const opsAndArrows = hoistPureLetBeforeVar(arrowFunctions(shareOperations(compact.code)));
   const compactMid = await transform(opsAndArrows, { loader: 'js', format: 'esm', target: 'esnext', minify: true, legalComments: 'none' });
-  const shared = shareLiterals(localsAsParameters(uniqueLocals(compactMid.code)), { registry: true });
+  // Local names stay unique through this step; the plugin CLI's own minify shortens them again.
+  const inlined = await transform(inlineHelpers(uniqueLocals(compactMid.code)),
+    { loader: 'js', format: 'esm', target: 'esnext', minifySyntax: true, minifyWhitespace: true, legalComments: 'none' });
+  const shared = shareLiterals(localsAsParameters(inlined.code), { registry: true });
   const runtime = shareGlobals(shared);
   await writeFile(resolve(stage, 'src/plugin.ts'), '// @ts-nocheck -- generated dependency bundle; source is checked separately\n' + runtime);
   for (const file of ['emdash-plugin.jsonc', 'package.json']) {
