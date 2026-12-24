@@ -21,6 +21,17 @@ export type { OrderCompletion, OrderNumbers, OrderRecord, OrdersCollection, Shop
 export { ordersBlocks, ordersInteraction } from "./admin/page.js";
 export { ORDERS_API_ROUTE, ordersApi } from "./api.js";
 export { COURIER_OUTBOX_ROUTE, courierOutbox } from "./courier.js";
+export type {
+  CourierCartLeftData,
+  CourierCartLeftLine,
+  CourierOrderPaidData,
+  CourierOrderPaidLine,
+  CourierOrderRefundedData,
+  CourierOrderRefundedLine,
+  CourierOrderShippedData,
+  CourierOrderShippedLine,
+  CourierOutboxItem,
+} from "./courier.js";
 export { refuse } from "../../shared/refuse.js";
 export { ORDER_LOOKUP_GUESSES_COLLECTION, ORDER_LOOKUP_ROUTE, ORDER_LOOKUP_TRIES, ORDER_LOOKUP_WAIT_SECONDS, clearOldLookupGuesses, lookUpOrder } from "./lookup.js";
 export type { OrderLookupResult } from "./lookup.js";

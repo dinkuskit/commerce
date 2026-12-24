@@ -3,7 +3,8 @@ import { ORDERS_COLLECTION, billingOf, orderFacts, type OrderRecord, type Orders
 import { cut, lineOptions } from "../../shared/line-text.js";
 import { jsonBytes } from "../../shared/record.js";
 import { refuse } from "../../shared/refuse.js";
-import type { CheckoutRecord } from "../checkout/kernel/index.js";
+import type { Money } from "../catalog/kernel/index.js";
+import type { AddonUse, CheckoutRecord } from "../checkout/kernel/index.js";
 
 /**
  * Commerce's courier outbox (dinkuskit/courier docs/doors.md; order-shipped-outbox-20261122, store-emails-plugin-20261122):
@@ -18,6 +19,121 @@ const SETTLED_MS = 60_000;
 /** Each topic's indexed key, `<time> <id>`: the bookmark is the last key given. */
 const KEYS: Record<string, "shippedKey" | "paidKey" | "refundedKey" | "leftKey"> = { "order.shipped": "shippedKey", "order.paid": "paidKey", "order.refunded": "refundedKey", "cart.left": "leftKey" };
 
+export interface CourierOutboxItem<T> {
+  id: string;
+  at: string;
+  data: T;
+}
+
+export interface CourierOrderShippedLine {
+  productId: string;
+  productName: string;
+  quantity: number;
+}
+
+export interface CourierOrderShippedData {
+  orderId: string;
+  number: number | null;
+  test: boolean;
+  shippedAt: string;
+  email: string | null;
+  name: string | null;
+  carrier: string | null;
+  tracking: string | null;
+  lines: CourierOrderShippedLine[];
+  moreLines?: number;
+}
+
+export interface CourierOrderPaidLine {
+  catalogItemId: string;
+  productId: string;
+  sku: string | null;
+  name: string;
+  options: string;
+  quantity: number;
+  unitPrice: Money;
+}
+
+export interface CourierOrderPaidData {
+  orderId: string;
+  number: number | null;
+  test: boolean;
+  email: string | null;
+  name: string | null;
+  shipTo: ReturnType<typeof orderFacts>["shipTo"];
+  lines: CourierOrderPaidLine[];
+  moreLines?: number;
+  subtotal: Money | null;
+  discount: Money | null;
+  shipping: Money | null;
+  tax: Money | null;
+  total: Money;
+  addons: readonly AddonUse[];
+  attributes: Readonly<Record<string, string>> | null;
+}
+
+export interface CourierOrderRefundedLine {
+  catalogItemId: string;
+  name: string;
+  options: string;
+  quantity: number;
+}
+
+export interface CourierOrderRefundedData {
+  orderId: string;
+  number: number | null;
+  test: boolean;
+  email: string | null;
+  name: string | null;
+  refunded: Money;
+  total: Money;
+  lines: CourierOrderRefundedLine[];
+  moreLines?: number;
+}
+
+export interface CourierCartLeftLine {
+  name: string;
+  quantity: number;
+  options: string;
+}
+
+export interface CourierCartLeftData {
+  email: string;
+  ticked: boolean;
+  link: string;
+  stopLink: string;
+  lines: CourierCartLeftLine[] | null;
+  moreLines?: number;
+}
+
+type CatalogSkuCollection = {
+  get?(id: string): Promise<{ sku?: unknown } | null>;
+  getMany?(ids: string[]): Promise<Map<string, { sku?: unknown }>>;
+};
+
+async function loadLineSkus(ctx: PluginContext, records: readonly OrderRecord[]): Promise<Map<string, string | null>> {
+  const skus = new Map<string, string | null>();
+  const catalog = ctx.storage.catalog_items as CatalogSkuCollection | undefined;
+  if (!catalog) return skus;
+  const ids = [...new Set(records.flatMap(record => record.paidOrder.lines.map(line => line.catalogItemId)))];
+  if (!ids.length) return skus;
+  if (typeof catalog.getMany === "function") {
+    const found = await catalog.getMany(ids);
+    for (const id of ids) {
+      const sku = found.get(id)?.sku;
+      skus.set(id, typeof sku === "string" && sku.trim() ? sku : null);
+    }
+    return skus;
+  }
+  if (typeof catalog.get === "function") {
+    await Promise.all(ids.map(async id => {
+      const row = await catalog.get!(id);
+      skus.set(id, typeof row?.sku === "string" && row.sku.trim() ? row.sku : null);
+    }));
+  }
+  return skus;
+}
+
 /**
  * The courier refuses a whole batch when one item is over 8 KB of JSON, and the receiver's bookmark then never moves, so
  * that topic would stop for good. An item keeps at most 50 lines, and drops lines from the end while the whole item is
@@ -31,36 +147,41 @@ function fit<T extends { data: { lines: unknown[] | null; moreLines?: number } }
   return item;
 }
 
-function shipped(record: OrderRecord) {
+function shipped(record: OrderRecord): CourierOutboxItem<CourierOrderShippedData> {
   const order = record.paidOrder, at = record.completed!.at, { email, shipTo, number, test } = orderFacts(record);
   return fit({ id: `${order.orderId}:shipped`, at, data: {
     orderId: order.orderId, number, test, shippedAt: at, email, name: (shipTo ?? billingOf(record))?.name ?? null,
     carrier: record.completed!.carrier ?? null, tracking: record.completed!.tracking ?? null,
     // A size or colour is reviewed as its product, under the id the product page shows.
     lines: order.lines.map(line => ({ productId: order.variantSelections?.find(v => v.catalogItemId === line.catalogItemId)?.productId ?? line.catalogItemId, productName: cut(line.name), quantity: line.quantity })),
-  } as { lines: unknown[]; moreLines?: number } });
+  } as CourierOrderShippedData });
 }
 
-function paid(record: OrderRecord) {
+function paid(record: OrderRecord, skus: ReadonlyMap<string, string | null>): CourierOutboxItem<CourierOrderPaidData> {
   const order = record.paidOrder, pricing = order.pricing, { email, shipTo, number, test } = orderFacts(record);
   return fit({ id: `${order.orderId}:paid`, at: record.paidKey!.split(" ")[0]!, data: {
     orderId: order.orderId, number, test, email, name: (shipTo ?? billingOf(record))?.name ?? null, shipTo,
-    lines: order.lines.map(line => ({ name: cut(line.name), options: cut(lineOptions(order, line.catalogItemId)), quantity: line.quantity, unitPrice: line.unitPrice })),
+    lines: order.lines.map(line => ({
+      catalogItemId: line.catalogItemId,
+      productId: order.variantSelections?.find(v => v.catalogItemId === line.catalogItemId)?.productId ?? line.catalogItemId,
+      sku: skus.get(line.catalogItemId) ?? null,
+      name: cut(line.name), options: cut(lineOptions(order, line.catalogItemId)), quantity: line.quantity, unitPrice: line.unitPrice,
+    })),
     subtotal: pricing?.merchandiseSubtotal ?? null, discount: +(pricing?.couponDiscount.minor ?? 0) ? pricing!.couponDiscount : null,
     shipping: pricing?.shipping.charge ?? null, tax: pricing?.tax ?? null, total: order.total, addons: order.addons ?? [], attributes: order.attributes ?? null,
-  } as { lines: unknown[]; moreLines?: number } });
+  } as CourierOrderPaidData });
 }
 
 /** One item per new total, so a second refund is news again and a repeat is not. `refunded` is everything given back so far. */
-function refunded(record: OrderRecord) {
+function refunded(record: OrderRecord): CourierOutboxItem<CourierOrderRefundedData> {
   const order = record.paidOrder, { email, shipTo, number, test } = orderFacts(record), minor = String(record.finance!.refunded);
   return fit({ id: `${order.orderId}:refunded:${minor}`, at: record.refundedKey!.split(" ")[0]!, data: {
     orderId: order.orderId, number, test, email, name: (shipTo ?? billingOf(record))?.name ?? null, refunded: { ...order.total, minor }, total: order.total,
     lines: order.lines.map(line => ({ catalogItemId: line.catalogItemId, name: cut(line.name), options: cut(lineOptions(order, line.catalogItemId)), quantity: line.quantity })),
-  } as { lines: unknown[]; moreLines?: number } });
+  } as CourierOrderRefundedData });
 }
 
-function left(id: string, record: CheckoutRecord) {
+function left(id: string, record: CheckoutRecord): CourierOutboxItem<CourierCartLeftData> {
   // The checkout the link was made for, never a later one: its key stops that checkout's email only.
   const attempt = record.attempts.find(a => a.attemptId === record.leftAttempt)!, link = record.leftLink!;
   // The items are listed when the cart still holds what the shopper took to checkout.
@@ -68,7 +189,7 @@ function left(id: string, record: CheckoutRecord) {
   return fit({ id: `${id}:left`, at: record.leftKey!.split(" ")[0]!, data: {
     email: attempt.contactSnapshot!.contact.email, ticked: !!record.news, link, stopLink: `${link}&stop=1`,
     lines: same ? attempt.payment.lines.map(line => ({ name: cut(line.name), quantity: line.quantity, options: cut(line.options ?? "") })) : null,
-  } as { lines: unknown[] | null; moreLines?: number } });
+  } as CourierCartLeftData });
 }
 
 /** `POST courier/outbox`: a topic's news after the courier's bookmark, oldest first. */
@@ -83,6 +204,7 @@ export async function courierOutbox(route: { input: unknown; user?: unknown }, c
   const query = { where: { [key]: { gt: after ?? "", lt: new Date(Date.now() - SETTLED_MS).toISOString() } }, orderBy: { [key]: "asc" }, limit };
   const page = await (key === "leftKey" ? ctx.storage.checkout_carts as StorageCollection<CheckoutRecord> : ctx.storage[ORDERS_COLLECTION] as OrdersCollection)
     .query(query as never) as { items: { id: string; data: OrderRecord & CheckoutRecord }[]; hasMore: boolean };
-  const items = page.items.map(({ id, data }) => key === "leftKey" ? left(id, data) : key === "paidKey" ? paid(data) : key === "refundedKey" ? refunded(data) : shipped(data));
+  const skus = key === "paidKey" ? await loadLineSkus(ctx, page.items.map(({ data }) => data)) : new Map<string, string | null>();
+  const items = page.items.map(({ id, data }) => key === "leftKey" ? left(id, data) : key === "paidKey" ? paid(data, skus) : key === "refundedKey" ? refunded(data) : shipped(data));
   return { courier: 1, items, next: page.items.at(-1)?.data[key] ?? after, more: page.hasMore };
 }

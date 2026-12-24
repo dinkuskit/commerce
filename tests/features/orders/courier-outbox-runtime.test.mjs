@@ -46,9 +46,10 @@ async function store() {
   });
   await runtime.ensureStorageIndexesSynced();
   const orders = new PluginStorageRepository(runtime.db, ID, 'orders', descriptor.storage.orders.indexes);
+  const catalogItems = new PluginStorageRepository(runtime.db, ID, 'catalog_items', descriptor.storage.catalog_items.indexes);
   const call = (route, body, user) => runtime.handlePluginApiRoute(ID, 'POST', route, new Request('https://shop.test/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), user);
   return {
-    runtime, orders,
+    runtime, orders, catalogItems,
     keep: (id, email, name, lines, { variant, ...extra } = {}) => orders.put(id, { paidOrder: { ...paidOrder(id, email, name, lines), ...(variant && { variantSelections: [{
       schema: 'dinkuskit.commerce.checkout-variant-selection/v1', ...variant, fulfillment: 'physical', selections: [{ optionId: 'size', optionLabel: 'Size', valueId: 'm', valueLabel: 'M' }] }] }) },
       emailKey: email, number: 1000 + Number(id.slice(-1)), revision: 1, ...extra }),
@@ -123,6 +124,7 @@ test('order.paid gives each order this version stored, with what the order confi
     const pricing = { schema: 'dinkuskit.commerce.checkout-pricing/v1', merchandiseSubtotal: usd('4800'), couponDiscount: usd('0'), netMerchandise: usd('4800'),
       shipping: { configurationId: 'flat', revision: 1, mode: 'flat', charge: usd('600') }, finalTotal: usd('5400'), lines: [] };
     // Two size M tees, paid on this version: a paid-news key and the pricing the checkout froze.
+    await shop.catalogItems.put('tee-m', { itemId: 'tee-m', kind: 'variant_member', name: 'Smoky Mountain Tee', sku: 'TEE-M', skuKey: 'tee-m', fulfillment: 'physical', sellable: true, variantProductId: 'tee', createdAt: paidAt, updatedAt: paidAt });
     await shop.keep('order-5', 'ana@buyer.test', 'Ana Buyer', [['tee-m', 'Smoky Mountain Tee']], { variant: { productId: 'tee', catalogItemId: 'tee-m' }, paidKey: `${paidAt} order-5` });
     await shop.orders.put('order-5', { ...(await shop.orders.get('order-5')), paidOrder: { ...(await shop.orders.get('order-5')).paidOrder,
       lines: [{ catalogItemId: 'tee-m', quantity: 2, name: 'Smoky Mountain Tee', unitPrice: usd('2400') }], total: usd('5400'), pricing,
@@ -141,9 +143,10 @@ test('order.paid gives each order this version stored, with what the order confi
     assert.deepEqual(paid.items.map(item => item.id), ['order-5:paid', 'order-7:paid']);
     assert.deepEqual(paid.items[0], { id: 'order-5:paid', at: paidAt, data: {
       orderId: 'order-5', number: 1005, test: true, email: 'ana@buyer.test', name: 'Ana Buyer', shipTo: delivery('Ana Buyer'),
-      lines: [{ name: 'Smoky Mountain Tee', options: 'Size: M', quantity: 2, unitPrice: usd('2400') }],
+      lines: [{ catalogItemId: 'tee-m', productId: 'tee', sku: 'TEE-M', name: 'Smoky Mountain Tee', options: 'Size: M', quantity: 2, unitPrice: usd('2400') }],
       subtotal: usd('4800'), discount: null, shipping: usd('600'), tax: null, total: usd('5400'), addons: [],
       attributes: { account_id: 'acct_42', 'credit.sku': 'compute-100' } } });
+    assert.deepEqual([paid.items[1].data.lines[0].catalogItemId, paid.items[1].data.lines[0].productId, paid.items[1].data.lines[0].sku], ['item-0', 'item-0', null], 'deleted/missing catalog item falls back to productId=catalogItemId and sku=null');
     const bytes = item => new TextEncoder().encode(JSON.stringify(item)).length;
     const big = paid.items[1].data;
     assert.ok(bytes(fullBag) > 950 && bytes(fullBag) <= 1000, String(bytes(fullBag)));
