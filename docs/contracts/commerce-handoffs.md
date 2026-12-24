@@ -111,8 +111,8 @@ GrillTrack decision `commerce-paid-order-handoff-001`.
   older. It does not raise the revision, so an open owner form still saves.
 - **Delivery:** Checkout hands the record over when it records the payment and
   again on every later check of that paid checkout, so a failed hand-off is retried and never changes the shopper's
-  outcome. The background check retries each minute what a stopped payment event
-  left ([host seam](host-seam.md)). Orders paid before this handoff, and any missed one, come over when
+  outcome. The background check retries each minute what a stopped payment event, or a stopped start of an order with
+  nothing to pay, left ([host seam](host-seam.md)). Orders paid before this handoff, and any missed one, come over when
   the Orders page opens with no copies and from its Bring in missing orders
   button, which asks Checkout for every paid order (`listPaidOrders`).
 - **Under a split:** Checkout posts the same record; Orders' receiver applies

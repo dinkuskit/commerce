@@ -208,6 +208,8 @@ test('a checkout with nothing to pay is not this door\'s to settle', async () =>
   s.raw.catalog_prices.rows.get('hat').value.regular = usd('0');
   const free = await s.call(DOOR, { contact: { email: contact.email, billing: syntheticDelivery } }, { key });
   assert.deepEqual([free.checkout.state, 'lock' in free], ['paid', false]);
+  // Leaving the outbox costs the run no more calls than the lock it no longer looks up: a longer cart must still fit in 30.
+  assert.deepEqual([s.calls(), [...s.raw.checkout_carts.rows.values()][0].value.outboxKey], [19, undefined]);
   // As a crash between locking and settling a free order would leave it.
   const [row] = s.raw.checkout_carts.rows.values(), [attempt] = row.value.attempts;
   delete attempt.order;

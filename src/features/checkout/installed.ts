@@ -177,7 +177,8 @@ export function createInstalledCheckoutHandlers(
     prepare: (route, ctx) => guest(route, ctx, runtime => prepareGuestCheckout(runtime, route.input)),
     start: (route, ctx, door) => guest(route, ctx, async runtime => {
       const result = await startGuestCheckout(runtime, route.input, route.request.headers, door);
-      const lock = door && result.ok && result.checkout.attemptId ? await lockedCheckout(runtime, result.checkout.attemptId) : undefined;
+      // An order with nothing to pay is already paid and has no lock to look up.
+      const lock = door && result.ok && result.checkout.attemptId && !result.checkout.order ? await lockedCheckout(runtime, result.checkout.attemptId) : undefined;
       return lock ? { ...result, lock } : result;
     }),
     cart: (route, ctx) => guest(route, ctx, runtime => cartGuestCheckout(runtime, route.input, route.request.headers, ctx.storage[CART_EMAIL_STOPS] as never)),
