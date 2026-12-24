@@ -3,7 +3,13 @@
 Commerce asks for no network access, so it calls nobody. The store's own server
 code (the host Worker) carries each message between Commerce, Payments and Ship
 over private plugin routes. Checkout works with every `dinkuskit.com` address
-blocked.
+blocked, so a store on its owner's own Cloudflare account installs the same
+`dinkus-commerce` listing as every other store.
+
+The Template Store's host is
+[`@dinkuskit/host`](https://github.com/dinkuskit/template-store/tree/main/packages/host),
+a package in that repository, not on npm. Another host can follow this contract
+instead.
 
 ```text
 once     Commerce  checkout/host          <- the payment account the store uses
