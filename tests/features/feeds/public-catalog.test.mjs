@@ -3,6 +3,7 @@ import test from 'node:test';
 import { buildGoogleMerchantFeed, buildMetaCatalogFeed } from '../../../dist/features/feeds/index.js';
 import sandbox from '../../../dist/sandbox/plugin.mjs';
 
+const channel = { title: 'Example Store', link: 'https://shop.example.test/', description: 'Everything in the shop' };
 // The Registry build's storage collections, by their snake_case names.
 const collections = [
   'catalog_items', 'catalog_prices', 'catalog_manual_availability', 'catalog_backorder_policies',
@@ -75,8 +76,8 @@ function fixture({ declared = true } = {}) {
       product, eligibility: product.feedChannels ?? [],
       content: { canonicalUrl: `https://shop.example.test/products/${product.id}`, title: product.name },
     }));
-    assert.match(buildGoogleMerchantFeed(facts), /<g:id>eligible<\/g:id>/);
-    assert.doesNotMatch(buildGoogleMerchantFeed(facts), /<g:id>(opted-out|unset)<\/g:id>/);
+    assert.match(buildGoogleMerchantFeed(facts, { channel }), /<g:id>eligible<\/g:id>/);
+    assert.doesNotMatch(buildGoogleMerchantFeed(facts, { channel }), /<g:id>(opted-out|unset)<\/g:id>/);
     assert.match(buildMetaCatalogFeed(facts), /"eligible","eligible"/);
     assert.doesNotMatch(buildMetaCatalogFeed(facts), /"(opted-out|unset)","(opted-out|unset)"/);
     f.records.get('eligible').channels = [];
