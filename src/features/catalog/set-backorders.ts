@@ -1,7 +1,7 @@
 import type { StorageCollection } from "emdash";
 import { isRecord } from "../../shared/record.js";
 import { loadCatalogItemBackorderPolicy } from "./backorder-policy.js";
-import { CatalogError, catalogStorage } from "./errors.js";
+import { CatalogError, catalogStorage, invalidCatalogInput } from "./errors.js";
 import type {
   CatalogBackorderPolicyRecord,
   SetCatalogItemBackordersInput,
@@ -22,7 +22,7 @@ function versionedPolicies(policies: SetCatalogItemBackordersStorage["policies"]
 
 function normalizeInput(value: unknown): SetCatalogItemBackordersInput {
   if (!isRecord(value)) {
-    throw new CatalogError("INVALID_INPUT", "backorder setting input must be an object");
+    invalidCatalogInput("backorder setting input must be an object");
   }
   const input = value as Record<string, unknown>;
   if (
@@ -31,10 +31,7 @@ function normalizeInput(value: unknown): SetCatalogItemBackordersInput {
     input.catalogItemId.trim().length === 0 ||
     typeof input.allowBackorders !== "boolean"
   ) {
-    throw new CatalogError(
-      "INVALID_INPUT",
-      "backorder setting accepts only catalogItemId and boolean allowBackorders",
-    );
+    invalidCatalogInput("backorder setting accepts only catalogItemId and boolean allowBackorders");
   }
   return {
     catalogItemId: input.catalogItemId.trim(),

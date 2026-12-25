@@ -3,7 +3,7 @@ import type { Block, BlockResponse } from "@emdash-cms/blocks";
 import type { PluginContext, SandboxedRouteContext } from "emdash/plugin";
 import type { StorageCollection } from "emdash";
 import {
-  CatalogError, createProductForPage, changeCatalogItemSku, loadCatalogProduct, editProduct,
+  CatalogError, invalidCatalogInput, createProductForPage, changeCatalogItemSku, loadCatalogProduct, editProduct,
   pageProduct, productNotFound, PRODUCT_PAGES_COLLECTION, type ProductPages,
   saveCatalogProductPrices, loadCatalogItemManualAvailability, loadCatalogItemMedia, saveCatalogItemMedia,
   admitV1CatalogPriceSaveInput, isManagedCatalogRecord, CATALOG_GALLERY_LIMIT,
@@ -206,7 +206,7 @@ function valueIdFor(label: string, fallback: string, taken: readonly { valueId: 
 function valueLabels(raw: unknown): string[] {
   const labels: string[] = [];
   for (const s of text(raw).split(",")) { const l = s.trim(); if (l && !labels.some(x => x.toLowerCase() === l.toLowerCase())) labels.push(l); }
-  if (labels.length < 2) throw new CatalogError("INVALID_INPUT", "Give two or more values.");
+  if (labels.length < 2) invalidCatalogInput("Give two or more values.");
   return labels;
 }
 /** A new variant's SKU: the product's SKU, cut on a segment boundary so the value's id fits after it and never its own SKU; the owner can change it after. */
@@ -217,7 +217,7 @@ const variantSku = (base: string, valueId: string, cut = 63): string => {
 // A stale page must never act on a different image than its label named.
 function galleryIndex(value: unknown, mediaId: string, gallery: string[]): number {
   if (!Number.isInteger(value) || (value as number) < 0 || (value as number) >= gallery.length) throw new Error("Invalid image");
-  if (gallery[value as number] !== mediaId) throw new CatalogError("INVALID_INPUT", "The gallery changed. Reload.");
+  if (gallery[value as number] !== mediaId) invalidCatalogInput("The gallery changed. Reload.");
   return value as number;
 }
 /** What the panel says of a product with no Regular price, and what a Save that leaves Regular empty answers. */
@@ -258,7 +258,7 @@ async function sell(ctx: PluginContext, entryId: string, pageName: string, value
   // New products start as a Draft: off the shop until this page is published.
   // The page's title names it; the form's own name counts only while the page has none.
   const title = pageName || nameFrom(values.name);
-  if (!title) throw new CatalogError("INVALID_INPUT", "Enter a product name.");
+  if (!title) invalidCatalogInput("Enter a product name.");
   const sku = text(values.sku ?? "").trim(), physical = values.physical !== false;
   // A price is written only when the form carries one (an older panel's Save sent only a SKU); the kernel checks the values.
   const made = await createProductForPage(storage(ctx), { entryId, commandId: "page:" + command, name: title, sku: sku || skuFrom(title, command),

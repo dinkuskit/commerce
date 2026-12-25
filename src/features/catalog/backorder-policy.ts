@@ -1,5 +1,5 @@
 import { hasText } from "../../shared/record.js";
-import { catalogFail, catalogStorage } from "./errors.js";
+import { catalogFail, catalogStorage, invalidCatalogInput } from "./errors.js";
 import type {
   CatalogBackorderPolicyRecord,
   CatalogBackorderPolicyStorage,
@@ -10,7 +10,7 @@ export async function loadCatalogItemBackorderPolicy(
   catalogItemId: string,
 ): Promise<CatalogBackorderPolicyRecord> {
   if (!hasText(catalogItemId)) {
-    catalogFail("INVALID_INPUT", "catalogItemId must be a non-empty string");
+    invalidCatalogInput("catalogItemId must be a non-empty string");
   }
   const id = catalogItemId.trim();
   const stored: CatalogBackorderPolicyRecord | null = await catalogStorage(() => storage.get(id), "backorder policy lookup failed");

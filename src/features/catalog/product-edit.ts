@@ -1,5 +1,5 @@
 import type { StorageCollection } from "emdash";
-import { catalogFail } from "./errors.js";
+import { catalogFail, invalidCatalogInput } from "./errors.js";
 import { PRODUCT_MOVED, creationOf } from "./product-state.js";
 import { normalizeProductName, normalizeSku } from "./normalize.js";
 import { findUniqueViolation } from "./storage-constraints.js";
@@ -22,7 +22,7 @@ const moved = () => catalogFail("COMMAND_CONFLICT", PRODUCT_MOVED);
  */
 export async function editProduct(catalog: Catalog, catalogItemId: unknown,
   edit: (item: CatalogItemRecord) => CatalogItemRecord | null | Promise<CatalogItemRecord | null>, variants = false, fence?: ProductFence): Promise<boolean> {
-  if (typeof catalogItemId !== "string" || !catalogItemId || catalogItemId.length > 1024) catalogFail("INVALID_INPUT", "invalid catalogItemId");
+  if (typeof catalogItemId !== "string" || !catalogItemId || catalogItemId.length > 1024) invalidCatalogInput("invalid catalogItemId");
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const stored = await catalog.getVersioned(catalogItemId);
     const current = stored?.value as CatalogItemRecord | undefined;
@@ -63,7 +63,7 @@ export const named = (item: CatalogItemRecord, name: string): CatalogItemRecord 
 
 /** Puts a product on sale or takes it back to Draft. Only the store's publish check calls this; Commerce never reads the page. */
 export async function setCatalogProductOnSale(catalog: Catalog, input: { catalogItemId?: unknown; onSale?: unknown }): Promise<boolean> {
-  if (typeof input.onSale !== "boolean") catalogFail("INVALID_INPUT", "onSale must be boolean");
+  if (typeof input.onSale !== "boolean") invalidCatalogInput("onSale must be boolean");
   return editProduct(catalog, input.catalogItemId, (item) => {
     if (!item.offSale === input.onSale) return null;
     const { offSale: _old, ...rest } = item;

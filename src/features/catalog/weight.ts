@@ -1,6 +1,6 @@
 import { saveProductData, type CatalogWriter } from "./product-state.js";
 import type { StorageCollection } from "emdash";
-import { CatalogError } from "./errors.js";
+import { invalidCatalogInput } from "./errors.js";
 import type { CatalogItemRecord, CatalogStorageRecord } from "./types.js";
 
 export const CATALOG_WEIGHT_MESSAGE = "Weight must be a number of ounces above 0 and up to 2400, with at most 2 decimals.";
@@ -10,7 +10,7 @@ export function normalizeWeightOz(raw: unknown): number | null {
   const typed = typeof raw === "string" ? raw.trim() : typeof raw === "number" ? String(raw) : raw;
   if (typed === null || typed === "") return null;
   const weight = typeof typed === "string" && /^\d{1,4}(\.\d{1,2})?$/.test(typed) ? Number(typed) : NaN;
-  if (!(weight > 0 && weight <= 2400)) throw new CatalogError("INVALID_INPUT", CATALOG_WEIGHT_MESSAGE);
+  if (!(weight > 0 && weight <= 2400)) invalidCatalogInput(CATALOG_WEIGHT_MESSAGE);
   return weight;
 }
 
@@ -26,14 +26,14 @@ export async function setCatalogItemWeight(catalog: CatalogWriter, catalogItemId
 export async function setCatalogWeights(catalog: CatalogWriter, productId: string,
   weights: readonly (readonly [string, unknown])[], expectedRevision?: string | null): Promise<boolean> {
   if (!weights.length || weights.length > 50 || new Set(weights.map(([id]) => id)).size !== weights.length)
-    throw new CatalogError("INVALID_INPUT", "Weight form needs 1-50 distinct items");
+    invalidCatalogInput("Weight form needs 1-50 distinct items");
   const typed = weights.map(([id, raw]) => [id, normalizeWeightOz(raw)] as const);
   return saveProductData(catalog, productId, (data, item, root) => {
     const members = root.variantProduct?.members ?? [{ catalogItemId: root.itemId, fulfillment: root.fulfillment ?? "physical" }];
     let changed = false;
     for (const [id, weightOz] of typed) {
       if (!members.some(m => m.catalogItemId === id && m.fulfillment === "physical"))
-        throw new CatalogError("INVALID_INPUT", "Unknown physical variant");
+        invalidCatalogInput("Unknown physical variant");
       const before = data.items[id] ?? {};
       if (before.weightOz !== weightOz) changed = true;
       data.items[id] = { ...before, weightOz };

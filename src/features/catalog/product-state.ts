@@ -1,5 +1,5 @@
 import { isRecord, jsonBytes } from "../../shared/record.js";
-import { catalogFail } from "./errors.js";
+import { catalogFail, invalidCatalogInput } from "./errors.js";
 import type { CatalogData, CatalogItemRecord, CatalogStorageRecord } from "./types.js";
 
 /** What the product was first made as: its kept creationPayload, or the same facts read from a record made before that was kept. */
@@ -63,7 +63,7 @@ export async function catalogRoot(catalog: CatalogReader, id: string) {
 }
 
 export async function catalogValue<K extends keyof CatalogData["items"][string]>(catalog: CatalogReader, id: string, key: K) {
-  if (!catalog) catalogFail("INVALID_INPUT", "A catalog reader is required");
+  if (!catalog) invalidCatalogInput("A catalog reader is required");
   const { root } = await catalogRoot(catalog, id);
   const values = productData(root).items[id];
   return values && Object.hasOwn(values, key) ? values[key] : undefined;
@@ -89,7 +89,7 @@ export async function saveProductData<T>(catalog: CatalogWriter, id: string,
   const next = { ...root, catalogData: data };
   productData(next);
   if (jsonBytes(next) > 1024 * 1024)
-    catalogFail("INVALID_INPUT", "Product is too large to save");
+    invalidCatalogInput("Product is too large to save");
   let applied;
   try { applied = await catalog.compareAndSet(root.itemId, stored!.revision, next); }
   catch {

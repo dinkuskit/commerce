@@ -7,7 +7,7 @@ import {
   normalizeStoredStockManagement,
   setManageStock,
 } from "../inventory-provider/kernel/index.js";
-import { CatalogError, catalogFail, catalogStorage } from "./errors.js";
+import { CatalogError, catalogFail, catalogStorage, invalidCatalogInput } from "./errors.js";
 import {
   CLERK_DOLLAR_MESSAGE,
   CLERK_END_SALE_MESSAGE,
@@ -415,26 +415,26 @@ function displayForm(
 
 function normalizeSaveInput(value: unknown): SaveCatalogProductPricesInput {
   if (!isRecord(value)) {
-    catalogFail("INVALID_INPUT", "price save input must be an object");
+    invalidCatalogInput("price save input must be an object");
   }
   const input = value as Record<string, unknown>;
   if (typeof input.catalogItemId !== "string" || input.catalogItemId.trim().length === 0) {
-    catalogFail("INVALID_INPUT", "catalogItemId must be a non-empty string");
+    invalidCatalogInput("catalogItemId must be a non-empty string");
   }
   if (typeof input.regular !== "string" || typeof input.sale !== "string") {
-    catalogFail("INVALID_INPUT", "price fields must be strings");
+    invalidCatalogInput("price fields must be strings");
   }
   if (input.stockStatus !== undefined && typeof input.stockStatus !== "string") {
-    catalogFail("INVALID_INPUT", "stock status must be a string");
+    invalidCatalogInput("stock status must be a string");
   }
   if (input.shipBy !== undefined && input.shipBy !== "" && !isCalendarDay(input.shipBy)) {
-    catalogFail("INVALID_INPUT", "Invalid ship date");
+    invalidCatalogInput("Invalid ship date");
   }
   if (input.manageStock !== undefined && typeof input.manageStock !== "boolean") {
-    catalogFail("INVALID_INPUT", "manageStock must be a boolean");
+    invalidCatalogInput("manageStock must be a boolean");
   }
   if (input.expectedRevision !== undefined && input.expectedRevision !== null && typeof input.expectedRevision !== "string") {
-    catalogFail("INVALID_INPUT", "invalid price revision");
+    invalidCatalogInput("invalid price revision");
   }
   return {
     catalogItemId: input.catalogItemId,
@@ -524,7 +524,7 @@ export async function bulkSaveCatalogProductPrices(
   inputs: readonly BulkCatalogProductPriceInput[],
 ): Promise<{ outcomes: BulkCatalogProductPriceOutcome[] }> {
   if (!Array.isArray(inputs) || inputs.length === 0 || inputs.length > 100) {
-    catalogFail("INVALID_INPUT", "bulk price input needs 1-100 rows");
+    invalidCatalogInput("bulk price input needs 1-100 rows");
   }
   const outcomes: BulkCatalogProductPriceOutcome[] = new Array(inputs.length);
   const groups = new Map<string, number[]>();
@@ -539,9 +539,9 @@ export async function bulkSaveCatalogProductPrices(
   for (const [index, input] of inputs.entries()) {
     try {
       if (!input || typeof input !== "object" || !Object.hasOwn(input, "expectedRevision"))
-        catalogFail("INVALID_INPUT", "each bulk row needs its loaded price revision");
+        invalidCatalogInput("each bulk row needs its loaded price revision");
       if (Object.keys(input).some(key => !["catalogItemId", "regular", "sale", "expectedRevision"].includes(key)))
-        catalogFail("INVALID_INPUT", "bulk edits accept price fields only");
+        invalidCatalogInput("bulk edits accept price fields only");
       const resolved = await resolveCatalogVariantMember(storage.catalog, input.catalogItemId);
       if (!resolved?.member || !resolved.product)
         catalogFail("CATALOG_ITEM_NOT_FOUND", "catalog member is unavailable");
@@ -570,7 +570,7 @@ export async function bulkSaveCatalogProductPrices(
         for (const index of indices) {
           try {
             const saved = await saveCatalogProductPrices({ ...storage, catalog, releaseRegistrationClaims: undefined }, inputs[index]);
-            if (!saved.saved) catalogFail("INVALID_INPUT", saved.message ?? "invalid price");
+            if (!saved.saved) invalidCatalogInput(saved.message ?? "invalid price");
             accepted.set(index, saved.manageStock);
           } catch (error) { refuse(index, error); }
         }
