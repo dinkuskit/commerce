@@ -1,5 +1,38 @@
 # @dinkuskit/commerce
 
+## 0.10.0
+
+### Minor Changes
+
+- [#384](https://github.com/dinkuskit/commerce/pull/384) [`650abff`](https://github.com/dinkuskit/commerce/commit/650abffed45cfab8c53743558357256310391651) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - **Breaking for storefronts that call `buildGoogleMerchantFeed` without `channel`.** Every Google Merchant feed now has the title, link and description RSS requires, because the builder no longer accepts the older `(rows, now?)` call that left them out: it throws a `TypeError` instead of returning an item-only feed. Before you upgrade, pass `buildGoogleMerchantFeed(rows, { channel: { title, link, description } })` with the store's public name, home page URL and a short feed description, which Commerce accepts from 0.9.0. Product rows and the Meta CSV are unchanged.
+
+- [#378](https://github.com/dinkuskit/commerce/pull/378) [`7a01254`](https://github.com/dinkuskit/commerce/commit/7a012546f3042decc49a98f2d2cc3f4beae3934d) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Commerce no longer asks for network access and calls no outside service. **Connect**, the hosted Payments relay and the hosted Ship sync are gone, with their `dinkuskit.com`, `payments.dinkuskit.com` and `ship.dinkuskit.com` hosts.
+  
+  - **Payments:** the store's own code names the payment account (`checkout/host`), gets each checkout's frozen request as `lock` from `checkout/addons/start`, and attaches the payment page (`checkout/session`). None of these can mark an order paid. Without a proof key and an account, checkout is unavailable. See `docs/contracts/host-seam.md`.
+  - **Paid orders, refunds and disputes:** the store's own code brings each payment event Payments signed to the private `checkout/financial-event` route, the only way an order becomes paid. Repeats and any order of arrival give the same result. Wrong or second payments go to payment review and never make an order. The Orders page shows refunds, disputes and **Check this payment**, and other plugins can read `order.refunded` from the store's courier. The background check now runs every minute, so an order whose run was cut short appears within about a minute.
+  - **Shipping rate:** set it in **Commerce settings** (free, or flat with an optional free-over amount). Upgraded stores must save one before shoppers can check out products that ship.
+  - **Ship:** the store's own code reads waiting orders from the private `fulfillment` route and settles labels there. An address fix or a reopened order goes to Ship again, and a label completes only the exact order version it was bought for. Ship no longer gets the shopper's email, so Store emails sends the only shipping email. The Orders page no longer links to a hosted label page.
+  - **Upgrading:** cancel the old Commerce key under Your stores at DinkusKit.com, and settle checkouts still open on the old payment page first.
+  - **Library:** `createTrustedTestPaymentPort`, `createTrustedTestPaymentsCheckoutHost`, `reconcilePaymentWakes`, `reconcileGuestPaymentWakes`, `createInstalledCheckoutWakeHook`, `resolveRegistryCheckoutServices`, `resolveRegistryShip`, `syncShip`, `shipLabelPage`, the Connect functions and their types are removed.
+
+- [#383](https://github.com/dinkuskit/commerce/pull/383) [`540b078`](https://github.com/dinkuskit/commerce/commit/540b078f59b186de55b8d83ac8300b0bceb3baf6) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Include `catalogItemId`, resolved `productId`, and `sku` (batch-loaded from `catalog_items`, or `null` when absent) on `order.paid` courier outbox lines, and export typed courier outbox payload interfaces from the package root.
+
+- [#377](https://github.com/dinkuskit/commerce/pull/377) [`414f4c1`](https://github.com/dinkuskit/commerce/commit/414f4c1efb872305f7998b5826c367964fe427ab) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Commerce no longer asks to read or change the editor's unsaved draft, so EmDash stops warning that unsaved content may leave your site. A new product is named from the saved page. A page first saved without a title asks for a **Product name** in the Dinkus Commerce panel, so you can make its product before publishing; publishing then uses the page title. The **Product category** panel and its `catalog.dinkuskit.com` host are gone. Each page keeps its **product_category** value, which you edit as an ordinary page field.
+
+### Patch Changes
+
+- [#386](https://github.com/dinkuskit/commerce/pull/386) [`d2799c1`](https://github.com/dinkuskit/commerce/commit/d2799c1e4b131fa4330aa864730d7a4ac3d9980b) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Update the required EmDash peer and sandbox build to EmDash 1.8.0.
+
+- [#372](https://github.com/dinkuskit/commerce/pull/372) [`a1bfcc9`](https://github.com/dinkuskit/commerce/commit/a1bfcc9ac535f7fe3006c2922bf3fadd3446a8fe) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Reduce redundant storage round-trips on the guest checkout hot path (cart reads/writes, unmanaged checkout start/release, status reconciliation, payment association claims, and managed basket quotes) and surface deterministic field-level contact validation messages on `INVALID_CART`.
+
+- [#388](https://github.com/dinkuskit/commerce/pull/388) [`f0117c7`](https://github.com/dinkuskit/commerce/commit/f0117c7d1e59d0116cf7db24b7af4f716cb3d056) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - A large cart now works on stores that run Commerce as a sandboxed plugin. Every product, price and availability was looked up on its own, so a cart of about 13 variants or 25 simple products went past the 30 calls EmDash allows one request and could not be saved, and checkout could fail on smaller carts than that. They are now read in batches: a cart of 100 lines takes no more calls than a cart of one, with the same prices, availability and refusals.
+
+- [#390](https://github.com/dinkuskit/commerce/pull/390) [`804fceb`](https://github.com/dinkuskit/commerce/commit/804fceb9c35502e0b4a18bc913da961fdc36528c) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Reduce the compiled sandbox backend bundle by 2,310 bytes (increasing Registry headroom from 1,374 to 3,684 bytes) without changing external behavior.
+
+- [#376](https://github.com/dinkuskit/commerce/pull/376) [`b5f69b3`](https://github.com/dinkuskit/commerce/commit/b5f69b37824dad4782f5d3c15e59ce6a5c15fc9e) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Harden checkout pricing validation (empty-line add-on contention, positive safe integer line quantities, and non-negative safe integer tax rates) and money/calendar-day/structured-price input guards, backed by deterministic seeded property-based fuzz suites.
+
+- [#387](https://github.com/dinkuskit/commerce/pull/387) [`634b520`](https://github.com/dinkuskit/commerce/commit/634b520e77f6078537b54bc8813bf787c360020a) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - An order with nothing to pay now enters the checkout outbox in the same write that makes it, as a paid order does, so the background check hands it to Orders when the first try is cut short. Before, such an order could stay missing from the Orders page until the shopper came back or the owner pressed Bring in missing orders.
+
 ## 0.9.0
 
 ### Minor Changes
