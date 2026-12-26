@@ -225,7 +225,7 @@ export async function courierOutbox(route: { input: unknown; user?: unknown }, c
   if (route.user) throw refuse("COURIER_ONLY", "Only the store's courier may use this door.", 403);
   const input = route.input as Record<string, unknown> | null;
   if (input?.courier !== 1 || input.op !== "since") throw refuse("BAD_COURIER_REQUEST", "This is not a courier request.", 400);
-  const key = KEYS[input.topic as string];
+  const topic = input.topic as string, key = Object.hasOwn(KEYS, topic) ? KEYS[topic] : undefined;
   if (!key) throw refuse("UNKNOWN_TOPIC", "Commerce sends order.shipped, order.paid, order.refunded and cart.left.", 404);
   const after = typeof input.after === "string" ? input.after : null;
   const limit = Number.isInteger(input.limit) ? Math.min(Math.max(input.limit as number, 1), 100) : 50;

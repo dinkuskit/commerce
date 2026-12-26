@@ -773,3 +773,13 @@ test("opt-out before or during cart refill cannot combine stale consent with ref
   assert.equal(stopReads2, 2);
   assert.equal(f2.delivered.length, 0);
 });
+
+test("a send event without a message is passed through instead of throwing", async () => {
+  for (const message of [undefined, null]) assert.equal(await refuseStoppedCartEmail({ message, source: "store" }, {}), message);
+});
+
+test("courier/outbox answers 404 for prototype-chain topics", async () => {
+  for (const topic of ["toString", "constructor", "__proto__", "valueOf", "hasOwnProperty"]) {
+    await assert.rejects(() => courierOutbox({ input: { courier: 1, op: "since", topic } }, {}), error => error.status === 404 || error.code === "UNKNOWN_TOPIC" || /UNKNOWN_TOPIC/.test(String(error.message)));
+  }
+});

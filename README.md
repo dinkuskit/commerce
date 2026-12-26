@@ -44,8 +44,8 @@ routes, the store's publish check, the public catalog reads, checkout, the order
 lookup and the private doors for the store's own code (`checkout/host`,
 `checkout/session`, `checkout/financial-event`, `fulfillment`). In the Template
 Store that code is
-[`@dinkuskit/host`](https://github.com/dinkuskit/template-store/tree/main/packages/host);
-the contract is [the host seam](docs/contracts/host-seam.md). The Template
+[`@dinkuskit/host`](https://github.com/dinkuskit/host);
+the contract is [the host seam](https://github.com/dinkuskit/commerce/blob/main/docs/contracts/host-seam.md). The Template
 Store's local dev, demo, playground and browser tests all install the Registry
 build.
 
@@ -64,28 +64,18 @@ Coupons: Commerce carries no coupon code. Coupons are their own Registry plugin
 in the store (`dinkus-coupons`), and the store's own code hands its answer to
 Commerce's private add-ons door, `checkout/addons/start`, which checks it against
 Commerce's own prices and does the totals
-([addons-door](docs/implementation/addons-door.md),
+([addons-door](https://github.com/dinkuskit/commerce/blob/main/docs/implementation/addons-door.md),
 `commerce-addons-door-20261124`). The coupon library, the hosted coupon port and
 the `./features/coupons` export are removed.
 
 ## Status
 
-Released: Commerce `0.3.0` on the EmDash Registry, 19 Oct 2026
-([release](https://github.com/dinkuskit/commerce/releases/tag/v0.3.0),
-[changes](CHANGELOG.md)). Its last beta, `dinkus-commerce-beta@0.3.0-beta.4`,
-passed all eight live test journeys on the beta store together with Payments
-and Ship in
-[run 18](https://github.com/saariuslystoned/SaariusSkills/actions/runs/39533111037)
-on 21 Oct 2026.
-
-The package's latest release is `0.9.0` ([changes](CHANGELOG.md)). It still
-declares `network:request` and four `dinkuskit.com` hosts, and takes payments
-through DinkusKit's hosted service. On `main` and in beta `0.10.0-beta.2`, not
-in a stable release yet: Commerce with no network access and no allowed hosts,
-as described above. The other pending changes are in
-[`.changeset/`](.changeset/). They reach stores through the next beta and then a
-final release, each on the owner's go; see [docs/RELEASING.md](docs/RELEASING.md). Older release records are in
-[docs/implementation/releases.md](docs/implementation/releases.md).
+Current release: Commerce `0.10.0` ([changes](https://github.com/dinkuskit/commerce/blob/main/CHANGELOG.md)). It declares no
+network access and no allowed hosts, as described above. Pending changes are in
+[`.changeset/`](https://github.com/dinkuskit/commerce/tree/main/.changeset). They reach stores through a beta and then a final
+release, each on the owner's go; see [docs/RELEASING.md](https://github.com/dinkuskit/commerce/blob/main/docs/RELEASING.md).
+Older release records are in
+[docs/implementation/releases.md](https://github.com/dinkuskit/commerce/blob/main/docs/implementation/releases.md).
 
 Development and the private package's runtime peer are pinned to exact
 `emdash@1.8.0`. The first feature is the `dinkus.catalog` draft-item creation
@@ -181,7 +171,7 @@ no file, URL, alt text or size. The sandbox admin lists the library itself
 (media alt, caption, then product name) and dimensions read live, and the
 storefront maps ids to public URLs and `srcset` with the exported preset
 helpers. See
-[docs/implementation/product-media.md](docs/implementation/product-media.md).
+[docs/implementation/product-media.md](https://github.com/dinkuskit/commerce/blob/main/docs/implementation/product-media.md).
 
 Mounted-site work remains a private pilot; this package does not publish
 Commerce or claim a trusted Registry installation. This migration targets the
@@ -200,11 +190,11 @@ trusted site origin. Template Store retains that capability; EmDash public
 responses cannot set cookies. Default production Payments adapters stay
 unavailable. Synthetic fixture injection proves transport. Actual Stripe is
 not run. See
-[docs/implementation/guest-checkout-public.md](docs/implementation/guest-checkout-public.md).
+[docs/implementation/guest-checkout-public.md](https://github.com/dinkuskit/commerce/blob/main/docs/implementation/guest-checkout-public.md).
 
-Commerce Orders provides authenticated order inspection in the sandbox admin. It reads Orders' own copies of paid orders, retains recorded prices and receipt identities, and distinguishes provider-paid from zero-payable orders. Orders not taken in live mode are marked TEST. Each order has a short number, a version, and a status: Processing until it ships, then Completed (shipped, never delivered). The owner can correct the delivery address while an order is Processing, complete it by hand with an optional carrier and tracking number, and move it back to Processing; each change raises the version. Agents and the CLI read orders, complete or reopen them, and correct their delivery address through the private `orders` route with an Editor's or Administrator's API token; staff with the Editor role work the Orders page too. With Ship installed, the store's own code hands it each order and every change, and a label completes its order with the carrier and tracking number ([handoffs](docs/contracts/commerce-handoffs.md)). It exposes no payment mutation and sends no email; Store emails does. See [installed Orders inspection](docs/implementation/orders-inspection.md) for bounds and local-proof limits.
+Commerce Orders provides authenticated order inspection in the sandbox admin. It reads Orders' own copies of paid orders, retains recorded prices and receipt identities, and distinguishes provider-paid from zero-payable orders. Orders not taken in live mode are marked TEST. Each order has a short number, a version, and a status: Processing until it ships, then Completed (shipped, never delivered). The owner can correct the delivery address while an order is Processing, complete it by hand with an optional carrier and tracking number, and move it back to Processing; each change raises the version. Agents and the CLI read orders, complete or reopen them, and correct their delivery address through the private `orders` route with an Editor's or Administrator's API token; staff with the Editor role work the Orders page too. With Ship installed, the store's own code hands it each order and every change, and a label completes its order with the carrier and tracking number ([handoffs](https://github.com/dinkuskit/commerce/blob/main/docs/contracts/commerce-handoffs.md)). It exposes no payment mutation and sends no email; Store emails does. See [installed Orders inspection](https://github.com/dinkuskit/commerce/blob/main/docs/implementation/orders-inspection.md) for bounds and local-proof limits.
 
-The current product boundary is recorded in [docs/CHARTER.md](docs/CHARTER.md).
+The current product boundary is recorded in [docs/CHARTER.md](https://github.com/dinkuskit/commerce/blob/main/docs/CHARTER.md).
 
 ## Sandbox distribution
 
@@ -231,12 +221,12 @@ separate work.
 The Cloudflare development limitation above remains; proof uses a disposable
 SQLite site with a real workerd runner, not an in-process fallback.
 
-See [sandbox admin implementation](docs/implementation/sandbox-admin.md) for
+See [sandbox admin implementation](https://github.com/dinkuskit/commerce/blob/main/docs/implementation/sandbox-admin.md) for
 the build, local installation and proof steps.
 
 ## Command-line client
 
-`bin/dinkus-commerce.mjs` is an unpublished scaffold of the `dinkus-commerce`
+`bin/dinkus-commerce.mjs`, installed as the `dinkus-commerce` bin, is a small
 CLI. It reads the public catalog (`catalog list`, `catalog show`), with an
 Editor's or Administrator's `EMDASH_TOKEN` the admin product list (`products list`) and the orders
 (`orders list`, `orders show`), which it can also mark Completed or move back
@@ -249,7 +239,7 @@ commands are listed as planned until Commerce has the routes they need. The CLI 
 bin/dinkus-commerce.mjs --url https://shop.example catalog list --json
 ```
 
-The draft contract is [docs/CLI-SPEC.md](docs/CLI-SPEC.md).
+The draft contract is [docs/CLI-SPEC.md](https://github.com/dinkuskit/commerce/blob/main/docs/CLI-SPEC.md).
 
 ## Direction
 
@@ -289,7 +279,7 @@ Under construction. MIT licensed.
 ## Local verification
 
 Run `bin/verify-commerce quick` during edits and `bin/verify-commerce full` before
-delivery. See [the project verification skill](skills/commerce-verification/SKILL.md)
+delivery. See [the project verification skill](https://github.com/dinkuskit/commerce/blob/main/skills/commerce-verification/SKILL.md)
 for prerequisites, checks, and proof limits.
 
 ### Single-host browser diagnostics

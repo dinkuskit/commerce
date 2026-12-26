@@ -23,6 +23,8 @@ Whether orders are test or live comes from the payment account the store uses. A
 
 Stores upgrading from `0.9.0` or earlier: the DinkusKit section, **Get checkout settings** and the shipping choice on DinkusKit.com are gone. Save a shipping rate in Commerce settings, and cancel the old Commerce key under Your stores at DinkusKit.com, since uninstalling Commerce no longer does that.
 
+Developers importing `@dinkuskit/commerce` types need `@emdash-cms/blocks` alongside `emdash`; both are exact-pinned peers. `@dinkuskit/commerce/sandbox` is typed as EmDash's `SandboxedPlugin`.
+
 ## Admin screens
 
 The store admin uses EmDash's built-in Block Kit screens only. Commerce adds two pages to the sidebar's **Store** folder, which Payments, Ship and the store's Products share:

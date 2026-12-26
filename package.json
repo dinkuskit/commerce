@@ -45,8 +45,14 @@
       "types": "./dist/features/storefront-availability/browser/index.d.ts",
       "default": "./dist/features/storefront-availability/browser/index.js"
     },
-    "./sandbox": "./dist/sandbox/plugin.mjs",
-    "./descriptor": "./dist/sandbox/index.mjs",
+    "./sandbox": {
+      "types": "./dist/sandbox/plugin.d.mts",
+      "default": "./dist/sandbox/plugin.mjs"
+    },
+    "./descriptor": {
+      "types": "./dist/sandbox/index.d.mts",
+      "default": "./dist/sandbox/index.mjs"
+    },
     "./route-manifest": "./dist/sandbox/route-manifest.json",
     "./features/checkout": {
       "types": "./dist/features/checkout/index.d.ts",
@@ -74,6 +80,19 @@
     }
   },
   "license": "MIT",
+  "homepage": "https://github.com/dinkuskit/commerce#readme",
+  "bugs": {
+    "url": "https://github.com/dinkuskit/commerce/issues"
+  },
+  "keywords": [
+    "emdash",
+    "emdash-plugin",
+    "commerce",
+    "ecommerce",
+    "cart",
+    "checkout",
+    "orders"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/dinkuskit/commerce.git"
@@ -107,6 +126,7 @@
     }
   },
   "peerDependencies": {
+    "@emdash-cms/blocks": "1.8.0",
     "emdash": "1.8.0"
   },
   "scripts": {

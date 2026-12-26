@@ -4,7 +4,7 @@ import ts from 'typescript-api';
 import { shareGlobals, shareLiterals, shareOperations } from './share-literals.mjs';
 import { arrowFunctions } from './arrow-functions.mjs';
 import { buildPlugin } from '@emdash-cms/plugin-cli';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { stageRegistryListing } from './stage-registry-listing.mjs';
@@ -361,4 +361,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   await stageRegistryListing(resolve('.'), stage);
   await buildPlugin({ dir: stage, outDir: resolve('dist/sandbox') });
+  // The generated bundle's inferred declaration references mangled names; publish the real contract instead.
+  await rm(resolve('dist/sandbox/plugin.d.mts.map'), { force: true });
+  await writeFile(resolve('dist/sandbox/plugin.d.mts'),
+    'import type { SandboxedPlugin } from "emdash/plugin";\n\ndeclare const plugin: SandboxedPlugin;\nexport default plugin;\n');
 }
