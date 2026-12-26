@@ -85,6 +85,7 @@ function door(code: string, words: string, status: number): never {
  * seconds, overridable in tests whose clock is not the wall clock.
  */
 export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, ctx: PluginContext, now?: number): Promise<EmailMessage> {
+  if (!message || typeof message !== "object") return message;
   const origin = canonicalizeHttpOrigin(ctx.site?.url), ids = new Set<string>();
   let flags = 0;
   const parse = (raw: string, base: string): [string, boolean, boolean] | null => {
