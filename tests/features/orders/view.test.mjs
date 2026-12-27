@@ -43,6 +43,21 @@ test('who and where come first, then what ships, the action that finishes it, an
  assert.equal(dated.blocks[3].text, 'Paid Nov 12, 2026, 7:42 PM UTC · Processing');
  assert.equal(dated.blocks.some(b => b.type === 'banner'), false);
 });
+test('the packing line shows stopped payments without changing fulfillment or the manual action', () => {
+ const detail = (state, completed) => ordersView({ status: 'available', orders: [{ paidOrder: paid, completed,
+   finance: { state, review: [], refunded: ['refunded', 'voided'].includes(state) ? 2500 : 0 } }] }, paid.orderId);
+ for (const [state, label] of [['voided', 'voided'], ['refunded', 'refunded'], ['disputed', 'disputed'], ['dispute_lost', 'dispute lost']]) {
+   const view = detail(state);
+   assert.equal(validateBlocks(view.blocks).valid, true);
+   const row = view.blocks.find(b => b.accessory?.label === 'Complete order');
+   assert.equal(row.text, '2 items · Payment ' + label);
+   assert.equal(row.accessory.action_id, 'orders.finish:' + paid.orderId);
+   assert.match(view.blocks[3].text, /Processing$/);
+ }
+ const shipped = detail('refunded', { at: '2026-10-10T20:00:00.000Z', tracking: 'TRACK-1' });
+ assert.match(sections(shipped).join(), /Shipped .*TRACK-1/);
+ assert.ok(controls(shipped).some(b => b.label === 'Move back to Processing'));
+});
 test('each item displays its own frozen choices even when snapshots have a different order', () => {
  const line = id => ({ catalogItemId: id, name: 'Fixture shirt', quantity: 1, unitPrice: { currency: 'USD', minor: '100' } });
  const selection = (id, values) => ({ schema: 'dinkuskit.commerce.checkout-variant-selection/v1', productId: 'shirt', catalogItemId: id,

@@ -312,15 +312,16 @@ test('refunds and disputes reach the Orders page and Ship: a reversed order wait
   assert.doesNotMatch(await page(), /Refunded|Check this payment/);
   await state.pay(locked, 'partial_refund', 're_1', 100);
   assert.deepEqual(await waiting(), [locked.orderId], 'a partial refund still ships');
-  assert.match(await page(), /Partially refunded.*Refunded.*−\$1\.00/);
+  assert.match(await page(), /1 item ready to ship.*Partially refunded.*Refunded.*−\$1\.00/);
   await state.pay(locked, 'dispute_opened', 'dp_1');
   assert.deepEqual(await waiting(), []);
-  assert.match(await page(), /Disputed/);
+  assert.match(await page(), /1 item · Payment disputed.*Disputed/);
   await state.pay(locked, 'dispute_won', 'dp_1');
   assert.deepEqual(await waiting(), [locked.orderId]);
+  assert.match(await page(), /1 item ready to ship/);
   await state.pay(locked, 'full_refund', 're_2', 150);
   assert.deepEqual([await waiting(), (await state.collections.orders.get(locked.orderId)).revision], [[], 1]);
-  assert.match(await page(), /−\$2\.50/);
+  assert.match(await page(), /1 item · Payment refunded.*−\$2\.50/);
 });
 
 test('an order first seen by a cart read or an owner before the outbox drains still carries its refund', async t => {

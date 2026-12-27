@@ -154,7 +154,7 @@ export async function numberOrders(collection: Pick<OrdersCollection, "getVersio
 type OwnerChange = "saved" | "outdated" | "invalid";
 
 /** Not shipped yet, and its money went back in full or is disputed: Ship is not offered it. One already shipped still reaches Ship, or Ship would label it again. */
-const stopped = ({ completed, finance }: OrderRecord) => !completed && /^(refunded|voided|dispute)/.test(finance?.state ?? "");
+export const stopped = ({ completed, finance }: OrderRecord) => !completed && /^(refunded|voided|dispute)/.test(finance?.state ?? "");
 
 /** The order with the newest word on its money: news when more went back and not when none did after all, out of Ship's line while stopped, and in it again after. */
 function withFinance(record: OrderRecord, finance: OrderFinance, at: string): OrderRecord {
