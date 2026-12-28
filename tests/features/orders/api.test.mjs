@@ -43,7 +43,7 @@ test('show returns the order as agents see it, with its number, version, status 
   assert.deepEqual(shown, { orderId: 'o2', number: 1002, version: 1, status: 'processing', test: false, paidAt: '2026-10-10T01:00:00Z',
     total: usd('100'), lines: live.lines, choices: live.variantSelections, shipTo: delivery, email: 'shopper@example.com', phone: null, completed: null,
     // Orders paid before billing was recorded carry none.
-    billTo: null, billToMatchesShipTo: false });
+    billTo: null, billToMatchesShipTo: false, finance: null });
   assert.equal((await call({ action: 'show', orderId: 'o1' })).order.test, true);
   assert.equal((await call({ action: 'show', orderId: 'o3' })).order.test, true);
   assert.deepEqual(await call({ action: 'show', orderId: 'missing' }), { order: null });
@@ -358,4 +358,61 @@ test('an action that is not its own plain name is refused, so a completed order 
   }
   assert.equal(JSON.stringify([...kept.rows]), before);
   assert.equal((await call({ action: 'show', orderId: 'o1' })).order.completed.tracking, '1Z1');
+});
+
+test('stopped orders return result "stopped" on complete and reopen, and show/list expose finance state', async () => {
+  const { kept, call } = await store(
+    order('o-paid'), order('o-part'), order('o-ref'), order('o-void'), order('o-disp'), order('o-done'),
+  );
+  const { createPaidOrderReceiver } = await import('../../../dist/features/orders/index.js');
+  const receiver = createPaidOrderReceiver(kept);
+  const fin = (state, seq, refunded = 0) => ({ state, captured: 100, refunded, lost: 0, review: [], seq });
+  await receiver.finance('o-paid', fin('paid', 1));
+  await receiver.finance('o-part', fin('partially_refunded', 2, 40));
+  await receiver.finance('o-ref', fin('refunded', 2, 100));
+  await receiver.finance('o-void', fin('voided', 2, 100));
+  await receiver.finance('o-disp', fin('disputed', 2));
+  await receiver.finance('o-done', fin('paid', 1));
+  assert.equal((await call({ action: 'complete', orderId: 'o-done', version: 1, carrier: 'UPS', tracking: '1Z' })).result, 'saved');
+  await receiver.finance('o-done', fin('refunded', 2, 100));
+
+  for (const [id, state, status, version] of [
+    ['o-paid', 'paid', 'processing', 1],
+    ['o-part', 'partially_refunded', 'processing', 1],
+    ['o-ref', 'refunded', 'processing', 2],
+    ['o-void', 'voided', 'processing', 2],
+    ['o-disp', 'disputed', 'processing', 2],
+    ['o-done', 'refunded', 'completed', 2],
+  ]) {
+    const shown = (await call({ action: 'show', orderId: id })).order;
+    assert.deepEqual([shown.status, shown.version, shown.finance.state], [status, version, state], id);
+    assert.equal(Boolean(shown.completed), status === 'completed');
+  }
+  const listed = (await call({ action: 'list' })).orders;
+  assert.deepEqual(
+    listed.map(o => [o.orderId, o.status, o.version, o.finance.state, Boolean(o.completed)]).sort((a, b) => a[0].localeCompare(b[0])),
+    [
+      ['o-disp', 'processing', 2, 'disputed', false],
+      ['o-done', 'completed', 2, 'refunded', true],
+      ['o-paid', 'processing', 1, 'paid', false],
+      ['o-part', 'processing', 1, 'partially_refunded', false],
+      ['o-ref', 'processing', 2, 'refunded', false],
+      ['o-void', 'processing', 2, 'voided', false],
+    ],
+  );
+  // complete on stopped returns { result: "stopped", order } with two-value status, even on stale version or invalid carrier.
+  for (const id of ['o-ref', 'o-void', 'o-disp']) {
+    const res = await call({ action: 'complete', orderId: id, version: 1, carrier: 'x'.repeat(65) });
+    assert.equal(res.result, 'stopped');
+    assert.equal(res.order.status, 'processing');
+    assert.equal(res.order.version, 2);
+    assert.equal(res.order.completed, null);
+  }
+  // partial refund still completes.
+  assert.equal((await call({ action: 'complete', orderId: 'o-part', version: 1 })).result, 'saved');
+  // reopen on post-completion refunded order returns { result: "stopped", order } without uncompleting.
+  const reopened = await call({ action: 'reopen', orderId: 'o-done', version: 2 });
+  assert.equal(reopened.result, 'stopped');
+  assert.equal(reopened.order.status, 'completed');
+  assert.equal(reopened.order.completed.tracking, '1Z');
 });

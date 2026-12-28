@@ -39,6 +39,7 @@ function apiOrder(record: OrderRecord) {
     ...orderFacts(record), paidAt: order.paidAt ?? null, total: order.total, lines: order.lines,
     choices: order.variantSelections ?? [], phone: orderContact(order)?.phone ?? null,
     billTo: billingOf(record) ?? null, billToMatchesShipTo: billingMatchesDelivery(record),
+    finance: record.finance ?? null,
   };
 }
 
@@ -67,17 +68,16 @@ export async function ordersApi(route: SandboxedRouteContext, ctx: PluginContext
     if ((status !== undefined && status !== "processing" && status !== "completed") ||
         (order !== undefined && order !== "newest" && order !== "oldest") ||
         (offset !== undefined && (cursor !== undefined || !Number.isSafeInteger(offset) || (offset as number) < 0))) invalid();
-    const dir: OrdersOrder = order === "newest" ? "newest" : "oldest", sqlOrder = dir === "newest" ? "desc" : "asc";
+    const dir = (order ?? "oldest") as OrdersOrder, sqlOrder = dir === "newest" ? "desc" : "asc";
     const where = status && { shippedKey: status === "completed" ? { gt: "" } : null };
-    if (offset !== undefined) {
-      const start = offset as number, { orders, total } = await pageOrders(collection, start, where, PAGE, sqlOrder);
-      return { orders: orders.map(apiOrder), total, ...start + PAGE < total && { next: start + PAGE } };
-    }
     const after = cursor === undefined ? undefined : decodeCursor(cursor, dir) ?? invalid();
-    const { orders, total, hasMore } = await cursorPageOrders(collection, where, PAGE, sqlOrder, after);
+    const { orders, total, hasMore } = offset !== undefined
+      ? { ...await pageOrders(collection, offset as number, where, PAGE, sqlOrder), hasMore: false }
+      : await cursorPageOrders(collection, where, PAGE, sqlOrder, after);
     const last = hasMore ? orders.at(-1) : undefined;
     const nextCursor = last ? encodeCursor(dir, last.paidKey ? "p" : "l", last.paidKey || last.paidOrder.orderId) : undefined;
-    return { orders: orders.map(apiOrder), total, ...nextCursor && { ...!after && { next: PAGE }, nextCursor } };
+    const next = offset !== undefined ? ((offset as number) + PAGE < total ? (offset as number) + PAGE : undefined) : nextCursor && !after ? PAGE : undefined;
+    return { orders: orders.map(apiOrder), total, ...next !== undefined && { next }, ...nextCursor && { nextCursor } };
   }
   const id = input.orderId, version = input.version as number;
   if (typeof id !== "string" || !id || id.length > 1024) invalid();

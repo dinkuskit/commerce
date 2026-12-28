@@ -20,7 +20,7 @@ export const ROUTES = Object.freeze({
 });
 
 // What the orders route answers to complete, reopen and address.
-const ORDER_RESULTS = new Set(["saved", "outdated", "invalid", "not_found"]);
+const ORDER_RESULTS = new Set(["saved", "outdated", "invalid", "not_found", "stopped"]);
 
 const PLUGIN_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const MAX_QUERY_VALUE = 1024;
@@ -275,7 +275,7 @@ export function createCommerceClient({ siteUrl, siteUrlSource, pluginId, pluginI
 		async changeOrder(body) {
 			const what = { complete: "Completing the order", address: "Correcting the order's address" }[body.action] ?? "Moving the order back to Processing";
 			const data = await ordersCall(body, what);
-			if (!ORDER_RESULTS.has(data.result)) throw contractError(what, "the result is not saved, outdated, invalid or not_found.");
+			if (!ORDER_RESULTS.has(data.result)) throw contractError(what, "the result is not saved, outdated, invalid, stopped or not_found.");
 			if (data.order !== undefined) checkOrder(data.order, what);
 			return data;
 		},
