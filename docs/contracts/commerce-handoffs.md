@@ -99,16 +99,32 @@ GrillTrack decision `commerce-paid-order-handoff-001`.
   Processing until it ships, then Completed. Completed means a label was bought
   or the owner pressed Complete order; it never means delivered. Completing by
   hand records `completed: { at, carrier?, tracking? }` beside the copy
-  (carrier and tracking optional, at most 64 characters each). The owner can
-  move it back to Processing, which removes `completed`; cancelling a Ship
-  label never does that on its own. Both are owner changes and raise the
-  revision. A Completed order's delivery address is locked.
+  (carrier and tracking optional, at most 64 characters each). Completing a
+  Processing order whose payment is stopped (`refunded`, `voided`, or
+  `dispute*`) is refused with `"stopped"` (evaluated before version and input
+  validation) and writes nothing. The owner can move a Completed order back to
+  Processing, which removes `completed`; cancelling a Ship label never does that
+  on its own. Reopening a Completed order is likewise refused with `"stopped"`
+  when its payment would be stopped once uncompleted. Both saved transitions are
+  owner changes and raise the revision. A Completed order's delivery address is
+  locked; delivery correction (`correctDelivery`) remains allowed on stopped
+  Processing orders without restoring `shipKey` or emitting fulfillment events.
 - **The order's money:** with the record, and again after every later payment
   operation, Checkout sends what the money adds up to (`OrderFinance`): `state`,
   `captured`, `refunded`, `lost`, the `review` codes of every checkout of that
   cart, and `seq`, the number of operations recorded, which only grows. Orders
   keeps it beside the copy as `finance` and never replaces a newer one with an
-  older. It does not raise the revision, so an open owner form still saves.
+  older. It bumps the order `revision` by `+1` atomically if and only if
+  `stopped` eligibility changes (`stopped(next) !== stopped(base)` on a
+  Processing order, so entering `refunded`/`voided`/`dispute*` or recovering from
+  a dispute to `paid`/`partially_refunded` invalidates stale forms and labels,
+  while `paid` -> `partially_refunded`, `stopped` -> `stopped`, duplicate
+  events, and post-completion reversals do not).
+- **Private `orders` route eligibility:** `list` and `show` keep two-value
+  `status` (`"processing" | "completed"`) and expose `version` (the order
+  `revision`), `completed`, and `finance` (`OrderFinance | null`) so agents can
+  inspect payment eligibility alongside fulfillment state. `complete` and
+  `reopen` return `{ result: "stopped", order }` on stopped refusal.
 - **Delivery:** Checkout hands the record over when it records the payment and
   again on every later check of that paid checkout, so a failed hand-off is retried and never changes the shopper's
   outcome. The background check retries each minute what a stopped payment event, or a stopped start of an order with
@@ -176,10 +192,10 @@ order so it can be labeled.
   - `taken: [{ orderId, version }]`: that version stops waiting. An order that
     changed meanwhile keeps waiting.
   - `done` names every label Commerce has decided on, including one for an older
-    version, a Completed order or an order it does not have: those complete
-    nothing, and Ship would otherwise offer them for ever. A label left out was
-    not decided (the order was busy, or the call was full at 12 orders); send it
-    again.
+    version, a Completed order, a stopped order (`"stopped"` or `"outdated"`), or
+    an order it does not have: those complete nothing, and Ship would otherwise
+    offer them for ever. A label left out was not decided (the order was
+    invalid, busy, or the call was full at 12 orders); send it again.
 
   Cancelling a label never moves an order back. Ship buys no postage for a test
   order.

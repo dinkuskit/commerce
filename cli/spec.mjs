@@ -605,6 +605,7 @@ async function ordersShow(ctx) {
 const ORDER_REFUSALS = {
 	outdated: "The order changed since that version, or it is already in that status. Nothing changed; run --dry-run again to see it now.",
 	invalid: "Carrier and tracking number must each be 64 characters or fewer, on one line. Nothing changed.",
+	stopped: "The order cannot be completed or reopened while its payment is refunded, voided, or disputed. Nothing changed.",
 	not_found: "No order has that id. Nothing changed.",
 };
 const ADDRESS_REFUSALS = {

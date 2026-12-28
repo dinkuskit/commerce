@@ -311,16 +311,17 @@ test('refunds and disputes reach the Orders page and Ship: a reversed order wait
   assert.deepEqual(await waiting(), [locked.orderId]);
   assert.doesNotMatch(await page(), /Refunded|Check this payment/);
   await state.pay(locked, 'partial_refund', 're_1', 100);
-  assert.deepEqual(await waiting(), [locked.orderId], 'a partial refund still ships');
+  assert.deepEqual([await waiting(), (await state.collections.orders.get(locked.orderId)).revision], [[locked.orderId], 1], 'a partial refund still ships with no revision bump');
   assert.match(await page(), /1 item ready to ship.*Partially refunded.*Refunded.*−\$1\.00/);
   await state.pay(locked, 'dispute_opened', 'dp_1');
-  assert.deepEqual(await waiting(), []);
+  assert.deepEqual([await waiting(), (await state.collections.orders.get(locked.orderId)).revision], [[], 2]);
   assert.match(await page(), /1 item · Payment disputed.*Disputed/);
+  assert.doesNotMatch(await page(), /Complete order/);
   await state.pay(locked, 'dispute_won', 'dp_1');
-  assert.deepEqual(await waiting(), [locked.orderId]);
+  assert.deepEqual([await waiting(), (await state.collections.orders.get(locked.orderId)).revision], [[locked.orderId], 3]);
   assert.match(await page(), /1 item ready to ship/);
   await state.pay(locked, 'full_refund', 're_2', 150);
-  assert.deepEqual([await waiting(), (await state.collections.orders.get(locked.orderId)).revision], [[], 1]);
+  assert.deepEqual([await waiting(), (await state.collections.orders.get(locked.orderId)).revision], [[], 4]);
   assert.match(await page(), /1 item · Payment refunded.*−\$2\.50/);
 });
 

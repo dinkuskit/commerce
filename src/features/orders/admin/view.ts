@@ -10,18 +10,18 @@ import { normalizeMoney } from '../../catalog/kernel/index.js';
 
 /** Read-only projection. The authenticated controller owns loading and authorization. */
 export type OrdersInspection = { status: 'available'; orders: readonly OrderRecord[] } | { status: 'unavailable' };
-function amount(value: Money | bigint): string {
-  const minor = typeof value === 'bigint' ? value : BigInt(normalizeMoney(value).minor);
+function amount(value: Money | bigint | number): string {
+  const minor = typeof value === 'object' ? BigInt(normalizeMoney(value).minor) : BigInt(value);
   return '$' + (minor / 100n).toLocaleString('en-US') + '.' + String(minor % 100n).padStart(2, '0');
 }
 /** Order times read in UTC until stores record a time zone. */
 function when(at: string): string {
   return new Date(at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }) + ' UTC';
 }
+const join = (parts: (string | undefined)[], sep = ' ') => parts.filter(Boolean).join(sep);
 /** An address as the lines on a parcel, one wrapping section each. */
 function lines(a: CheckoutDeliveryAddress): Block[] {
-  return [a.name, [a.line1, a.line2].filter(Boolean).join(', '), a.city + ', ' + [a.region, a.postalCode].filter(Boolean).join(' '), a.country]
-    .map(text);
+  return [a.name, join([a.line1, a.line2], ', '), a.city + ', ' + join([a.region, a.postalCode]), a.country].map(text);
 }
 function text(value: string): Block {
   return { type: 'section', text: value };
@@ -72,12 +72,12 @@ export function addressForm(record: OrderRecord, failure?: string, typed?: Recor
 }
 /** Completing by hand: carrier and tracking number are optional. */
 export function completeForm(record: OrderRecord, failure?: string, typed?: Record<string, unknown>): BlockResponse {
-  const recomplete = record.notified !== undefined, atCap = (record.trackSeq ?? 0) >= MAX_TRACKING_UPDATES;
+  const recomplete = record.notified !== undefined, atCap = recomplete && (record.trackSeq ?? 0) >= MAX_TRACKING_UPDATES;
   return orderForm(record, 'Complete', failure, 'Order not completed', [['carrier', 'Carrier (optional)', String(typed?.carrier ?? '')],
     ['tracking', 'Tracking number (optional)', String(typed?.tracking ?? '')]], 'Complete order', 'complete',
     recomplete && !atCap ? [{ type: 'toggle', action_id: 'notifyCustomer', label: 'Email updated tracking to customer',
       description: 'Only sent if tracking has changed', initial_value: typeof typed?.notifyCustomer === 'boolean' ? typed.notifyCustomer : true }] : [],
-    recomplete && atCap ? [note('Tracking update limit (5) reached; no tracking email will be sent.')] : []);
+    atCap ? [note('Tracking update limit (5) reached; no tracking email will be sent.')] : []);
 }
 const notRecorded = 'Not recorded';
 /** The Tax plugin's add-on name (dinkuskit/tax); its codes are notes such as "by-ZIP,-check-address", shown on the Sales tax row. */
@@ -90,7 +90,7 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string): B
   if (input.status === 'unavailable') return { blocks: [...blocks, unavailable('Orders unavailable', 'Order records could not be loaded. Try again.')] };
   try {
     if (selectedOrderId === undefined) {
-      if (!input.orders.length) blocks.push({ type: 'section', text: 'No orders recorded yet.' });
+      if (!input.orders.length) blocks.push(text('No orders recorded yet.'));
       for (const record of input.orders) blocks.push(
         fields('Order', label(record), 'Total', amount(record.paidOrder.total), 'Payment', payment(record), 'Status', status(record)),
         action('Inspect ' + label(record), 'orders.open:' + encodeURIComponent(record.paidOrder.orderId)),
@@ -109,7 +109,7 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string): B
       ...(record.delivery ? [note('Corrected after checkout')] : []),
       // A Completed order's address is locked; moving it back to Processing unlocks it.
       ...(ship && !done ? [action('Correct address', 'orders.address:' + id)] : [])];
-    const count = order.lines.reduce((sum, line) => sum + line.quantity, 0);
+    const count = order.lines.reduce((sum, line) => sum + line.quantity, 0), pay = payment(record), stop = stopped(record, !!done);
     blocks.push(header('Order ' + label(record)), note([order.paidAt ? 'Paid ' + when(order.paidAt) : 'Paid', status(record)].join(' · ')),
     ...(order.mode === 'live' ? [] : [bannerBlock('alert', 'Test order', 'No money moved. Postage is never bought for a test order.')]),
     ...(order.paidAfterEnd ? [bannerBlock('alert', 'Paid after checkout ended', 'Check you can still fill it, or refund it by hand.')] : []),
@@ -120,13 +120,13 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string): B
         // Orders paid before billing was recorded have none.
         header('Bill to'), ...(billingMatchesDelivery(record) ? [text('Same as ship-to')] : billing ? lines(billing) : [text(notRecorded)])]] },
     { type: 'divider' },
-    done
-      ? { type: 'section', text: ['Shipped ' + when(done.at), done.carrier, done.tracking].filter(Boolean).join(' · '),
-        accessory: btn('Move back to Processing', 'orders.reopen:' + version, {
-          confirm: { title: 'Move back to Processing?', text: 'Its carrier, tracking number and completion time are cleared.', confirm: 'Move back', deny: 'Cancel' } }) }
-      : { type: 'section', text: count + ' item' + (count === 1 ? '' : 's') +
-          (stopped(record) ? ' · Payment ' + payment(record).toLowerCase() : ' ready to ship'),
-        accessory: btn('Complete order', 'orders.finish:' + id, { style: 'primary' }) });
+    { type: 'section',
+      text: done ? join(['Shipped ' + when(done.at), done.carrier, done.tracking], ' · ')
+        : count + ' item' + (count === 1 ? '' : 's') + (stop ? ' · Payment ' + pay.toLowerCase() : ' ready to ship'),
+      ...(!stop && { accessory: done
+        ? btn('Move back to Processing', 'orders.reopen:' + version, {
+            confirm: { title: 'Move back to Processing?', text: 'Its carrier, tracking number and completion time are cleared.', confirm: 'Move back', deny: 'Cancel' } })
+        : btn('Complete order', 'orders.finish:' + id, { style: 'primary' }) }) });
     // Pack asks Inventory to pack the tickets reserve minted; it never marks the order packed here.
     // Reserve mints tickets only through an Inventory provider, which the Registry build never has.
     if (!REGISTRY_BUILD && order.ticketIds?.length) blocks.push(action('Pack', 'orders.pack:' + id));
@@ -134,11 +134,11 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string): B
     blocks.push(tbl([['item', 'Item'], ['options', 'Options'], ['price', 'Price'], ['quantity', 'Qty'], ['total', 'Total']],
       order.lines.map(l => ({ item: l.name, price: amount(l.unitPrice), quantity: '× ' + l.quantity,
         options: lineOptions(order, l.catalogItemId), total: amount(BigInt(normalizeMoney(l.unitPrice).minor) * BigInt(l.quantity)) }))),
-    tbl([['name', payment(record)], ['value', 'Amount']],
+    tbl([['name', pay], ['value', 'Amount']],
       [...pricing ? [['Items subtotal', amount(pricing.merchandiseSubtotal)],
         ...+pricing.couponDiscount.minor ? [[('Discount ' + codes(0).join(', ')).trim(), '−' + amount(pricing.couponDiscount)]] : [],
         ['Shipping', amount(pricing.shipping.charge)], ...pricing.tax ? [[['Sales tax', ...codes(1)].join(' · ').replace(/-/g, ' '), amount(pricing.tax)]] : []] : [],
-        ['Order total', amount(order.total)], ...record.finance?.refunded ? [['Refunded', '−' + amount(BigInt(record.finance.refunded))]] : []].map(([name, value]) => ({ name, value }))),
+        ['Order total', amount(order.total)], ...record.finance?.refunded ? [['Refunded', '−' + amount(record.finance.refunded)]] : []].map(([name, value]) => ({ name, value }))),
     { type: 'accordion', label: 'Order record', blocks: [
       ['Order ID', order.orderId], ['Version', record.revision ?? 1], ['Receipt', order.receiptId],
       ['Checkout attempt', order.attemptId], ['Provider payment', order.paymentId ?? notRecorded],

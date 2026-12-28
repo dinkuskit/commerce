@@ -318,3 +318,36 @@ test('the largest settle, 100 labels and 100 taken orders all different, reads a
   assert.deepEqual(reads.map(ids => ids.length), [80, 20]);
   console.log(`largest settle: reads 80+80+40, storage calls ${most}, minutes ${minutes}`);
 });
+
+test('D8: stopped orders leave pending, settle acks stopped/outdated labels while retrying invalid/busy, and recovery re-queues at new version', async () => {
+  const s = shop();
+  const receiver = createPaidOrderReceiver(s.orders, ordersMemory());
+  await receiver.receive(order('o1'), { state: 'paid', captured: 100, refunded: 0, lost: 0, review: [], seq: 1 });
+  assert.equal((await s.pending()).map(o => o.version).join(), '1');
+
+  // Entering dispute bumps revision to 2 and removes o1 from pending().
+  await receiver.finance('o1', { state: 'disputed', captured: 100, refunded: 0, lost: 0, review: [], seq: 2 });
+  assert.deepEqual(await s.pending(), []);
+  assert.equal(s.row('o1').revision, 2);
+
+  // Pre-stop label (v1) and mid-stop label (v2) both ack terminally without completing.
+  assert.deepEqual(await s.settle([label('o1', 1), label('o1', 2)]), ['lbl-o1-1', 'lbl-o1-2']);
+  assert.equal(s.row('o1').completed, undefined);
+
+  // Even when a label matches current version on a stopped order, invalid/transient retry still skips ack, while "stopped" acks.
+  s.orders.rows.get('o1').value.revision = 2;
+  assert.deepEqual(await s.settle([label('o1', 2)]), ['lbl-o1-2']);
+  assert.equal(s.row('o1').completed, undefined);
+
+  // Winning dispute bumps revision to 3 and restores shipKey.
+  await receiver.finance('o1', { state: 'paid', captured: 100, refunded: 0, lost: 0, review: [], seq: 3 });
+  const pendingAfter = await s.pending();
+  assert.deepEqual(pendingAfter.map(o => [o.orderId, o.version]), [['o1', 3]]);
+
+  // Pre-stop v1 & mid-stop v2 are still acked without completing; invalid carrier at v3 keeps retrying; valid v3 settles.
+  assert.deepEqual(await s.settle([label('o1', 1), label('o1', 2), label('o1', 3, { carrier: 'x'.repeat(65) })]), ['lbl-o1-1', 'lbl-o1-2']);
+  assert.equal(s.row('o1').completed, undefined);
+  assert.deepEqual(await s.settle([label('o1', 3)]), ['lbl-o1-3']);
+  assert.equal(s.row('o1').revision, 4);
+  assert.equal(s.row('o1').completed.tracking, '9400 SYNTHETIC');
+});
