@@ -99,7 +99,8 @@ export type OrderNumbers = Pick<StorageCollection<{ next: number }>, "getVersion
 const text = (v: unknown): v is string => str(v) && !!v && v.length <= 1024;
 const money = (v: unknown) => { try { normalizeMoney(v); return true; } catch { return false; } };
 const optional = (v: unknown, check: (v: unknown) => boolean) => v === undefined || check(v);
-const textList = (v: unknown) => Array.isArray(v) && v.every(text);
+const optAll = (list: unknown[], check: (v: unknown) => boolean) => list.every(v => optional(v, check));
+const listOf = (v: unknown, check: (v: unknown) => boolean) => Array.isArray(v) && v.every(check);
 const line = (v: unknown) => isRecord(v) && text(v.catalogItemId) && text(v.name) && Number.isSafeInteger(v.quantity) && (v.quantity as number) > 0 && money(v.unitPrice);
 const pricing = (v: unknown) => isRecord(v) && isRecord(v.shipping) && [v.merchandiseSubtotal, v.couponDiscount, v.netMerchandise, v.finalTotal, v.shipping.charge].every(money);
 /**
@@ -108,10 +109,10 @@ const pricing = (v: unknown) => isRecord(v) && isRecord(v.shipping) && [v.mercha
  */
 function admit(order: PaidOrder, kept = false): PaidOrder {
   const o = order as unknown;
-  if (!isRecord(o) || o.schema !== PAID_ORDER_SCHEMA || [o.orderId, o.receiptId, o.attemptId].some(v => !text(v)) ||
-      !Array.isArray(o.lines) || !o.lines.length || !o.lines.every(line) || !money(o.total) ||
-      [o.paymentId, o.paidAt].some(v => !optional(v, text)) || !optional(o.mode, m => m === "test" || m === "live") || !optional(o.ticketIds, textList) ||
-      !optional(o.attributes, isRecord) || !optional(o.pricing, pricing) || !optional(o.variantSelections, v => Array.isArray(v) && v.every(isRecord)) ||
+  if (!isRecord(o) || o.schema !== PAID_ORDER_SCHEMA || ![o.orderId, o.receiptId, o.attemptId].every(text) ||
+      !listOf(o.lines, line) || !(o.lines as unknown[]).length || !money(o.total) ||
+      !optAll([o.paymentId, o.paidAt], text) || !optional(o.mode, m => m === "test" || m === "live") || !optional(o.ticketIds, v => listOf(v, text)) ||
+      !optional(o.attributes, isRecord) || !optional(o.pricing, pricing) || !optional(o.variantSelections, v => listOf(v, isRecord)) ||
       !optional(o.contactSnapshot, kept ? isRecord : isCheckoutContactSnapshot)) throw new Error("Invalid paid order");
   return order;
 }
@@ -126,9 +127,9 @@ export function createPaidOrderReceiver(collection: Pick<OrdersCollection, "get"
       const kept = await collection.get(order.orderId);
       if (kept) return same(kept, order);
       const number = numbers ? { number: await takeOrderNumber(numbers) } : {};
-      const at = utcTimestamp(), first: OrderRecord = { paidOrder: structuredClone(order), emailKey: emailKeyOf(order), ...number, revision: 1, paidKey: `${at} ${order.orderId}` };
+      const at = utcTimestamp(), first: OrderRecord = { paidOrder: structuredClone(order), emailKey: emailKeyOf(order), ...number, paidKey: `${at} ${order.orderId}` };
       const record = finance ? withFinance(first, finance, at) : first;
-      return (await collection.compareAndSet(order.orderId, null, { ...record, shipKey: shipKeyOf(record, at) })).applied ? "stored" : same(await collection.get(order.orderId), order);
+      return (await collection.compareAndSet(order.orderId, null, { ...record, revision: 1, shipKey: shipKeyOf(record, at) })).applied ? "stored" : same(await collection.get(order.orderId), order);
     },
     async finance(orderId, finance) {
       for (let tries = 0; tries < 5; tries++) {
@@ -170,16 +171,17 @@ export async function numberOrders(collection: Pick<OrdersCollection, "getVersio
   return numbered;
 }
 
-type OwnerChange = "saved" | "outdated" | "invalid";
+export type OwnerChange = "saved" | "outdated" | "invalid" | "stopped";
 
 /** Not shipped yet, and its money went back in full or is disputed: Ship is not offered it. One already shipped still reaches Ship, or Ship would label it again. */
-export const stopped = ({ completed, finance }: OrderRecord) => !completed && /^(refunded|voided|dispute)/.test(finance?.state ?? "");
+export const stopped = ({ completed, finance }: OrderRecord, reopen = false) => (reopen || !completed) && /^(refunded|voided|dispute)/.test(finance?.state ?? "");
 
 /** The order with the newest word on its money: news when more went back and not when none did after all, out of Ship's line while stopped, and in it again after. */
 function withFinance(record: OrderRecord, finance: OrderFinance, at: string): OrderRecord {
   const base = backfillNotified(record);
-  const next = { ...base, finance, refundedKey: finance.refunded > (base.finance?.refunded ?? 0) ? `${at} ${base.paidOrder.orderId}` : finance.refunded ? base.refundedKey : undefined };
-  return stopped(next) || stopped(base) ? { ...next, shipKey: shipKeyOf(next, at) } : next;
+  const next: OrderRecord = { ...base, finance, refundedKey: finance.refunded > (base.finance?.refunded ?? 0) ? `${at} ${base.paidOrder.orderId}` : finance.refunded ? base.refundedKey : undefined };
+  const was = stopped(base), now = stopped(next);
+  return was || now ? { ...next, shipKey: shipKeyOf(next, at), ...was !== now && { revision: (base.revision ?? 1) + 1 } } : next;
 }
 
 /** The order's place in line for Ship from `at`, or `""` when it has no delivery address, is stopped, or an older release pinned it away from Ship. */
@@ -190,11 +192,12 @@ export function shipKeyOf(record: OrderRecord, at: string): string {
 /** Applies one change to the order's current version and raises it, so the new version waits for Ship; a stale version changes nothing. */
 async function change(
   collection: Pick<OrdersCollection, "getVersioned" | "compareAndSet">, orderId: string, revision: number,
-  edit: (record: OrderRecord) => OrderRecord | OwnerChange, most = 8,
+  edit: (record: OrderRecord) => OrderRecord | OwnerChange, most = 8, gate?: boolean,
 ): Promise<OwnerChange> {
   for (let tries = 0; tries < most; tries++) {
     const current = await collection.getVersioned(orderId);
     if (!current) throw new Error("Invalid order");
+    if (gate !== undefined && stopped(current.value, gate)) return "stopped";
     if ((current.value.revision ?? 1) !== revision) return "outdated";
     const next = edit(current.value);
     if (typeof next === "string") return next;
@@ -238,18 +241,15 @@ export function completeOrder(
   return change(collection, orderId, revision, record => {
     if (record.completed) return "outdated";
     const values = isRecord(raw) ? raw : {};
-    if (values.notifyCustomer !== undefined && !bool(values.notifyCustomer)) return "invalid";
     const carrier = note(values.carrier), tracking = note(values.tracking);
-    if (carrier === null || tracking === null) return "invalid";
+    if (!optional(values.notifyCustomer, bool) || carrier === null || tracking === null) return "invalid";
     const { trackKey: _tk, ...rest } = record, key = `${at} ${orderId}`, norm = normalizeTrackingPair(carrier, tracking);
-    const base: OrderRecord = { ...rest, shippedKey: key, completed: { at, ...carrier && { carrier }, ...tracking && { tracking } } };
-  if (record.notified === undefined) return { ...base, notified: norm, notifiedConfirmed: true, trackSeq: 0 };
-  const seq = record.trackSeq ?? 0;
-  return values.notifyCustomer !== false && seq < MAX_TRACKING_UPDATES &&
-    isMaterialTrackingChange(carrier, tracking, record.notified, record.notifiedConfirmed)
-    ? { ...base, trackKey: key, trackSeq: seq + 1, notified: norm, notifiedConfirmed: true }
-    : base;
-  }, most);
+    const seq = record.trackSeq ?? 0, first = record.notified === undefined;
+    const mint = !first && values.notifyCustomer !== false && seq < MAX_TRACKING_UPDATES &&
+      isMaterialTrackingChange(carrier, tracking, record.notified, record.notifiedConfirmed);
+    return { ...rest, shippedKey: key, completed: { at, ...carrier && { carrier }, ...tracking && { tracking } },
+      ...(first || mint) && { notified: norm, notifiedConfirmed: true, trackSeq: first ? 0 : seq + 1 }, ...mint && { trackKey: key } };
+  }, most, false);
 }
 
 /** Reads or monotonically advances the courier-acknowledged `order.tracking_updated` key in `order_numbers`. */
@@ -275,7 +275,7 @@ export async function reopenOrder(
       return fresh;
     }
     return { ...rest, settledOnce: true, ...trackKey && !(ackAfter && trackKey <= ackAfter) && { notifiedConfirmed: false } };
-  });
+  }, undefined, true);
 }
 
 export function orderContact(order: PaidOrder) {
@@ -320,8 +320,7 @@ export function checkOrder(item: { id: string; data: OrderRecord }): OrderRecord
   const order = admit(record?.paidOrder, true);
   if (order.orderId !== item.id || !count(record.number, FIRST_ORDER_NUMBER) || !count(record.revision, 1) ||
       !count(record.trackSeq, 0) || !optional(record.completed, completion) || !optional(record.notified, trackingPair) ||
-      [record.emailKey, record.trackKey].some(v => !optional(v, str)) ||
-      [record.notifiedConfirmed, record.settledOnce].some(v => !optional(v, bool))) throw new Error("Invalid order");
+      !optAll([record.emailKey, record.trackKey], str) || !optAll([record.notifiedConfirmed, record.settledOnce], bool)) throw new Error("Invalid order");
   if (record.delivery !== undefined) normalizeCheckoutDelivery(record.delivery);
   return record;
 }
@@ -370,16 +369,16 @@ export async function cursorPageOrders(
 ): Promise<{ orders: OrderRecord[]; total: number; hasMore: boolean }> {
   const need = size + 1, desc = order === "desc", rows: OrderRecord[] = [];
   const take = (items: { id: string; data: OrderRecord }[]) => { for (const i of items) rows.push(rows.length < size ? checkOrder(i) : i.data); };
-  const q = async (w: OrdersWhere | undefined, lim = need, o: "asc" | "desc" = order) => take((await collection.query({ ...w && { where: w }, orderBy: { paidKey: o }, limit: lim })).items);
+  const q = async (w: OrdersWhere | undefined, lim = need) => take((await collection.query({ ...w && { where: w }, orderBy: { paidKey: order }, limit: lim })).items);
   if (!after) await q(where);
   else if (after.kind === "p") {
     await q({ ...where, paidKey: desc ? { lt: after.key } : { gt: after.key } });
-    if (!desc && rows.length < need) await q({ ...where, paidKey: null }, need - rows.length, "asc");
+    if (!desc && rows.length < need) await q({ ...where, paidKey: null }, need - rows.length);
   } else {
     await walkOrders(collection, r => {
       if ((desc ? r.paidOrder.orderId < after.key : r.paidOrder.orderId > after.key) && rows.push(r) >= need) return false;
     }, { ...where, paidKey: null }, order);
-    if (desc && rows.length < need) await q({ ...where, paidKey: { gt: "" } }, need - rows.length, "desc");
+    if (desc && rows.length < need) await q({ ...where, paidKey: { gt: "" } }, need - rows.length);
   }
   return { orders: rows.slice(0, size), total: await collection.count(where), hasMore: rows.length > size };
 }

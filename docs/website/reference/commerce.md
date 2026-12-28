@@ -31,7 +31,7 @@ The store admin uses EmDash's built-in Block Kit screens only. Commerce adds two
 
 | Page | What it does |
 | --- | --- |
-| **Orders** | Lists orders. **Inspect #N** opens one: when it was paid and its status, then **Ship to** (with **Correct address**) beside **Customer** (email and phone) and **Bill to**. Below them, a line such as "3 items ready to ship" carries **Complete order**. For a void, full refund, or open or lost dispute, that line shows the payment state instead of "ready to ship". A partial refund alone does not stop shipping. Then comes the items table, with each item's recorded variant choices (such as Size: M; later option renames do not change them), price, quantity and line total, and then items subtotal, the discount with the codes the shopper used, shipping and order total. Order ID, version, receipt, checkout attempt, provider payment and catalog IDs are in the **Order record** fold. Times show in UTC. |
+| **Orders** | Lists orders. **Inspect #N** opens one: when it was paid and its status, then **Ship to** (with **Correct address**) beside **Customer** (email and phone) and **Bill to**. Below them, a line such as "3 items ready to ship" carries **Complete order**. For a void, full refund, or open or lost dispute, that line shows the payment state instead of "ready to ship" and hides **Complete order**; **Move back to Processing** is also hidden on completed orders with a void, full refund, or dispute. A partial refund alone does not stop shipping. Then comes the items table, with each item's recorded variant choices (such as Size: M; later option renames do not change them), price, quantity and line total, and then items subtotal, the discount with the codes the shopper used, shipping and order total. Order ID, version, receipt, checkout attempt, provider payment and catalog IDs are in the **Order record** fold. Times show in UTC. |
 | **Commerce settings** | The shipping rate, merchant store settings, and catalog choices (hide out-of-stock products, list the store's products in the DinkusKit catalog that AI shopping assistants search, a placeholder image for products without one). |
 
 There is no separate Commerce Products page. Products are managed on the site's own product pages, described next.
@@ -177,7 +177,7 @@ Once the order is paid, `data.checkout.order.contact` carries the order's email,
 
 A cart read of a paid order also carries where the order is now, from Orders: `data.checkout.order.number` is the short order number when assigned (or `null` before numbering; omitted when Orders cannot answer), `data.checkout.order.test` is `true` for a test order and `false` for a live order (from the paid order itself, never inferred from current store settings), `data.checkout.order.status` is `processing` or `completed`, and `data.checkout.order.completed` is `{ at, carrier, tracking }` (carrier and tracking only when the owner recorded them) or `null`. Completed means the owner marked it shipped, not that it was delivered. Reopening an order clears its tracking, so the next read shows Processing with no tracking. The same cart-key rule applies, and the payment and receipt facts never change.
 
-Agents and command-line tools read and complete orders through the private `orders` route with an EmDash API token of an Editor or Administrator (EmDash still requires the token's `admin` scope). Its `list` action lists oldest first, in order-number order, 50 a page; send `"order": "newest"` (the CLI's `--order newest`) for the Orders page's newest-first order instead, or `"order": "oldest"` to name the default. Pass the returned opaque `nextCursor` back as `cursor` (which the CLI uses by default for `--cursor` and `--all`) so paging stays stable when new orders arrive; `offset` remains supported when `cursor` is omitted. Each order carries `shipTo` and `billTo` as full addresses and `billToMatchesShipTo`, true when the two are the same. The `address` action is the Orders page's Correct address: it replaces `shipTo` on a Processing order at the order version it read, with the same checks as checkout and only to a country the store ships to, and never changes billing. Move a Completed order back to Processing first.
+Agents and command-line tools read and complete orders through the private `orders` route with an EmDash API token of an Editor or Administrator (EmDash still requires the token's `admin` scope). Its `list` action lists oldest first, in order-number order, 50 a page; send `"order": "newest"` (the CLI's `--order newest`) for the Orders page's newest-first order instead, or `"order": "oldest"` to name the default. Pass the returned opaque `nextCursor` back as `cursor` (which the CLI uses by default for `--cursor` and `--all`) so paging stays stable when new orders arrive; `offset` remains supported when `cursor` is omitted. Each order keeps its two-value `status` (`"processing"` or `"completed"`), `version` (the order revision), `completed` (`{ at, carrier?, tracking? }` or `null`), `finance` (the recorded `OrderFinance` snapshot or `null`), `shipTo` and `billTo` as full addresses, and `billToMatchesShipTo`, true when the two are the same. `complete` and `reopen` refuse with `result: "stopped"` (without modifying the order) when a Processing order is refunded in full, voided, or disputed, or when reopening a Completed order would move it back to a stopped state; `partially_refunded` orders remain eligible to complete and reopen. The `address` action is the Orders page's Correct address: it replaces `shipTo` on a Processing order at the order version it read (including stopped orders, without restoring shipping eligibility), with the same checks as checkout and only to a country the store ships to, and never changes billing. Move a Completed order back to Processing first.
 
 Agents and command-line tools manage products through the private `catalog` route (POST) with an EmDash API token that can edit content. Each request names one `op` and runs the same checks as the product page panels:
 
@@ -301,13 +301,17 @@ and are marked **TEST**; do not use them for real fulfillment or postage.
   **Voided** in place of **Paid**, and a **Refunded** row with the total given
   back. A disputed order shows **Disputed**, then **Dispute lost** if the shopper
   wins. Its status stays Processing or Completed: a refund never completes,
-  reopens or restocks an order. A Processing order that was refunded in full or
-  is disputed is no longer offered to Ship, but Ship may already have it, so
-  check here before you buy a label.
+  reopens or restocks an order. A Processing order that was refunded in full,
+  voided, or disputed is no longer offered to Ship, hides **Complete order**,
+  and refuses completion (`stopped`) until a dispute is won; transitioning into
+  or out of that stopped state raises the order `version`. Ship may already have
+  an earlier copy, so check here before you buy a label.
 - A Completed order's address is locked. To correct a mistake, choose **Move back
   to Processing** and confirm. This clears the completion time, carrier and
   tracking number, but keeps any corrected delivery address. It does not cancel
-  a shipping label. Correct the order and complete it again as appropriate. When
+  a shipping label. Orders whose payment is refunded in full, voided, or
+  disputed cannot be moved back to Processing (`stopped`), and hide the button.
+  Correct the order and complete it again as appropriate. When
   re-completing an order by hand, **Email updated tracking to customer** is on
   by default (with **Only sent if tracking has changed**) for up to 5 updates
   per order; once an order reaches that 5-update limit, the form shows a note

@@ -3,7 +3,7 @@ import { utcTimestamp } from '../../../shared/clock.js';
 import type { Block, BlockResponse } from '@emdash-cms/blocks/server';
 import type { PluginContext, SandboxedRouteContext } from 'emdash/plugin';
 import type { PaidOrder } from '../../../handoffs/paid-order.js';
-import { completeOrder, correctDelivery, createPaidOrderReceiver, deliveryOf, checkOrder, numberOrders, pageOrders, walkOrders, ORDER_NUMBERS_COLLECTION, ORDERS_COLLECTION, reopenOrder, type OrderNumbers, type OrderRecord, type OrdersCollection } from '../store.js';
+import { completeOrder, correctDelivery, createPaidOrderReceiver, deliveryOf, checkOrder, numberOrders, pageOrders, stopped, walkOrders, ORDER_NUMBERS_COLLECTION, ORDERS_COLLECTION, reopenOrder, type OrderNumbers, type OrderRecord, type OrdersCollection } from '../store.js';
 import { addressForm, completeForm, ordersView } from './view.js';
 import { orderPackBody, type InventoryPackPort } from '../pack.js';
 import { REGISTRY_BUILD } from '../../../shared/registry-build.js';
@@ -57,14 +57,15 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
     const numbers = ctx.storage[ORDER_NUMBERS_COLLECTION] as OrderNumbers | undefined;
     let notices: Block[] = [], kind = '', saved: Awaited<ReturnType<typeof correctDelivery>> | undefined, typed: Record<string, unknown> | undefined;
     const action = typeof input.action_id === 'string' ? input.action_id : '', isAct = input.type === 'block_action';
-    const has = (p: string) => action.startsWith('orders.' + p);
     const decodeId = (s: string) => { const d = decodeURIComponent(s); if (!d || d.length > 1024) throw new Error('Invalid order'); return d; };
+    const open = isAct ? /^orders\.(address|finish|open|pack):(.+)$/.exec(action) : null;
     const change = /^orders\.(save|complete|reopen):([1-9]\d{0,8}):(.+)$/.exec(action);
     if (input.type === 'page_load' && input.page === '/orders') {}
     else if (isAct && action === 'orders.import' && services.paidOrders) notices = await bringIn(collection, services, numbers);
-    else if (isAct && (has('address:') || has('finish:'))) {
-      form = has('address:') ? addressForm : completeForm;
-      selected = decodeId(action.slice(action.indexOf(':') + 1));
+    else if (open) {
+      form = open[1] === 'address' ? addressForm : open[1] === 'finish' ? completeForm : undefined;
+      pack = open[1] === 'pack';
+      selected = decodeId(open[2]);
     } else if (change && input.type === (change[1] === 'reopen' ? 'block_action' : 'form_submit') && (change[1] !== 'save' || services.shippingCountries)) {
       [, kind] = change;
       selected = decodeId(change[3]);
@@ -80,9 +81,6 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
         if (!Number.isSafeInteger(input.value) || (input.value as number) < 0) throw new Error('Invalid page');
         offset = input.value as number;
       }
-    } else if (isAct && (has('open:') || has('pack:'))) {
-      pack = has('pack:');
-      selected = decodeId(action.slice(12));
     } else throw new Error('Invalid interaction');
     const numberPending = async (kept: OrderRecord[]) => {
       if (!numbers) return false;
@@ -97,7 +95,7 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
       }
       if (await numberPending(data && data.number === undefined && data.paidKey != null ? [checkOrder({ id: selected, data })] : [])) data = await collection.get(selected);
       const record = data ? checkOrder({ id: selected, data }) : undefined;
-      if (form && record && !record.completed && (form === completeForm || services.shippingCountries && deliveryOf(record))) return form(record, saved && (form === addressForm
+      if (form && record && !record.completed && (form === completeForm ? !stopped(record) : services.shippingCountries && deliveryOf(record))) return form(record, saved && (form === addressForm
         ? 'Fill in every required field and use a country this store ships to.'
         : 'Carrier and tracking number must each be 64 characters or fewer.'), typed);
       const view = ordersView({ status: 'available', orders: record ? [record] : [] }, selected);

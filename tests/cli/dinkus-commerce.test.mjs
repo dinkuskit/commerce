@@ -646,7 +646,7 @@ test("orders complete and reopen preview first and apply only at the confirmed v
   assert.deepEqual(bodies.splice(0), [{ action: "complete", orderId: "order:1001", version: 1, carrier: "USPS", tracking: "9400" }]);
   assert.match(applied.stdout, /Order #1001 \(TEST\) is now Completed \(version 2\)\./);
 
-  for (const [result, pattern] of [["outdated", /changed since that version/], ["invalid", /64 characters/], ["not_found", /No order has that id/]]) {
+  for (const [result, pattern] of [["outdated", /changed since that version/], ["invalid", /64 characters/], ["stopped", /refunded, voided, or disputed/], ["not_found", /No order has that id/]]) {
     answer = result;
     const refused = await run(["--url", SITE, "orders", "complete", "order:1001", "--confirm", "1", "--json"], { routes, env });
     assert.equal(refused.code, 1, result);

@@ -213,8 +213,8 @@ mode. `shipTo` is the owner's corrected address when there is one, else the
 checkout address, or null for digital-only orders. `billTo` is the billing
 address frozen at checkout, always a full copy (null only for orders paid before
 billing was recorded); `billToMatchesShipTo` is true when it equals `shipTo`
-field for field. `choices` are the frozen option choices. `completed` is
-`{ at, carrier?, tracking? }` once Completed. `orders show` prints `bill to`.
+field for field. `choices` are the frozen option choices. `completed` is `{ at, carrier?, tracking? }` once Completed. `finance` is the recorded
+`OrderFinance` snapshot (or `null` when absent). `orders show` prints `bill to`.
 
 `complete`, `reopen` and `address` follow the Orders page's rules and apply
 only at the order `version` named, so a change made from a stale read changes
@@ -222,7 +222,8 @@ nothing. `address` is the Orders page's Correct address: it replaces the whole
 delivery address (`shipTo`), checked as checkout checks one, and never changes
 billing. `result` is `saved`, `outdated` (the version moved on, the order is
 already in that status, or for `address` the order is Completed: reopen it
-first), `invalid` (carrier or tracking over 64 characters or with a line break;
+first), `stopped` (for `complete` or `reopen`, the order's payment is refunded in
+full, voided, or disputed), `invalid` (carrier or tracking over 64 characters or with a line break;
 for `address`, a missing or too-long line, an order with no delivery address,
 or a country outside the store's shipping countries) or `not_found`; `order` is
 the order as it now stands. Commerce
@@ -246,7 +247,7 @@ next minute to reach it ([handoffs](contracts/commerce-handoffs.md)).
   either, an interactive run shows the preview and asks for the version;
   `--no-input` or a non-interactive run without `--confirm` exits `4` with
   `confirmation_required` and sends nothing. A refusal exits `1` with the
-  `result` as `error.code` (`outdated`, `invalid`, `not_found`); completing an
+  `result` as `error.code` (`outdated`, `invalid`, `stopped`, `not_found`); completing an
   order that is already Completed, or reopening one that is Processing, exits
   `1` with `already_completed` or `already_processing` before anything is sent.
 - `orders address` corrects where a Processing order goes, with the same
