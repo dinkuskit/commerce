@@ -122,7 +122,7 @@ export async function attachCheckoutSession(runtime: GuestCheckoutRuntime, input
     if (total.minor === "0") bad();
     if (generation !== undefined && attempt.op && attempt.op.generation !== generation) deny();
     const reply = (a: CheckoutAttempt, more?: Partial<AttachSessionResponse>): AttachSessionResponse => ({
-      orderId: oid, phase: a.phase, redirectUrl: a.phase === "paying" && a.session?.redirectUrl || null,
+      orderId: oid, phase: a.phase, redirectUrl: a.phase === "paying" && !a.hold && !a.inFlight && a.session?.redirectUrl || null,
       ...a.phase === "releasing" && { pendingReleases: pendingExternalReleases(a) }, ...more,
     });
     if (life) {

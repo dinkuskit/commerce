@@ -28,13 +28,14 @@ export async function ensureBackgroundCheck(ctx: PluginContext, activate = false
   if (!cron || !activate && (registered || Date.now() < retryAt)) return registered;
   const attemptGeneration = generation;
   retryAt = activate ? 0 : Date.now() + BACKGROUND_CHECK_RETRY_MS;
+  const warn = (reason: string) => ctx.log.warn(NOT_REGISTERED, { reason });
   const attempt = register(cron, activate).then(() => attemptGeneration === generation && (registered = true), () => {
-    ctx.log.warn(NOT_REGISTERED, { reason: "failed" });
+    warn("failed");
     return false;
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<false>(resolve => {
-    timer = setTimeout(() => { ctx.log.warn(NOT_REGISTERED, { reason: "timeout" }); resolve(false); }, BACKGROUND_CHECK_REGISTER_BUDGET_MS);
+    timer = setTimeout(() => { warn("timeout"); resolve(false); }, BACKGROUND_CHECK_REGISTER_BUDGET_MS);
   });
   try { return await Promise.race([attempt, deadline]); }
   finally { clearTimeout(timer); }

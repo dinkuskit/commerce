@@ -342,9 +342,14 @@ test('D9: preparing abort (abort-preparing) works directly on the returned sessi
     contact, reviewToken: r2.reviewToken,
     expectedAttemptId: null, expectedCartVersion: r2.cart.version, idempotencyKey: 'start_inf_2',
   }, { key });
+  // Attach an open hosted session first, then report in_flight and held -> both responses MUST suppress redirectUrl
+  const hostedSess = s.openSession(Math.floor(Date.now() / 1000), 'cs_held_redirect');
+  const openedHosted = await s.call(SESSION, { orderId: st2.lock.orderId, lockVersion: st2.lock.lockVersion, outcome: 'open', session: hostedSess });
+  assert.equal(openedHosted.redirectUrl, hostedSess.redirectUrl);
   const inf = await s.call(SESSION, { orderId: st2.lock.orderId, lockVersion: st2.lock.lockVersion, outcome: 'in_flight' });
   assert.equal(inf.inFlight, true);
   assert.equal(inf.phase, 'paying');
+  assert.equal(inf.redirectUrl, null, 'in_flight response must suppress redirectUrl even when a session exists');
   await assert.rejects(
     s.call(SESSION, { orderId: st2.lock.orderId, lockVersion: st2.lock.lockVersion, outcome: 'abort-preparing' }),
     err => err.code === 'SESSION_REFUSED' && err.status === 409,
@@ -353,6 +358,7 @@ test('D9: preparing abort (abort-preparing) works directly on the returned sessi
   const cartInf = await s.call(CART, { readOnly: true }, { key });
   assert.equal(cartInf.checkout.lifecyclePhase, 'in_flight');
   assert.deepEqual(cartInf.checkout.permittedActions, ['view_status']);
+  assert.equal(cartInf.checkout.redirectUrl, null);
 
   // Cancel and edit are refused with PAYMENT_IN_FLIGHT and clear shopper-facing message
   const cancelInf = await s.call(CANCEL, {
@@ -364,7 +370,7 @@ test('D9: preparing abort (abort-preparing) works directly on the returned sessi
   assert.equal(editInf.error.code, 'PAYMENT_IN_FLIGHT');
   assert.notEqual(st2.checkout.attemptId, attemptId);
 
-  // Transitioning in_flight -> held (FDSPendingReview) clears inFlight so projection returns open + held
+  // Transitioning in_flight -> held (FDSPendingReview) clears inFlight and suppresses redirectUrl on the session reply
   const holdUntil = Math.floor(Date.now() / 1000) + 900;
   const heldAfterInf = await s.call(SESSION, {
     orderId: st2.lock.orderId, lockVersion: st2.lock.lockVersion,
@@ -372,9 +378,12 @@ test('D9: preparing abort (abort-preparing) works directly on the returned sessi
   });
   assert.equal(heldAfterInf.held, true);
   assert.equal(heldAfterInf.phase, 'paying');
+  assert.equal(heldAfterInf.redirectUrl, null, 'held response must suppress redirectUrl even when a session exists');
   assert.equal(s.attempts()[1].inFlight, undefined);
   const cartHeld = await s.call(CART, { readOnly: true }, { key });
   assert.equal(cartHeld.checkout.lifecyclePhase, 'open');
+  assert.equal(cartHeld.checkout.redirectUrl, null);
+  assert.deepEqual(cartHeld.checkout.permittedActions, ['view_status']);
   assert.equal(cartHeld.checkout.earliestVerificationAt, holdUntil);
   const cancelHeld = await s.call(CANCEL, {
     expectedAttemptId: st2.checkout.attemptId, expectedCartVersion: cartHeld.cart.version, idempotencyKey: 'c_held_after_inf',
@@ -682,6 +691,33 @@ test('D14: out-of-order & replayed signed captures, immutable paymentWinner, Pai
   const endU = sUnpaid.attempts()[0].endedAt;
   await remindCarts(sUnpaid.ctx, endU + 36_001);
   assert.ok(sUnpaid.cartRow().value.leftKey, 'unpaid cart should emit cart.left at 10h after endedAt');
+
+  // Financial-event release (full refund arriving before capture) sets endedAt and shifts remindAt to endedAt + 36000s
+  const sFinRel = harness();
+  const shF = await sFinRel.shopper();
+  const stF = await sFinRel.call(DOOR, {
+    contact, reviewToken: shF.cart.reviewToken,
+    expectedAttemptId: null, expectedCartVersion: shF.cart.cart.version, idempotencyKey: 'd14_fin_rel',
+  }, { key: shF.key });
+  // Simulate checkout started 1h earlier (remindAt was start + 36000)
+  const startRemind = Math.floor(Date.now() / 1000) + 32_400;
+  sFinRel.cartRow().value.remindAt = String(startRemind);
+  await sFinRel.call(FINANCIAL, signEvent({
+    amountMinor: 3000, currency: 'USD', lockVersion: stF.lock.lockVersion, merchantAccountId: STRIPE.merchantAccountId,
+    mode: 'test', operationType: 'full_refund', orderId: stF.lock.orderId, provider: 'stripe', providerOpId: 're_before_cap', storeId: SITE,
+  }));
+  await sFinRel.call(FINANCIAL, signEvent({
+    amountMinor: 3000, currency: 'USD', lockVersion: stF.lock.lockVersion, merchantAccountId: STRIPE.merchantAccountId,
+    mode: 'test', operationType: 'capture', orderId: stF.lock.orderId, provider: 'stripe', providerOpId: 'ch_after_ref', storeId: SITE,
+  }));
+  const relAttempt = sFinRel.attempts()[0];
+  assert.equal(relAttempt.phase, 'released');
+  assert.equal(relAttempt.paymentReleaseReason, 'refunded');
+  assert.equal(typeof relAttempt.endedAt, 'number');
+  assert.equal(sFinRel.cartRow().value.remindAt, String(relAttempt.endedAt + 36_000));
+  // Does not emit cart.left before endedAt + 36000s
+  await remindCarts(sFinRel.ctx, relAttempt.endedAt + 35_000);
+  assert.equal(sFinRel.cartRow().value.leftKey, undefined);
 });
 
 test('D11 & D12: concurrent bound starts enforce idempotency inside CAS loop and cart write quotes never bleed across concurrent replacements', async () => {

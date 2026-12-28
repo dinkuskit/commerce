@@ -86,9 +86,6 @@ export interface PublicCatalogResponse {
 }
 
 const badText = (v: unknown) => typeof v !== "string" || !v || v.length > 1024;
-function assertItemId(itemId: string): void {
-  if (badText(itemId)) unavailable();
-}
 
 async function projectPublicCatalogProduct(
   mediaStorage: CatalogMediaStorage,
@@ -221,7 +218,7 @@ export async function readPublicCatalogItem(
   itemId: string,
   page?: boolean,
 ): Promise<PublicCatalogProduct | null> {
-  assertItemId(itemId);
+  if (badText(itemId)) unavailable();
   if (page) {
     const sold = await ctx.storage.product_pages!.get("p:" + itemId) as { catalogItemId?: unknown } | null;
     const product = typeof sold?.catalogItemId === "string" ? await readPublicCatalogItem(ctx, sold.catalogItemId) : null;

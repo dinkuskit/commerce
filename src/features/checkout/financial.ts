@@ -1,11 +1,11 @@
 import type { PluginContext, StorageCollection } from "emdash";
-import { utcTimestamp } from "../../shared/clock.js";
+import { utcTimestamp, wholeEpochSeconds } from "../../shared/clock.js";
 import { canonical, isRecord } from "../../shared/record.js";
 import { refuseRoute } from "../../shared/refuse.js";
 import type { PaidOrderReceiver } from "../../handoffs/paid-order.js";
 import { readHostProofKeyRing, verifyFinancialEvent, type FinancialEventEvidence } from "./host-proof.js";
 import { accountOf, findLocked } from "./host-services.js";
-import { completeOrder, paidOf, release } from "./orchestrate.js";
+import { completeOrder, endedRemind, paidOf, release } from "./orchestrate.js";
 import { orderFinance, paidOrderOf } from "./paid-orders.js";
 import { createCheckoutPaymentAssociationPort } from "./storage.js";
 import type { CheckoutAttempt, CheckoutRecord, FinancialEffect, FinancialSummary } from "./types.js";
@@ -97,8 +97,8 @@ export async function applyFinancialEvent(ctx: PluginContext, input: unknown, or
           next.finance!.paidTwiceNotices = [...notices ?? [], { winnerAttemptId: winId, winnerOrderId: record.paymentWinner?.orderId ?? paid!.order!.orderId, duplicateAttemptId: attempt.attemptId, providerOpId: event.providerOpId, amountMinor: event.amountMinor }];
         }
       }
-    } else if (money.captured && (attempt.phase === "paying" || attempt.phase === "cancelling")) release(next, "refunded");
-    const after: CheckoutRecord = { ...record, ...(paymentWinner && { paymentWinner }),
+    } else if (money.captured && (attempt.phase === "paying" || attempt.phase === "cancelling")) release(next, "refunded", wholeEpochSeconds());
+    const after: CheckoutRecord = { ...record, ...endedRemind(record, next, attempt.phase === "released"), ...(paymentWinner && { paymentWinner }),
       attempts: record.attempts.map(each => each === attempt ? next : each),
       ...(paid || next.order) && { outboxKey: record.outboxKey ?? `${utcTimestamp()} ${cartId}` } };
     const written = await carts.compareAndSet(cartId, version, after);

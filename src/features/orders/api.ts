@@ -61,8 +61,8 @@ export async function ordersApi(route: SandboxedRouteContext, ctx: PluginContext
   const input = route.input;
   if (!isRecord(input)) invalid();
   const act = typeof input.action === "string" ? input.action : "";
-  const allowed = { list: "action,status,offset,cursor,order", show: "action,orderId", complete: "action,orderId,version,carrier,tracking", reopen: "action,orderId,version", address: "action,orderId,version,address" }[act];
-  if (typeof allowed !== "string" || Object.keys(input).some(k => !allowed.split(",").includes(k))) invalid();
+  const allowed = { list: "status,offset,cursor,order", show: "orderId", complete: "orderId,version,carrier,tracking", reopen: "orderId,version", address: "orderId,version,address" }[act];
+  if (typeof allowed !== "string" || Object.keys(input).some(k => k !== "action" && !allowed.split(",").includes(k))) invalid();
   const collection = ctx.storage[ORDERS_COLLECTION] as OrdersCollection;
   if (act === "list") {
     const { status, offset, cursor, order } = input;

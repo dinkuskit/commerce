@@ -158,20 +158,10 @@ interface SaveStorage {
   releaseRegistrationClaims?: (catalogItemId: string) => Promise<void>;
 }
 
-function isClerkStockStatus(value: string): value is ClerkStockStatus {
-  return (CLERK_STOCK_STATUSES as readonly string[]).includes(value);
-}
-
 function toClerkStockStatus(
   status: CatalogManualAvailabilityStatus,
 ): ClerkStockStatus {
   return status === "available-on-backorder" ? "on-backorder" : status;
-}
-
-function toStoredStockStatus(
-  status: ClerkStockStatus,
-): CatalogManualAvailabilityStatus {
-  return status === "on-backorder" ? "available-on-backorder" : status;
 }
 
 async function readPages<T>(
@@ -404,7 +394,7 @@ export async function saveCatalogProductPrices(
     // status on one.
     if (!REGISTRY_BUILD && nextManaged && managed && input.stockStatus !== undefined)
       return refused(input, MANAGED_STOCK_STATUS_MESSAGE, true, null);
-    if (!nextManaged && input.stockStatus !== undefined && !isClerkStockStatus(input.stockStatus))
+    if (!nextManaged && input.stockStatus !== undefined && !(CLERK_STOCK_STATUSES as readonly string[]).includes(input.stockStatus))
       return refused(input, CLERK_STOCK_STATUS_MESSAGE, nextManaged, managed ? null : status);
     // A refused price redraw uses the requested mode, not the stored mode.
     // Keep a valid manual choice even when the merchant is turning off Manage stock.
@@ -426,8 +416,9 @@ export async function saveCatalogProductPrices(
       else current.stockManagement = setManageStock(management!, nextManaged);
     }
 
+    const storedStatus = nextStatus ?? status;
     data.items[id] = { ...current, price: targetRegular ? catalogPriceRecord(id, targetRegular, targetSale) : null,
-      availability: { ...availability, status: toStoredStockStatus(nextStatus ?? status), ...(input.shipBy === undefined ? {} : { shipBy: input.shipBy }) } };
+      availability: { ...availability, status: storedStatus === "on-backorder" ? "available-on-backorder" : storedStatus, ...(input.shipBy === undefined ? {} : { shipBy: input.shipBy }) } };
     if (input.feedChannels !== undefined) data.feedChannels = input.feedChannels;
     return displayForm(targetRegular, targetSale, nextManaged, nextStatus);
   }, input.expectedRevision?.startsWith("catalog:") ? input.expectedRevision : undefined);
