@@ -24,26 +24,31 @@ const STATUS_BY_CODE: Record<GuestCheckoutErrorCode, number> = {
 };
 
 const MESSAGE_BY_CODE: Record<GuestCheckoutErrorCode, string> = {
-  ALREADY_PAID: "Paid",
-  ATTEMPT_MISMATCH: "Changed",
-  CANCEL_IN_PROGRESS: "Cancelling",
+  ALREADY_PAID: "Checkout is already paid. View your order.",
+  ATTEMPT_MISMATCH: "Checkout changed. Reload and review cart.",
+  CANCEL_IN_PROGRESS: "Checkout is cancelling. Wait and refresh.",
   CAPABILITY_DENIED: "Guest checkout capability is missing or invalid",
   CHECKOUT_FROZEN: "Active checkout cart is frozen",
   CHECKOUT_NOT_FOUND: "Checkout not found",
   CONTENTION: "Checkout contention; retry",
-  COUPON_WINDOW_TOO_SHORT: "Window short",
+  COUPON_WINDOW_TOO_SHORT: "Coupon window too short. Reapply or remove.",
   INVALID_CART: "Invalid cart",
   INVENTORY_UNAVAILABLE: "Inventory unavailable",
   ORIGIN_DENIED: "Guest checkout origin is missing or invalid",
-  PAYMENT_HELD: "Held",
-  PAYMENT_IN_FLIGHT: "In flight",
+  PAYMENT_HELD: "Payment is being verified. Wait to edit.",
+  PAYMENT_IN_FLIGHT: "Payment is in progress. Wait to edit.",
   PAYMENTS_UNAVAILABLE: "Payments are unavailable",
   PRODUCT_UNAVAILABLE: "Product unavailable",
-  PROVIDER_UNAVAILABLE: "Unavailable",
+  PROVIDER_UNAVAILABLE: "Payments temporarily unavailable. Retry soon.",
   RETRY_REQUIRED: "Retry requires the released attempt identity",
   REVIEWED_CART_MISMATCH: "Your cart changed. Review your cart and try checkout again.",
   UNAVAILABLE: "Checkout is unavailable",
 };
+
+export function checkoutConflict(code: GuestCheckoutErrorCode, attemptId: string | null, cartVersion: string | null, earliestVerificationAt?: number): never {
+  const retryGuidance = code === "ALREADY_PAID" ? "order" : code === "CHECKOUT_FROZEN" ? "cancel" : code === "COUPON_WINDOW_TOO_SHORT" ? "coupon" : code === "ATTEMPT_MISMATCH" ? "reload" : "wait";
+  throw new GuestCheckoutError(code, undefined, { attemptId, cartVersion, retryGuidance, ...earliestVerificationAt !== undefined && { earliestVerificationAt } });
+}
 
 export class GuestCheckoutError extends Error {
   readonly code: GuestCheckoutErrorCode;

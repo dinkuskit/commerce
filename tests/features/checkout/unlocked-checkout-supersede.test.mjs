@@ -319,7 +319,7 @@ test('D4, D11 & D12: P3 explicit cancel-then-edit, bound forms, stale tabs, and 
   assert.equal(cartEditAfterPaid.error.code, 'ALREADY_PAID');
 });
 
-test('D9: preparing abort (abort-preparing) bans issuance and frees cart; in_flight keeps attempt locked', async () => {
+test('D9: preparing abort (abort-preparing) works directly on the returned sessionless lock; in_flight keeps attempt locked', async () => {
   const s = harness();
   const { key, cart } = await s.shopper();
   const started = await s.call(DOOR, {
@@ -329,14 +329,14 @@ test('D9: preparing abort (abort-preparing) bans issuance and frees cart; in_fli
   const { orderId, lockVersion } = started.lock;
   const { attemptId } = started.checkout;
 
-  // Test abort-preparing on a reserving attempt
-  const row = s.cartRow();
-  row.value.attempts[0].phase = 'reserving';
+  // abort-preparing works directly on the returned sessionless lock (phase paying, no session)
+  assert.equal(s.attempts()[0].phase, 'paying');
+  assert.equal(s.attempts()[0].session, undefined);
   const aborted = await s.call(SESSION, { orderId, lockVersion, outcome: 'abort-preparing' });
   assert.equal(aborted.phase, 'released');
   assert.equal(s.attempts()[0].banned, true);
 
-  // Start second attempt and mark it in_flight
+  // Start second attempt and mark it in_flight; abort-preparing is refused once in_flight
   const r2 = await s.call(CART, { readOnly: true }, { key });
   const st2 = await s.call(DOOR, {
     contact, reviewToken: r2.reviewToken,
@@ -345,19 +345,43 @@ test('D9: preparing abort (abort-preparing) bans issuance and frees cart; in_fli
   const inf = await s.call(SESSION, { orderId: st2.lock.orderId, lockVersion: st2.lock.lockVersion, outcome: 'in_flight' });
   assert.equal(inf.inFlight, true);
   assert.equal(inf.phase, 'paying');
+  await assert.rejects(
+    s.call(SESSION, { orderId: st2.lock.orderId, lockVersion: st2.lock.lockVersion, outcome: 'abort-preparing' }),
+    err => err.code === 'SESSION_REFUSED' && err.status === 409,
+  );
 
   const cartInf = await s.call(CART, { readOnly: true }, { key });
   assert.equal(cartInf.checkout.lifecyclePhase, 'in_flight');
   assert.deepEqual(cartInf.checkout.permittedActions, ['view_status']);
 
-  // Cancel and edit are refused with PAYMENT_IN_FLIGHT
+  // Cancel and edit are refused with PAYMENT_IN_FLIGHT and clear shopper-facing message
   const cancelInf = await s.call(CANCEL, {
     expectedAttemptId: st2.checkout.attemptId, expectedCartVersion: cartInf.cart.version, idempotencyKey: 'c_inf',
   }, { key });
   assert.equal(cancelInf.error.code, 'PAYMENT_IN_FLIGHT');
+  assert.match(cancelInf.error.message, /in progress.*Wait/i);
   const editInf = await s.call(CART, { lines: [], version: cartInf.cart.version }, { key });
   assert.equal(editInf.error.code, 'PAYMENT_IN_FLIGHT');
   assert.notEqual(st2.checkout.attemptId, attemptId);
+
+  // Transitioning in_flight -> held (FDSPendingReview) clears inFlight so projection returns open + held
+  const holdUntil = Math.floor(Date.now() / 1000) + 900;
+  const heldAfterInf = await s.call(SESSION, {
+    orderId: st2.lock.orderId, lockVersion: st2.lock.lockVersion,
+    outcome: 'held', reason: 'FDSPendingReview', earliestVerificationAt: holdUntil,
+  });
+  assert.equal(heldAfterInf.held, true);
+  assert.equal(heldAfterInf.phase, 'paying');
+  assert.equal(s.attempts()[1].inFlight, undefined);
+  const cartHeld = await s.call(CART, { readOnly: true }, { key });
+  assert.equal(cartHeld.checkout.lifecyclePhase, 'open');
+  assert.equal(cartHeld.checkout.earliestVerificationAt, holdUntil);
+  const cancelHeld = await s.call(CANCEL, {
+    expectedAttemptId: st2.checkout.attemptId, expectedCartVersion: cartHeld.cart.version, idempotencyKey: 'c_held_after_inf',
+  }, { key });
+  assert.equal(cancelHeld.error.code, 'PAYMENT_HELD');
+  assert.equal(cancelHeld.error.earliestVerificationAt, holdUntil);
+  assert.match(cancelHeld.error.message, /verified.*Wait/i);
 });
 
 test('D5, D14 & D17: 50-run Stripe pay-vs-supersede race produces at most one winner and never two orders', async () => {
@@ -467,8 +491,17 @@ test('D6–D8: AcceptUI 0s cancel, FDSPendingReview held revert, and legacy Acce
   assert.equal(sLeg.attempts()[0].phase, 'paying');
   assert.equal(sLeg.attempts()[0].cancelReq, undefined);
 
-  // After earliestVerificationAt elapses, legacy Accept Hosted cancel succeeds cleanly
+  // Between expiresAt and earliestVerificationAt: neither continue nor cancel is permitted
+  sLeg.attempts()[0].session = { ...legSess, createdAt: nowSec - 1900, expiresAt: nowSec - 60 };
+  const readMid = await sLeg.call(CART, { readOnly: true }, { key: shLeg.key });
+  assert.deepEqual(readMid.checkout.permittedActions, ['view_status']);
+  assert.equal(readMid.checkout.redirectUrl, null);
+
+  // After earliestVerificationAt elapses, projection exposes cancel_checkout and legacy Accept Hosted cancel succeeds cleanly
   sLeg.attempts()[0].session = { ...legSess, createdAt: nowSec - 3000, expiresAt: nowSec - 1200 };
+  const readDrainable = await sLeg.call(CART, { readOnly: true }, { key: shLeg.key });
+  assert.deepEqual(readDrainable.checkout.permittedActions, ['cancel_checkout']);
+  assert.equal(readDrainable.checkout.redirectUrl, null);
   const cAfter = await sLeg.call(CANCEL, {
     expectedAttemptId: stLeg.checkout.attemptId, expectedCartVersion: sLeg.cartRow().revision, idempotencyKey: 'anet_leg_c2',
   }, { key: shLeg.key });
@@ -632,4 +665,66 @@ test('D14: out-of-order & replayed signed captures, immutable paymentWinner, Pai
   const endU = sUnpaid.attempts()[0].endedAt;
   await remindCarts(sUnpaid.ctx, endU + 36_001);
   assert.ok(sUnpaid.cartRow().value.leftKey, 'unpaid cart should emit cart.left at 10h after endedAt');
+});
+
+test('D11 & D12: concurrent bound starts enforce idempotency inside CAS loop and cart write quotes never bleed across concurrent replacements', async () => {
+  // 1. Concurrent bound starts with expectedAttemptId: null and different idempotencyKeys
+  const s = harness();
+  const { key, cart } = await s.shopper();
+  const [a, b] = await Promise.all([
+    s.call(DOOR, {
+      contact, reviewToken: cart.reviewToken,
+      expectedAttemptId: null, expectedCartVersion: cart.cart.version, idempotencyKey: 'race_k1',
+    }, { key }),
+    s.call(DOOR, {
+      contact, reviewToken: cart.reviewToken,
+      expectedAttemptId: null, expectedCartVersion: cart.cart.version, idempotencyKey: 'race_k2',
+    }, { key }),
+  ]);
+  const winner = a.ok ? a : b;
+  const loser = a.ok ? b : a;
+  assert.equal(winner.ok, true);
+  assert.equal(loser.ok, false);
+  assert.equal(loser.error.code, 'ATTEMPT_MISMATCH');
+  assert.equal(loser.error.attemptId, winner.checkout.attemptId);
+  assert.match(loser.error.message, /Reload/i);
+  assert.equal(s.attempts().length, 1);
+
+  // 2. Cart write-quote snapshot consistency: concurrent replacement between CAS and reread re-quotes the returned cart
+  const s2 = harness();
+  const prep = await s2.call('checkout/guest/prepare', {});
+  const key2 = prep.capability.capability;
+  // Seed a second item priced at $40.00
+  await s2.raw.catalog_items.compareAndSet('mug', null, {
+    recordKind: 'catalog-item', itemId: 'mug', name: 'Mug', sku: 'MUG', skuKey: 'MUG',
+    fulfillment: 'physical', stockManagement: { mode: 'unmanaged' }, state: 'draft',
+  });
+  await s2.raw.catalog_prices.compareAndSet('mug', null, {
+    recordKind: 'catalog-price', recordId: 'mug', catalogItemId: 'mug', regular: usd('4000'),
+  });
+  await s2.raw.catalog_manual_availability.compareAndSet('mug', null, {
+    recordKind: 'catalog-manual-availability', recordId: 'mug', catalogItemId: 'mug', status: 'in-stock',
+  });
+  // Intercept compareAndSet on checkout_carts so immediately after writing hat ($25), another tab replaces cart with mug ($40)
+  const origCas = s2.raw.checkout_carts.compareAndSet.bind(s2.raw.checkout_carts);
+  let injected = false;
+  s2.raw.checkout_carts.compareAndSet = async (id, rev, value) => {
+    const res = await origCas(id, rev, value);
+    if (res.applied && !injected) {
+      injected = true;
+      await origCas(id, res.revision, { ...value, cart: { lines: [{ catalogItemId: 'mug', quantity: 1 }] } });
+    }
+    return res;
+  };
+  const written = await s2.call(CART, { lines: [{ catalogItemId: 'hat', quantity: 1 }], version: null }, { key: key2 });
+  assert.equal(written.ok, true);
+  assert.deepEqual(written.cart.lines, [{ catalogItemId: 'mug', quantity: 1 }]);
+  assert.equal(written.checkout.liveEstimateTotal.minor, '4500', 'liveEstimateTotal must reflect the reread mug ($40 + $5 ship), not the stale hat quote');
+  // The returned reviewToken must also match the reread cart so starting checkout succeeds
+  const stMug = await s2.call(DOOR, {
+    contact, reviewToken: written.reviewToken,
+    expectedAttemptId: null, expectedCartVersion: written.cart.version, idempotencyKey: 'mug_start_1',
+  }, { key: key2 });
+  assert.equal(stMug.ok, true, `reviewToken mismatch: ${JSON.stringify(stMug)}`);
+  assert.equal(stMug.checkout.frozenTotal.minor, '4500');
 });

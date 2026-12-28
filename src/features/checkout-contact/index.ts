@@ -66,7 +66,7 @@ function normalizeDelivery(value: unknown, billing?: boolean): CheckoutDeliveryA
     if (raw === undefined && OPTIONAL_ADDRESS_FIELDS.has(field)) continue;
     if (typeof raw !== "string" || CONTROL_CHARACTER.test(raw) || raw.length > ADDRESS_FIELD_MAX_LENGTH) invalid(bad);
     const text = raw.trim();
-    if (text) address[field] = `${text}`;
+    if (text) address[field] = text;
     else if (!OPTIONAL_ADDRESS_FIELDS.has(field)) invalid(billing ? bad : "DELIVERY_REQUIRED");
   }
   address.country = address.country.toUpperCase();
@@ -83,7 +83,7 @@ function normalizeEmail(value: unknown): string {
   const email = value.trim(), at = email.lastIndexOf("@");
   if (!email) invalid("EMAIL_REQUIRED");
   if (email.length > EMAIL_MAX_LENGTH || !EMAIL_SYNTAX.test(email) || at <= 0 || at > EMAIL_LOCAL_MAX_LENGTH || at === email.length - 1) invalid("EMAIL_INVALID");
-  return `${email}`;
+  return email;
 }
 
 function normalizePhone(value: unknown): string | undefined {
@@ -91,7 +91,7 @@ function normalizePhone(value: unknown): string | undefined {
   const phone = value.trim();
   if (!phone) return undefined;
   if (phone.length > PHONE_MAX_LENGTH) invalid("INVALID_INPUT");
-  return `${phone}`;
+  return phone;
 }
 
 export function normalizeCheckoutContactInput(raw: unknown): NormalizedCheckoutContact {
@@ -156,10 +156,7 @@ export async function captureCheckoutContact(
   let requirements: CheckoutContactRequirements;
   try {
     requirements = validateContactRequirements(await loadRequirements(), true);
-  } catch (error) {
-    if (error instanceof CheckoutContactError && error.code === "REQUIREMENTS_UNAVAILABLE") {
-      throw error;
-    }
+  } catch {
     invalid("REQUIREMENTS_UNAVAILABLE");
   }
 

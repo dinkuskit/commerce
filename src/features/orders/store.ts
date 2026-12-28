@@ -251,7 +251,7 @@ export function checkOrder(item: { id: string; data: OrderRecord }): OrderRecord
 export async function listOrders(collection: Pick<OrdersCollection, "query">): Promise<OrderRecord[]> {
   const orders: OrderRecord[] = [];
   await scanAll(collection, item => orders.push(checkOrder(item)));
-  return orders.sort((a, b) => later(b.paidOrder.orderId, a.paidOrder.orderId));
+  return orders.sort((a, b) => a.paidOrder.orderId < b.paidOrder.orderId ? -1 : a.paidOrder.orderId > b.paidOrder.orderId ? 1 : 0);
 }
 
 type OrdersWhere = Record<string, string | null | { gt?: string; lt?: string }>;
@@ -305,11 +305,6 @@ export async function cursorPageOrders(
   return { orders: rows.slice(0, size), total: await collection.count(where), hasMore: rows.length > size };
 }
 
-/** Sorts the later of two strings first. */
-function later(a: string, b: string): number {
-  return a < b ? 1 : a > b ? -1 : 0;
-}
-
 /** Shopper-safe order summary, shown by the order lookup page. */
 export interface ShopperOrderSummary {
   orderId: string;
@@ -338,12 +333,12 @@ export interface ShopperOrderSummary {
 export function projectShopperOrder(record: OrderRecord): ShopperOrderSummary {
   const order = record.paidOrder, p = order.pricing, phone = orderContact(order)?.phone;
   const { orderId, number, status, shipTo: delivery, completed } = orderFacts(record);
+  const pricing = p ? (({ merchandiseSubtotal, couponDiscount, netMerchandise, shipping: { mode, charge }, tax, finalTotal }) =>
+    ({ merchandiseSubtotal, couponDiscount, netMerchandise, shipping: { mode, charge }, ...tax && { tax }, finalTotal }))(p) : null;
   return structuredClone({
     orderId, receiptId: order.receiptId, number, status: status as "completed" | "processing",
     paidAt: order.paidAt ?? null, total: order.total, lines: order.lines, choices: order.variantSelections ?? [],
-    pricing: p ? { merchandiseSubtotal: p.merchandiseSubtotal, couponDiscount: p.couponDiscount, netMerchandise: p.netMerchandise,
-      shipping: { mode: p.shipping.mode, charge: p.shipping.charge }, ...p.tax && { tax: p.tax }, finalTotal: p.finalTotal } : null,
-    delivery, phone: typeof phone === "string" ? phone : null, completed,
+    pricing, delivery, phone: typeof phone === "string" ? phone : null, completed,
   });
 }
 

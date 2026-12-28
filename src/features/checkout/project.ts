@@ -53,9 +53,10 @@ export function projectGuestCheckout(attempt: CheckoutAttempt | undefined, now?:
   const uCode: GuestCheckoutErrorCode | null = paid || lp === "released" || payable ? null
     : attempt.inFlight ? "PAYMENT_IN_FLIGHT" : p === "cancelling" ? "CANCEL_IN_PROGRESS"
       : !REGISTRY_BUILD && p === "reserving" && attempt.stock ? "INVENTORY_UNAVAILABLE" : p === "paying" ? "PAYMENTS_UNAVAILABLE" : "UNAVAILABLE";
+  const canContinue = payable && !expired, canCancel = isOpen && Boolean(ctx?.canSupersede) && !held;
   const permittedActions: readonly CheckoutPermittedAction[] = paid ? ["view_order"]
     : lp === "released" ? base.permittedActions
-      : payable && !expired ? (ctx?.canSupersede && !held ? ["continue_payment", "cancel_checkout"] : ["continue_payment"])
+      : canContinue || canCancel ? [...canContinue ? ["continue_payment" as const] : [], ...canCancel ? ["cancel_checkout" as const] : []]
         : ["view_status"];
   const frozenTotal = attempt.payment.total;
   return {

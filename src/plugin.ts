@@ -97,6 +97,7 @@ const storeOnly = (handler: PrivateRoute["handler"]): PrivateRoute["handler"] =>
 };
 const storePost = (handler: PrivateRoute["handler"]) => privatePost("plugins:manage", storeOnly(handler));
 const meteredStore = (handler: PrivateRoute["handler"]) => storeOnly((route, ctx) => handler(route, metered(ctx, RUN_CALLS - 2)));
+const meteredPost = (handler: PrivateRoute["handler"]) => privatePost("plugins:manage", meteredStore(handler));
 const guestStore = (handler: PrivateRoute["handler"]) => pluginRoute({ public: false, permission: "plugins:manage", methods: ["POST"], request: guestRequest, handler: meteredStore(handler) });
 
 /**
@@ -192,8 +193,8 @@ const plugin: SandboxedPlugin = {
     [CHECKOUT_ADDONS_ROUTE]: guestStore((route, ctx) => installedCheckout.start(route as never, ctx, true)),
     [CHECKOUT_CANCEL_ROUTE]: guestStore((route, ctx) => installedCheckout.cancel(route as never, ctx)),
     [CHECKOUT_HOST_ROUTE]: storePost((route, ctx) => bindCheckoutHost(route.input, ctx)),
-    [CHECKOUT_SESSION_ROUTE]: privatePost("plugins:manage", meteredStore((route, ctx) => installedCheckout.session(route.input, ctx))),
-    [CHECKOUT_FINANCIAL_ROUTE]: privatePost("plugins:manage", meteredStore((route, ctx) => installedCheckout.financial(route.input, ctx))),
+    [CHECKOUT_SESSION_ROUTE]: meteredPost((route, ctx) => installedCheckout.session(route.input, ctx)),
+    [CHECKOUT_FINANCIAL_ROUTE]: meteredPost((route, ctx) => installedCheckout.financial(route.input, ctx)),
     [FULFILLMENT_ROUTE]: storePost((route, ctx) => fulfillment(route, ctx, shipCatalogLookup(ctx.storage["catalog_items"] as never))),
     [GUEST_CHECKOUT_READINESS_ROUTE]: publicRead((route, ctx) => installedCheckout.readiness(route, ctx), ["origin"]),
     // The order lookup page: order number plus checkout email, from the store's own server page.

@@ -365,9 +365,10 @@ async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Pr
             return byLabel.get(k)!.valueId;
           };
           for (const l of valueLabels(values.values)) ensure(l);
+          const members = (vp?.members ?? []).map(m => ({ catalogItemId: m.catalogItemId, valueId: ensure(values["member:" + m.catalogItemId]), fulfillment: m.fulfillment }));
           await addCatalogVariantOption(store, {
             productId: id, expectedRevision: args[0], optionId: optionId(), optionLabel: val("optionLabel"),
-            values: [...byLabel.values()], members: (vp?.members ?? []).map(m => ({ catalogItemId: m.catalogItemId, valueId: ensure(values["member:" + m.catalogItemId]), fulfillment: m.fulfillment })),
+            values: [...byLabel.values()], members,
           }, idx);
         } else if (operation === "member") {
           await addCatalogVariantOption(store, {

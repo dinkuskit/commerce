@@ -1,3 +1,4 @@
+import { hasText } from "../../shared/record.js";
 import { normalizeMoney, parseMinorUnits, type Money } from "../catalog/kernel/index.js";
 import type {
   AddonAnswer,
@@ -15,11 +16,12 @@ function fail(message: string): never {
   throw new Error(message);
 }
 
+const badAddon = (): never => fail("Invalid add-on answer"), retry = (): never => fail("Checkout contention; retry");
 const parseRate = (v: unknown): bigint => {
   if (v === undefined) return 0n;
   if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return BigInt(v);
   if (typeof v === "string" && /^\d+$/.test(v) && BigInt(v) <= MAX_SAFE_RATE) return BigInt(v);
-  fail("Invalid add-on answer");
+  return badAddon();
 };
 
 const cents = (amount: bigint, rate: bigint) => (amount * rate + 500_000n) / 1_000_000n;
@@ -31,10 +33,10 @@ const usd = (minor: bigint): Money => normalizeMoney({ currency: "USD", minor: m
 
 function shippingCharge(config: TrustedShippingConfiguration, goods: bigint): Money {
   const bad = () => fail("Invalid shipping configuration");
-  if (typeof config.configurationId !== "string" || !config.configurationId.trim() || !Number.isSafeInteger(config.revision) || config.revision < 1) bad();
+  if (!hasText(config.configurationId) || !Number.isSafeInteger(config.revision) || config.revision < 1) bad();
   if (config.mode === "free") {
     if (config.amount !== undefined && parseMinorUnits(normalizeMoney(config.amount).minor) !== 0n) bad();
-    return { currency: "USD", minor: "0" };
+    return usd(0n);
   }
   if (config.mode !== "flat" || !config.amount) bad();
   const amount = normalizeMoney(config.amount), over = config.freeOver && normalizeMoney(config.freeOver);
@@ -73,12 +75,8 @@ export async function composeCheckoutPricing(
   let shipRate = 0n;
   for (const answer of addons) {
     if (!answer || !Array.isArray(answer.lines) || answer.lines.length !== lines.length ||
-        answer.to !== undefined && answer.to !== to) {
-      fail("Checkout contention; retry");
-    }
-    if (answer.to === undefined && answer.shipRate !== undefined) {
-      fail("Invalid add-on answer");
-    }
+        answer.to !== undefined && answer.to !== to) retry();
+    if (answer.to === undefined && answer.shipRate !== undefined) badAddon();
     shipRate += parseRate(answer.shipRate);
   }
   const pricingLines: CheckoutPricingLine[] = lines.map((line, i) => {
@@ -87,11 +85,11 @@ export async function composeCheckoutPricing(
     let off = 0n, rate = 0n;
     for (const answer of addons) {
       const said = answer.lines[i];
-      if (!said || said.item !== line.catalogItemId || said.price !== unit.minor || said.qty !== line.quantity) fail("Checkout contention; retry");
-      if (answer.to === undefined && said.rate !== undefined) fail("Invalid add-on answer");
+      if (!said || said.item !== line.catalogItemId || said.price !== unit.minor || said.qty !== line.quantity) retry();
+      if (answer.to === undefined && said.rate !== undefined) badAddon();
       off += parseMinorUnits(said.off); rate += parseRate(said.rate);
     }
-    if (off > subtotal) fail("Invalid add-on answer");
+    if (off > subtotal) badAddon();
     return {
       catalogItemId: line.catalogItemId, quantity: line.quantity, unitPrice: unit,
       lineSubtotal: usd(subtotal), discount: usd(off), netAmount: usd(subtotal - off),

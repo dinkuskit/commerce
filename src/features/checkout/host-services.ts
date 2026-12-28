@@ -132,12 +132,12 @@ export async function attachCheckoutSession(runtime: GuestCheckoutRuntime, input
       if (isHold) {
         denyIf(phase !== "cancelling" && phase !== "paying" || attempt.fenced);
         Object.assign(next, { phase: "paying", hold: (reason as string) ?? "held", ...typeof ev === "number" && { holdUntil: ev } });
-        delete next.cancelReq; delete next.op;
+        delete next.cancelReq; delete next.op; delete next.inFlight;
       } else if (isInf) {
         denyIf(phase === "released" || phase === "releasing");
         next.inFlight = true;
       } else if (isAb) {
-        denyIf(phase !== "reserving" || attempt.session);
+        denyIf(phase !== "reserving" && phase !== "paying" || attempt.session || attempt.inFlight);
         next.banned = true; release(next, "never-started", now());
       } else {
         denyIf(phase !== "releasing" || cp === "stock" && next.pinnedHolds?.couponRef && !next.released?.coupon);

@@ -1,6 +1,7 @@
-import { catalogItemState, productData, saveProductData } from "./product-state.js";
+import { catalogItemState, PRODUCT_MOVED, productData, saveProductData } from "./product-state.js";
 import { normalizeProductFeedChannels } from "../feeds/kernel/index.js";
-import { catalogItemIdOf, isRecord } from "../../shared/record.js";
+import { catalogItemIdOf, hasText, isRecord } from "../../shared/record.js";
+import { scanAll } from "../../shared/scan.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { isCalendarDay } from "../../shared/calendar-day.js";
 import {
@@ -45,9 +46,6 @@ import { resolveCatalogVariantMember, variantSelections } from "./variants.js";
 import { MANAGE_STOCK_UNAVAILABLE_MESSAGE } from "./v1-stock-admission.js";
 
 export { CLERK_STOCK_STATUSES, type ClerkStockStatus } from "./clerk-stock.js";
-
-const LIST_PAGE_LIMIT = 100;
-const LIST_PAGE_CAP = 100;
 
 interface PageResult<T> {
   items: Array<{ id: string; data: T }>;
@@ -181,22 +179,8 @@ async function readPages<T>(
   failure: string,
 ): Promise<Array<{ id: string; data: T }>> {
   const rows: Array<{ id: string; data: T }> = [];
-  let cursor: string | undefined;
-  for (let page = 0; page < LIST_PAGE_CAP; page += 1) {
-    let result: PageResult<T>;
-    try {
-      result = await query({ limit: LIST_PAGE_LIMIT, cursor });
-    } catch (error) {
-      catalogFail("STORAGE_UNAVAILABLE", failure, { cause: error });
-    }
-    rows.push(...result.items);
-    if (!result.hasMore) return rows;
-    if (result.cursor === undefined || result.cursor === cursor) {
-      catalogFail("STORAGE_UNAVAILABLE", failure);
-    }
-    cursor = result.cursor;
-  }
-  catalogFail("STORAGE_UNAVAILABLE", failure);
+  await catalogStorage(() => scanAll({ query: query as never }, row => rows.push(row as never)), failure);
+  return rows;
 }
 
 function isListedProduct(record: CatalogStorageRecord): record is CatalogItemRecord {
@@ -388,7 +372,7 @@ function displayForm(
 function normalizeSaveInput(value: unknown): SaveCatalogProductPricesInput {
   if (!isRecord(value)) invalidCatalogInput("price save input must be an object");
   const { catalogItemId, regular, sale, stockStatus, shipBy, manageStock, expectedRevision, feedChannels } = value;
-  if (typeof catalogItemId !== "string" || !catalogItemId.trim()) invalidCatalogInput("catalogItemId must be a non-empty string");
+  if (!hasText(catalogItemId)) invalidCatalogInput("catalogItemId must be a non-empty string");
   if (typeof regular !== "string" || typeof sale !== "string") invalidCatalogInput("price fields must be strings");
   if (stockStatus !== undefined && typeof stockStatus !== "string") invalidCatalogInput("stock status must be a string");
   if (shipBy !== undefined && shipBy !== "" && !isCalendarDay(shipBy)) invalidCatalogInput("Invalid ship date");
@@ -505,7 +489,7 @@ export async function bulkSaveCatalogProductPrices(
       await saveProductData(storage.catalog, id, async (data, _item, root) => {
         const snapshot = await storage.catalog.getVersioned(id);
         if (!snapshot || JSON.stringify(snapshot.value) !== JSON.stringify(root))
-          catalogFail("COMMAND_CONFLICT", "Product changed; reload before saving");
+          catalogFail("COMMAND_CONFLICT", PRODUCT_MOVED);
         let staged: CatalogStorageRecord = root;
         const catalog: CatalogProductSaveCatalogStorage = {
           get: async (key) => key === id ? staged : storage.catalog.get(key),
@@ -528,7 +512,7 @@ export async function bulkSaveCatalogProductPrices(
       for (const [index, managed] of accepted) {
         const catalogItemId = inputs[index].catalogItemId;
         const outcome: BulkCatalogProductPriceOutcome = { catalogItemId, applied: true };
-        if (!managed && storage.releaseRegistrationClaims) {
+        if (!REGISTRY_BUILD && !managed && storage.releaseRegistrationClaims) {
           try { await storage.releaseRegistrationClaims(catalogItemId); }
           catch { outcome.message = "Product saved. Inventory claim cleanup is pending; save again to retry cleanup."; }
         }

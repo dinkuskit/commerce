@@ -33,8 +33,9 @@ function payment({ paidOrder: order, finance }: OrderRecord): string {
   return normalizeMoney(order.total).minor === '0' ? 'Nothing to pay' : 'Payment not recorded';
 }
 // Keep repeated Block Kit wire keys in one place: this view ships in the backend.
+const btn = (label: string, action_id: string, extra?: Record<string, unknown>) => ({ type: 'button' as const, label, action_id, ...extra });
 function action(label: string, action_id: string): Block {
-  return actionsBlock({ type: 'button', label, action_id });
+  return actionsBlock(btn(label, action_id) as never);
 }
 function unavailable(title: string, description: string): Block {
   return bannerBlock('error', title, description);
@@ -113,11 +114,11 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string): B
     { type: 'divider' },
     done
       ? { type: 'section', text: ['Shipped ' + when(done.at), done.carrier, done.tracking].filter(Boolean).join(' · '),
-        accessory: { type: 'button', label: 'Move back to Processing', action_id: 'orders.reopen:' + version,
-          confirm: { title: 'Move back to Processing?', text: 'Its carrier, tracking number and completion time are cleared.', confirm: 'Move back', deny: 'Cancel' } } }
+        accessory: btn('Move back to Processing', 'orders.reopen:' + version, {
+          confirm: { title: 'Move back to Processing?', text: 'Its carrier, tracking number and completion time are cleared.', confirm: 'Move back', deny: 'Cancel' } }) }
       : { type: 'section', text: count + (count === 1 ? ' item' : ' items') +
           (stopped(record) ? ' · Payment ' + payment(record).toLowerCase() : ' ready to ship'),
-        accessory: { type: 'button', label: 'Complete order', action_id: 'orders.finish:' + id, style: 'primary' } });
+        accessory: btn('Complete order', 'orders.finish:' + id, { style: 'primary' }) });
     // Pack asks Inventory to pack the tickets reserve minted; it never marks the order packed here.
     // Reserve mints tickets only through an Inventory provider, which the Registry build never has.
     if (!REGISTRY_BUILD && order.ticketIds?.length) blocks.push(action('Pack', 'orders.pack:' + id));

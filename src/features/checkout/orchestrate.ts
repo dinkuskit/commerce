@@ -4,6 +4,7 @@ import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { sha256Hex } from "../../shared/secret.js";
 import { normalizeMoney, parseMinorUnits, type Money } from "../catalog/kernel/index.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
+import { checkoutConflict } from "./errors.js";
 import { createCurrentPaymentRequest, providerSessionWindowIsValid } from "./payment-window.js";
 import { composeCheckoutPricing, taxAddress } from "./pricing.js";
 import { handOffPaidOrder, type PaidOrderHandoffResult } from "./paid-orders.js";
@@ -186,6 +187,8 @@ export const currentAttempt = (attempts?: readonly CheckoutAttempt[], winner?: C
 
 export interface StartCheckoutExtra {
   startIdempotencyKey?: string;
+  boundStart?: boolean;
+  expectedCartVersion?: string | null;
   instrument?: CheckoutInstrument;
   pinnedHolds?: CheckoutPinnedHolds;
   couponDeadlineAt?: number;
@@ -206,8 +209,11 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
   for (let tries = 0; tries < 20; tries++) {
     const stored = await e.store.read(cartId);
     fence?.(stored?.record);
+    const paid = paidOf(stored?.record), v = stored?.version ?? null;
+    if (paid && extra?.boundStart) checkoutConflict("ALREADY_PAID", paid.attemptId, v);
     const previous = currentAttempt(stored?.record.attempts, stored?.record.paymentWinner);
     if (previous && previous.phase !== "released") {
+      if (extra?.boundStart && previous.startKey !== extra.startIdempotencyKey) checkoutConflict("ATTEMPT_MISMATCH", previous.attemptId, v);
       if (reviewToken !== undefined && previous.phase !== "paid" &&
         reviewToken !== previous.reviewToken &&
         reviewToken !== await activeAttemptReviewToken(stored!.version, previous, e.pricing)) {
@@ -218,6 +224,7 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
       return drive(e, cartId, previous.attemptId, true, undefined, stored);
     }
     if (stored?.record.paymentWinner) fail("ALREADY_PAID");
+    if (extra?.boundStart && v !== extra.expectedCartVersion) checkoutConflict("ATTEMPT_MISMATCH", null, v);
     // Checkout buys the saved cart: one changed, or deleted by expiry cleanup, since it was read is contention.
     if ((saved || stored?.record.cart) && JSON.stringify(stored?.record.cart?.lines) !== JSON.stringify(cart)) fail("Checkout contention; retry");
     if (previous && retryAfter !== previous.attemptId) fail("Retry requires the released attempt identity");
@@ -473,9 +480,8 @@ async function drive(
         }
       }
     }
-    const unchanged = JSON.stringify([next.phase, next.paymentReleaseReason, next.fenced, next.instrument, next.session, next.order, !REGISTRY_BUILD && next.ticketIds, next.contactSnapshot]) ===
-      JSON.stringify([attempt.phase, attempt.paymentReleaseReason, attempt.fenced, attempt.instrument, attempt.session, attempt.order, !REGISTRY_BUILD && attempt.ticketIds, attempt.contactSnapshot]);
-    if (unchanged) {
+    const snap = (a: CheckoutAttempt) => JSON.stringify([a.phase, a.paymentReleaseReason, a.fenced, a.instrument, a.session, a.order, !REGISTRY_BUILD && a.ticketIds, a.contactSnapshot]);
+    if (snap(next) === snap(attempt)) {
       // Only skip the write while the read version is still current; a write
       // that landed meanwhile (a payment confirmation, say) is re-read above.
       const latest = await e.store.read(cartId);
