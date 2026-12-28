@@ -68,47 +68,43 @@ export async function settings(ctx: PluginContext, route: SandboxedRouteContext,
 }
 
 export async function settingsAdmin(route: SandboxedRouteContext, ctx: PluginContext): Promise<BlockResponse> {
-  const input = route.input as Record<string, unknown>;
+  const input = route.input as Record<string, unknown>, act = input.action_id, type = input.type;
   let values: Record<string, unknown> = {};
   try {
-    if (input.type === "page_load" || (input.type === "block_action" && input.action_id === "settings")) return await settings(ctx, route);
-    if (input.type === "block_action") {
-      const v = object(input.value);
-      if (target(v).t !== "placeholder") throw new Error("Unknown interaction");
-      if (input.action_id === "media.pick") return await library(ctx, target(v), typeof v.c === "string" && v.c.length <= 1024 ? v.c : undefined);
-      const mediaId = input.action_id === "media.use" ? text(v.m) : null;
+    if (type === "page_load" || type === "block_action" && act === "settings") return await settings(ctx, route);
+    if (type === "block_action") {
+      const v = object(input.value), t = target(v);
+      if (t.t !== "placeholder") throw new Error("Unknown interaction");
+      if (act === "media.pick") return await library(ctx, t, typeof v.c === "string" && v.c.length <= 1024 ? v.c : undefined);
+      const mediaId = act === "media.use" ? text(v.m) : null;
       await setStorefrontPlaceholderImage(placeholderStorage(ctx), { image: mediaId });
       return await settings(ctx, route, mediaId ? "Placeholder saved" : "Placeholder removed");
     }
-    if (input.type === "form_submit") {
+    if (type === "form_submit") {
       values = object(input.values);
-      if (input.action_id === "shipping.save") {
+      if (act === "shipping.save") {
         if (!adminAuthorized(route, 40)) throw new Error("Unauthorized");
         const block = text(input.block_id), shown = block.slice(SHIPPING_FORM.length);
         if (!block.startsWith(SHIPPING_FORM)) throw new Error("Invalid form");
         await saveShippingRate(ctx.settings, { name: text(values.name), amount: text(values.amount), freeOver: text(values.freeOver) }, shown === "null" ? null : shown);
         return await settings(ctx, route, "Shipping rate saved");
       }
-      // A form drawn before the catalog switch existed sends no catalog value; the stored choice is kept.
-      await setOutOfStockListing(listingStorage(ctx), { hideOutOfStock: bool(values.hideOutOfStock), ...("catalog" in values ? { offCatalog: !bool(values.catalog) } : {}) });
+      await setOutOfStockListing(listingStorage(ctx), { hideOutOfStock: bool(values.hideOutOfStock), ..."catalog" in values && { offCatalog: !bool(values.catalog) } });
       return await settings(ctx, route, "Settings saved");
     }
     throw new Error("Unknown interaction");
   } catch (error) {
     const failure = message(error);
-    // A refused shipping rate keeps what was typed beside the reason.
-    if (input.action_id === "shipping.save") {
+    if (act === "shipping.save") {
       try { return refused(failure, (await settings(ctx, route, undefined, undefined, { failure, values })).blocks); }
       catch { return failed(failure); }
     }
-    // A refused placeholder choice returns the clerk to Settings with the reason; stored values are unchanged.
-    if (input.type === "block_action" && input.action_id !== "settings") {
+    if (type === "block_action" && act !== "settings") {
       try { return refused(failure, [alert(failure), ...(await settings(ctx, route)).blocks]); }
-      catch { /* fall through to the generic alert */ }
+      catch { /* fallback */ }
     }
-    if (input.type === "form_submit" && typeof values.hideOutOfStock === "boolean") {
+    if (type === "form_submit" && typeof values.hideOutOfStock === "boolean")
       return refused(failure, settingsResponse(values.hideOutOfStock, values.catalog !== false, failure).blocks);
-    }
     return failed(failure);
   }
 }

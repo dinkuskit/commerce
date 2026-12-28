@@ -789,19 +789,28 @@ function propertyChain(node) {
 function optionalField(spread, checker) {
   let expr = spread.expression;
   while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
-  if (!ts.isConditionalExpression(expr)) return;
-  let { condition, whenTrue: included, whenFalse: empty } = expr;
+  let condition, included, empty;
+  if (ts.isConditionalExpression(expr)) {
+    ({ condition, whenTrue: included, whenFalse: empty } = expr);
+    if (!ts.isObjectLiteralExpression(empty) || empty.properties.length) return;
+  } else if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+    condition = expr.left;
+    included = expr.right;
+    while (ts.isParenthesizedExpression(included)) included = included.expression;
+  } else return;
   let test = 'value';
   if (ts.isBinaryExpression(condition) &&
       [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(condition.operatorToken.kind) &&
       ts.isVoidExpression(condition.right) && ts.isNumericLiteral(condition.right.expression) && condition.right.expression.text === '0') {
-    if (condition.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken) [included, empty] = [empty, included];
+    if (condition.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken) {
+      if (!empty) return;
+      [included, empty] = [empty, included];
+    }
     condition = condition.left;
     test = 'value!==void 0';
   }
   const condChain = propertyChain(condition);
   if (!condChain || !checker.getSymbolAtLocation(condChain.base)?.valueDeclaration ||
-      !ts.isObjectLiteralExpression(empty) || empty.properties.length ||
       !ts.isObjectLiteralExpression(included) || included.properties.length !== 1) return;
   const property = included.properties[0], value = condition.getText();
   let key = null;

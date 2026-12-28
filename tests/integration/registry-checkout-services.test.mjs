@@ -895,7 +895,11 @@ test('country-rejected start recovers through read-only prepared status on the s
   const status = await state.invoke(STATUS, {}, token);
   assert.equal(status.ok, true);
   assert.equal(status.capabilityId, prepared.capabilityId);
-  assert.deepEqual(status.checkout, prepared.checkout);
+  assert.deepEqual(status.checkout, {
+    ...prepared.checkout,
+    liveEstimateTotal: { currency: 'USD', minor: '250' },
+    permittedActions: ['edit_cart', 'start_checkout'],
+  });
   assert.deepEqual(state.counts, before);
   assert.deepEqual((await state.collections.checkout_guest_capabilities.query()).items, capabilities);
   assert.equal((await state.cartRecords()).flatMap(record => record.attempts).length, 0);

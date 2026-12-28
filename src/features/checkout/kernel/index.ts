@@ -34,6 +34,7 @@ export {
   admitGuestCheckoutPrepareInput,
   admitGuestCheckoutStatusInput,
   admitGuestCheckoutStartInput,
+  cancelGuestCheckout,
   cartGuestCheckout,
   cartLines,
   guestCheckoutFailure,
@@ -49,7 +50,8 @@ export {
   readGuestCapabilityHeader,
   requireTrustedSiteOrigin,
 } from "../capability.js";
-export { projectGuestCheckout, projectPreparedGuestCheckout } from "../project.js";
+export { earliestHoldVerificationAt, projectGuestCheckout, projectPreparedGuestCheckout } from "../project.js";
+export type { ProjectCheckoutContext } from "../project.js";
 export {
   admitBoundGuestCheckoutRuntime,
   bindGuestCheckoutRuntime,
@@ -87,6 +89,7 @@ export {
   GUEST_CHECKOUT_STATUS_ROUTE,
   GUEST_CHECKOUT_READINESS_ROUTE,
   CHECKOUT_ADDONS_ROUTE,
+  CHECKOUT_CANCEL_ROUTE,
 } from "../route-ids.js";
 export {
   CHECKOUT_FEATURE_ID,
@@ -96,6 +99,7 @@ export {
   CHECKOUT_GUEST_CAPABILITY_COLLECTION,
   CHECKOUT_GUEST_CAPABILITY_SANDBOX_COLLECTION,
   CHECKOUT_SANDBOX_COLLECTION,
+  COUPON_MIN_REMAINING_SECONDS,
   CURRENT_PAYMENT_WINDOW,
   CURRENT_PAYMENT_WINDOW_MAX_SECONDS,
   CURRENT_PAYMENT_WINDOW_MIN_SECONDS,
@@ -111,8 +115,20 @@ export {
 export type {
   CartLine,
   CheckoutAttempt,
+  CheckoutCancelReceipt,
+  CheckoutCouponLineageEntry,
+  CheckoutHostCapabilities,
+  CheckoutInstrument,
+  CheckoutLifecyclePhase,
+  CheckoutOperationState,
+  CheckoutPaymentWinner,
+  CheckoutPermittedAction,
+  CheckoutPinnedHolds,
   CheckoutPricingLine,
   CheckoutPricingSnapshot,
+  CheckoutReleaseCheckpoints,
+  GuestCheckoutErrorDetail,
+  PaidTwiceNotice,
   AddonAnswer,
   AddonUse,
   CheckoutPaymentAssociation,
@@ -171,10 +187,11 @@ export {
   CHECKOUT_SESSION_ROUTE,
   attachCheckoutSession,
   bindCheckoutHost,
+  canSupersede,
   lockedCheckout,
   resolveHostCheckoutServices,
 } from "../host-services.js";
-export type { CheckoutHostBinding, CheckoutLock } from "../host-services.js";
+export type { AttachSessionResponse, CheckoutHostBinding, CheckoutLock } from "../host-services.js";
 export { CHECKOUT_FINANCIAL_ROUTE, applyFinancialEvent, drainOutbox, financialSummary } from "../financial.js";
 export { SHIPPING_RATE_SETTING, loadShippingRate, saveShippingRate } from "../shipping-rate.js";
 export type { ShippingRate } from "../shipping-rate.js";

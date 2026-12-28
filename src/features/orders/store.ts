@@ -51,24 +51,12 @@ export interface OrderCompletion {
 export type OrdersCollection = Pick<StorageCollection<OrderRecord>, "get" | "getVersioned" | "compareAndSet" | "query" | "count">;
 export type OrderNumbers = Pick<StorageCollection<{ next: number }>, "getVersioned" | "compareAndSet">;
 
-function text(value: unknown): value is string {
-  return typeof value === "string" && value !== "" && value.length <= 1024;
-}
-function money(value: unknown): boolean {
-  try { normalizeMoney(value); return true; } catch { return false; }
-}
-function optional(value: unknown, check: (v: unknown) => boolean): boolean {
-  return value === undefined || check(value);
-}
+const text = (v: unknown): v is string => typeof v === "string" && !!v && v.length <= 1024;
+const money = (v: unknown) => { try { normalizeMoney(v); return true; } catch { return false; } };
+const optional = (v: unknown, check: (v: unknown) => boolean) => v === undefined || check(v);
 const textList = (v: unknown) => Array.isArray(v) && v.every(text);
-function line(v: unknown): boolean {
-  return isRecord(v) && text(v.catalogItemId) && text(v.name) && Number.isSafeInteger(v.quantity) &&
-    (v.quantity as number) > 0 && money(v.unitPrice);
-}
-function pricing(v: unknown): boolean {
-  return isRecord(v) && money(v.merchandiseSubtotal) && money(v.couponDiscount) && money(v.netMerchandise) &&
-    money(v.finalTotal) && isRecord(v.shipping) && money(v.shipping.charge);
-}
+const line = (v: unknown) => isRecord(v) && text(v.catalogItemId) && text(v.name) && Number.isSafeInteger(v.quantity) && (v.quantity as number) > 0 && money(v.unitPrice);
+const pricing = (v: unknown) => isRecord(v) && money(v.merchandiseSubtotal) && money(v.couponDiscount) && money(v.netMerchandise) && money(v.finalTotal) && isRecord(v.shipping) && money(v.shipping.charge);
 /**
  * Everything Orders shows or packs from must be well formed before a copy is kept for good.
  * A copy already kept before the contact check keeps any object there; the detail shows "No address".
@@ -82,14 +70,8 @@ function admit(order: PaidOrder, kept = false): PaidOrder {
       !optional(o.contactSnapshot, kept ? isRecord : isCheckoutContactSnapshot)) throw new Error("Invalid paid order");
   return order;
 }
-// Key order can differ between a live hand-off and a stored copy read back.
-function same(kept: OrderRecord | null, order: PaidOrder) {
-  return kept && canonical(kept.paidOrder) === canonical(order) ? "duplicate" : "conflict";
-}
-function emailKeyOf(order: PaidOrder): string {
-  const raw = orderContact(order)?.email;
-  return typeof raw === "string" ? raw.trim().toLowerCase() : "";
-}
+const same = (kept: OrderRecord | null, order: PaidOrder) => kept && canonical(kept.paidOrder) === canonical(order) ? "duplicate" : "conflict";
+const emailKeyOf = (order: PaidOrder) => { const raw = orderContact(order)?.email; return typeof raw === "string" ? raw.trim().toLowerCase() : ""; };
 
 /** Orders' receiving side of the Checkout to Orders handoff. The first copy is kept for good. */
 export function createPaidOrderReceiver(collection: Pick<OrdersCollection, "get" | "getVersioned" | "compareAndSet">, numbers?: OrderNumbers): PaidOrderReceiver {
@@ -98,31 +80,22 @@ export function createPaidOrderReceiver(collection: Pick<OrdersCollection, "get"
       admit(order);
       const kept = await collection.get(order.orderId);
       if (kept) return same(kept, order);
-      // A number taken for an order that lost the race is skipped, never reused.
       const number = numbers ? { number: await takeOrderNumber(numbers) } : {};
-      const at = utcTimestamp(), first: OrderRecord = { paidOrder: structuredClone(order), emailKey: emailKeyOf(order), ...number, revision: 1, paidKey: `${at} ${order.orderId}` }, record = finance ? withFinance(first, finance, at) : first;
-      if ((await collection.compareAndSet(order.orderId, null, { ...record, shipKey: shipKeyOf(record, at) })).applied) return "stored";
-      return same(await collection.get(order.orderId), order);
+      const at = utcTimestamp(), first: OrderRecord = { paidOrder: structuredClone(order), emailKey: emailKeyOf(order), ...number, revision: 1, paidKey: `${at} ${order.orderId}` };
+      const record = finance ? withFinance(first, finance, at) : first;
+      return (await collection.compareAndSet(order.orderId, null, { ...record, shipKey: shipKeyOf(record, at) })).applied ? "stored" : same(await collection.get(order.orderId), order);
     },
-    // The order's version stays, so a form the owner has open still saves.
     async finance(orderId, finance) {
       for (let tries = 0; tries < 5; tries++) {
-        const kept = await collection.getVersioned(orderId), before = kept?.value.finance?.seq ?? 0;
-        if (before >= finance.seq) return;
+        const kept = await collection.getVersioned(orderId);
+        if ((kept?.value.finance?.seq ?? 0) >= finance.seq) return;
         if (kept && (await collection.compareAndSet(orderId, kept.revision, withFinance(kept.value, finance, utcTimestamp()))).applied) return;
       }
       throw new Error("Order busy");
     },
     async status(orderId) {
       const kept = await collection.get(orderId);
-      return kept
-        ? {
-            status: kept.completed ? "completed" : "processing",
-            completed: kept.completed ?? null,
-            number: kept.number ?? null,
-            test: kept.paidOrder?.mode !== "live",
-          }
-        : null;
+      return kept && { status: kept.completed ? "completed" : "processing", completed: kept.completed ?? null, number: kept.number ?? null, test: kept.paidOrder?.mode !== "live" };
     },
   };
 }
@@ -316,26 +289,18 @@ export async function cursorPageOrders(
   order: "asc" | "desc",
   after?: OrdersCursor,
 ): Promise<{ orders: OrderRecord[]; total: number; hasMore: boolean }> {
-  const need = size + 1;
-  const desc = order === "desc";
-  const rows: OrderRecord[] = [];
-  const take = (items: { id: string; data: OrderRecord }[]) => {
-    for (const item of items) rows.push(rows.length < size ? checkOrder(item) : item.data);
-  };
-  if (!after) {
-    take((await collection.query({ ...(where && { where }), orderBy: { paidKey: order }, limit: need })).items);
-  } else if (after.kind === "p") {
-    take((await collection.query({ where: { ...where, paidKey: desc ? { lt: after.key } : { gt: after.key } }, orderBy: { paidKey: order }, limit: need })).items);
-    if (!desc && rows.length < need) {
-      take((await collection.query({ where: { ...where, paidKey: null }, orderBy: { paidKey: "asc" }, limit: need - rows.length })).items);
-    }
+  const need = size + 1, desc = order === "desc", rows: OrderRecord[] = [];
+  const take = (items: { id: string; data: OrderRecord }[]) => { for (const i of items) rows.push(rows.length < size ? checkOrder(i) : i.data); };
+  const q = async (w: OrdersWhere | undefined, lim = need, o: "asc" | "desc" = order) => take((await collection.query({ ...w && { where: w }, orderBy: { paidKey: o }, limit: lim })).items);
+  if (!after) await q(where);
+  else if (after.kind === "p") {
+    await q({ ...where, paidKey: desc ? { lt: after.key } : { gt: after.key } });
+    if (!desc && rows.length < need) await q({ ...where, paidKey: null }, need - rows.length, "asc");
   } else {
-    await walkOrders(collection, record => {
-      if ((desc ? record.paidOrder.orderId < after.key : record.paidOrder.orderId > after.key) && rows.push(record) >= need) return false;
+    await walkOrders(collection, r => {
+      if ((desc ? r.paidOrder.orderId < after.key : r.paidOrder.orderId > after.key) && rows.push(r) >= need) return false;
     }, { ...where, paidKey: null }, order);
-    if (desc && rows.length < need) {
-      take((await collection.query({ where: { ...where, paidKey: { gt: "" } }, orderBy: { paidKey: "desc" }, limit: need - rows.length })).items);
-    }
+    if (desc && rows.length < need) await q({ ...where, paidKey: { gt: "" } }, need - rows.length, "desc");
   }
   return { orders: rows.slice(0, size), total: await collection.count(where), hasMore: rows.length > size };
 }
@@ -371,31 +336,14 @@ export interface ShopperOrderSummary {
 
 /** Projects one order record for the shopper; omits internal IDs, test flags and provider bindings. */
 export function projectShopperOrder(record: OrderRecord): ShopperOrderSummary {
-  const order = record.paidOrder;
-  const p = order.pricing, phone = orderContact(order)?.phone;
-  const { orderId, number, status, shipTo, completed } = orderFacts(record);
+  const order = record.paidOrder, p = order.pricing, phone = orderContact(order)?.phone;
+  const { orderId, number, status, shipTo: delivery, completed } = orderFacts(record);
   return structuredClone({
-    orderId,
-    receiptId: order.receiptId,
-    number,
-    status: status as "completed" | "processing",
-    paidAt: order.paidAt ?? null,
-    total: order.total,
-    lines: order.lines,
-    choices: order.variantSelections ?? [],
-    pricing: p
-      ? {
-          merchandiseSubtotal: p.merchandiseSubtotal,
-          couponDiscount: p.couponDiscount,
-          netMerchandise: p.netMerchandise,
-          shipping: { mode: p.shipping.mode, charge: p.shipping.charge },
-          ...(p.tax ? { tax: p.tax } : {}),
-          finalTotal: p.finalTotal,
-        }
-      : null,
-    delivery: shipTo,
-    phone: typeof phone === "string" ? phone : null,
-    completed,
+    orderId, receiptId: order.receiptId, number, status: status as "completed" | "processing",
+    paidAt: order.paidAt ?? null, total: order.total, lines: order.lines, choices: order.variantSelections ?? [],
+    pricing: p ? { merchandiseSubtotal: p.merchandiseSubtotal, couponDiscount: p.couponDiscount, netMerchandise: p.netMerchandise,
+      shipping: { mode: p.shipping.mode, charge: p.shipping.charge }, ...p.tax && { tax: p.tax }, finalTotal: p.finalTotal } : null,
+    delivery, phone: typeof phone === "string" ? phone : null, completed,
   });
 }
 

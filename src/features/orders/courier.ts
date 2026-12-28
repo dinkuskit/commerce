@@ -3,7 +3,7 @@ import { ORDERS_COLLECTION, billingOf, orderFacts, type OrderRecord, type Orders
 import { cut, lineOptions } from "../../shared/line-text.js";
 import { jsonBytes } from "../../shared/record.js";
 import { readMany } from "../../shared/read-many.js";
-import { refuse } from "../../shared/refuse.js";
+import { refuseRoute } from "../../shared/refuse.js";
 import type { Money } from "../catalog/kernel/index.js";
 import type { AddonUse, CheckoutRecord } from "../checkout/kernel/index.js";
 
@@ -175,25 +175,28 @@ function fit<T extends { data: { lines: unknown[] | null; moreLines?: number } }
   return item;
 }
 
+const orderBase = (record: OrderRecord) => {
+  const order = record.paidOrder, { email, shipTo, number, test } = orderFacts(record);
+  return { order, shipTo, base: { orderId: order.orderId, number, test, email, name: (shipTo ?? billingOf(record))?.name ?? null } };
+};
+const prodId = (order: OrderRecord["paidOrder"], id: string) =>
+  order.variantSelections?.find(v => v.catalogItemId === id)?.productId ?? id;
+
 function shipped(record: OrderRecord): CourierOutboxItem<CourierOrderShippedData> {
-  const order = record.paidOrder, at = record.completed!.at, { email, shipTo, number, test } = orderFacts(record);
+  const { order, base } = orderBase(record), at = record.completed!.at;
   return fit({ id: `${order.orderId}:shipped`, at, data: {
-    orderId: order.orderId, number, test, shippedAt: at, email, name: (shipTo ?? billingOf(record))?.name ?? null,
-    carrier: record.completed!.carrier ?? null, tracking: record.completed!.tracking ?? null,
-    // A size or colour is reviewed as its product, under the id the product page shows.
-    lines: order.lines.map(line => ({ productId: order.variantSelections?.find(v => v.catalogItemId === line.catalogItemId)?.productId ?? line.catalogItemId, productName: cut(line.name), quantity: line.quantity })),
+    ...base, shippedAt: at, carrier: record.completed!.carrier ?? null, tracking: record.completed!.tracking ?? null,
+    lines: order.lines.map(l => ({ productId: prodId(order, l.catalogItemId), productName: cut(l.name), quantity: l.quantity })),
   } as CourierOrderShippedData });
 }
 
 function paid(record: OrderRecord, skus: ReadonlyMap<string, string | null>): CourierOutboxItem<CourierOrderPaidData> {
-  const order = record.paidOrder, pricing = order.pricing, { email, shipTo, number, test } = orderFacts(record);
+  const { order, shipTo, base } = orderBase(record), pricing = order.pricing;
   return fit({ id: `${order.orderId}:paid`, at: record.paidKey!.split(" ")[0]!, data: {
-    orderId: order.orderId, number, test, email, name: (shipTo ?? billingOf(record))?.name ?? null, shipTo,
-    lines: order.lines.map(line => ({
-      catalogItemId: line.catalogItemId,
-      productId: order.variantSelections?.find(v => v.catalogItemId === line.catalogItemId)?.productId ?? line.catalogItemId,
-      sku: skus.get(line.catalogItemId) ?? null,
-      name: cut(line.name), options: cut(lineOptions(order, line.catalogItemId)), quantity: line.quantity, unitPrice: line.unitPrice,
+    ...base, shipTo,
+    lines: order.lines.map(l => ({
+      catalogItemId: l.catalogItemId, productId: prodId(order, l.catalogItemId),
+      sku: skus.get(l.catalogItemId) ?? null, name: cut(l.name), options: cut(lineOptions(order, l.catalogItemId)), quantity: l.quantity, unitPrice: l.unitPrice,
     })),
     subtotal: pricing?.merchandiseSubtotal ?? null, discount: +(pricing?.couponDiscount.minor ?? 0) ? pricing!.couponDiscount : null,
     shipping: pricing?.shipping.charge ?? null, tax: pricing?.tax ?? null, total: order.total, addons: order.addons ?? [], attributes: order.attributes ?? null,
@@ -202,10 +205,10 @@ function paid(record: OrderRecord, skus: ReadonlyMap<string, string | null>): Co
 
 /** One item per new total, so a second refund is news again and a repeat is not. `refunded` is everything given back so far. */
 function refunded(record: OrderRecord): CourierOutboxItem<CourierOrderRefundedData> {
-  const order = record.paidOrder, { email, shipTo, number, test } = orderFacts(record), minor = String(record.finance!.refunded);
+  const { order, base } = orderBase(record), minor = String(record.finance!.refunded);
   return fit({ id: `${order.orderId}:refunded:${minor}`, at: record.refundedKey!.split(" ")[0]!, data: {
-    orderId: order.orderId, number, test, email, name: (shipTo ?? billingOf(record))?.name ?? null, refunded: { ...order.total, minor }, total: order.total,
-    lines: order.lines.map(line => ({ catalogItemId: line.catalogItemId, name: cut(line.name), options: cut(lineOptions(order, line.catalogItemId)), quantity: line.quantity })),
+    ...base, refunded: { ...order.total, minor }, total: order.total,
+    lines: order.lines.map(l => ({ catalogItemId: l.catalogItemId, name: cut(l.name), options: cut(lineOptions(order, l.catalogItemId)), quantity: l.quantity })),
   } as CourierOrderRefundedData });
 }
 
@@ -222,11 +225,11 @@ function left(id: string, record: CheckoutRecord): CourierOutboxItem<CourierCart
 
 /** `POST courier/outbox`: a topic's news after the courier's bookmark, oldest first. */
 export async function courierOutbox(route: { input: unknown; user?: unknown }, ctx: PluginContext) {
-  if (route.user) throw refuse("COURIER_ONLY", "Only the store's courier may use this door.", 403);
+  if (route.user) refuseRoute("COURIER_ONLY", "Only the store's courier may use this door.", 403);
   const input = route.input as Record<string, unknown> | null;
-  if (input?.courier !== 1 || input.op !== "since") throw refuse("BAD_COURIER_REQUEST", "This is not a courier request.", 400);
+  if (input?.courier !== 1 || input.op !== "since") refuseRoute("BAD_COURIER_REQUEST", "This is not a courier request.", 400);
   const topic = input.topic as string, key = Object.hasOwn(KEYS, topic) ? KEYS[topic] : undefined;
-  if (!key) throw refuse("UNKNOWN_TOPIC", "Commerce sends order.shipped, order.paid, order.refunded and cart.left.", 404);
+  if (!key) refuseRoute("UNKNOWN_TOPIC", "Commerce sends order.shipped, order.paid, order.refunded and cart.left.", 404);
   const after = typeof input.after === "string" ? input.after : null;
   const limit = Number.isInteger(input.limit) ? Math.min(Math.max(input.limit as number, 1), 100) : 50;
   const query = { where: { [key]: { gt: after ?? "", lt: new Date(Date.now() - SETTLED_MS).toISOString() } }, orderBy: { [key]: "asc" }, limit };

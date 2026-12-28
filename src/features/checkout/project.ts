@@ -1,127 +1,70 @@
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
+import type { Money } from "../catalog/kernel/index.js";
 import { guestCheckoutErrorMessage } from "./errors.js";
 import {
   GUEST_CHECKOUT_PROJECTION_SCHEMA,
+  LEGACY_ACCEPT_HOSTED_DRAIN_MARGIN,
+  LEGACY_ACCEPT_HOSTED_TOKEN_SECONDS,
   type CheckoutAttempt,
+  type CheckoutLifecyclePhase,
+  type CheckoutPermittedAction,
   type CheckoutPricingSnapshot,
   type GuestCheckoutErrorCode,
-  type GuestCheckoutLine,
   type GuestCheckoutProjection,
-  type GuestCheckoutState,
 } from "./types.js";
 
-function publicPricing(pricing: CheckoutPricingSnapshot) {
-  return structuredClone({
-    merchandiseSubtotal: pricing.merchandiseSubtotal,
-    couponDiscount: pricing.couponDiscount,
-    netMerchandise: pricing.netMerchandise,
-    shipping: { mode: pricing.shipping.mode, charge: pricing.shipping.charge },
-    tax: pricing.tax ?? { currency: "USD" as const, minor: "0" },
-    finalTotal: pricing.finalTotal,
-  });
+export interface ProjectCheckoutContext {
+  liveEstimateTotal?: Money | null;
+  canSupersede?: boolean;
+  cartHasLines?: boolean;
 }
 
-type OptionsSource = Pick<CheckoutAttempt, "variantSelections">;
-function projectedOptions(source: OptionsSource): OptionsSource {
-  return source.variantSelections ? { variantSelections: structuredClone(source.variantSelections) } : {};
-}
+export const earliestHoldVerificationAt = (a: CheckoutAttempt, now = 0): number | undefined =>
+  typeof a.holdUntil === "number" ? a.holdUntil
+    : (a.instrument === "accept_hosted" || !a.instrument && a.payment.bindingRef.startsWith("authorize_net:") && a.session)
+      ? Math.max(a.session?.expiresAt ?? 0, (a.session?.createdAt ?? now) + LEGACY_ACCEPT_HOSTED_TOKEN_SECONDS) + LEGACY_ACCEPT_HOSTED_DRAIN_MARGIN
+      : undefined;
 
-type PricingSource = { pricing?: CheckoutPricingSnapshot };
-function projectedPricing(source: PricingSource) {
-  return source.pricing ? { pricing: publicPricing(source.pricing) } : {};
-}
+const publicPricing = (p: CheckoutPricingSnapshot) => structuredClone({
+  merchandiseSubtotal: p.merchandiseSubtotal, couponDiscount: p.couponDiscount, netMerchandise: p.netMerchandise,
+  shipping: { mode: p.shipping.mode, charge: p.shipping.charge },
+  tax: p.tax ?? { currency: "USD" as const, minor: "0" }, finalTotal: p.finalTotal,
+});
+const optOf = (s: Pick<CheckoutAttempt, "variantSelections">) => s.variantSelections ? { variantSelections: structuredClone(s.variantSelections) } : {};
+const priOf = (s: { pricing?: CheckoutPricingSnapshot }) => s.pricing ? { pricing: publicPricing(s.pricing) } : {};
 
-function linesOf(attempt: CheckoutAttempt | undefined): GuestCheckoutLine[] {
-  return (attempt?.payment.lines ?? []).map((line) => ({
-    catalogItemId: line.catalogItemId,
-    name: line.name,
-    quantity: line.quantity,
-    unitPrice: line.unitPrice,
-  }));
-}
+export const projectPreparedGuestCheckout = (ctx?: ProjectCheckoutContext): GuestCheckoutProjection => ({
+  schema: GUEST_CHECKOUT_PROJECTION_SCHEMA, state: "pending", lifecyclePhase: "editable", attemptId: null,
+  lines: [], total: null, frozenTotal: null, liveEstimateTotal: ctx?.liveEstimateTotal ?? null,
+  permittedActions: ctx?.cartHasLines ? ["edit_cart", "start_checkout"] : ["edit_cart"],
+  redirectUrl: null, paymentExpiresAt: null, earliestVerificationAt: null, order: null, retryAfter: null, unavailable: null,
+});
 
-function stateOf(attempt: CheckoutAttempt): GuestCheckoutState {
-  if (attempt.phase === "paid" && attempt.order) return "paid";
-  if (attempt.phase === "released") return "released-retry";
-  if (attempt.phase === "releasing") return "recoverable-failure";
-  if (attempt.phase === "reserving") return "recoverable-failure";
-  if (attempt.phase === "paying" && !attempt.session) return "recoverable-failure";
-  return "pending";
-}
-
-function unavailableOf(
-  attempt: CheckoutAttempt,
-): GuestCheckoutProjection["unavailable"] {
-  if (attempt.phase === "paid" && attempt.order) return null;
-  if (attempt.phase === "released") return null;
-  if (attempt.phase === "paying" && attempt.session) return null;
-  const code: GuestCheckoutErrorCode = !REGISTRY_BUILD && attempt.phase === "reserving" && attempt.stock
-    ? "INVENTORY_UNAVAILABLE"
-    : attempt.phase === "paying"
-      ? "PAYMENTS_UNAVAILABLE"
-      : "UNAVAILABLE";
-  return { code, message: guestCheckoutErrorMessage(code) };
-}
-
-export function projectPreparedGuestCheckout(): GuestCheckoutProjection {
+export function projectGuestCheckout(attempt: CheckoutAttempt | undefined, now?: number, ctx?: ProjectCheckoutContext): GuestCheckoutProjection {
+  const base = projectPreparedGuestCheckout(ctx);
+  if (!attempt) return { ...base, state: "recoverable-failure", permittedActions: ["view_status"], unavailable: { code: "CHECKOUT_NOT_FOUND", message: "Checkout not found" } };
+  const lines = attempt.payment.lines.map(({ catalogItemId, name, quantity, unitPrice }) => ({ catalogItemId, name, quantity, unitPrice }));
+  const { phase: p, order: o, session: s } = attempt;
+  const paid = p === "paid" && o ? { ...optOf(o), orderId: o.orderId, receiptId: o.receiptId, lines, total: o.total, ...priOf(o), contact: o.contactSnapshot?.contact, test: o.mode !== "live" } : null;
+  const lp: CheckoutLifecyclePhase = paid ? "paid" : p === "released" || p === "releasing" || p === "cancelling" ? p : attempt.inFlight ? "in_flight" : p === "reserving" ? "preparing" : "open";
+  const isOpen = lp === "open", expired = typeof now === "number" && typeof s?.expiresAt === "number" && now >= s.expiresAt;
+  const heldUntil = earliestHoldVerificationAt(attempt, now), held = !!attempt.hold || heldUntil !== undefined && (now === undefined || now < heldUntil);
+  const payable = isOpen && Boolean(s || attempt.instrument === "accept_ui");
+  const uCode: GuestCheckoutErrorCode | null = paid || lp === "released" || payable ? null
+    : attempt.inFlight ? "PAYMENT_IN_FLIGHT" : p === "cancelling" ? "CANCEL_IN_PROGRESS"
+      : !REGISTRY_BUILD && p === "reserving" && attempt.stock ? "INVENTORY_UNAVAILABLE" : p === "paying" ? "PAYMENTS_UNAVAILABLE" : "UNAVAILABLE";
+  const permittedActions: readonly CheckoutPermittedAction[] = paid ? ["view_order"]
+    : lp === "released" ? base.permittedActions
+      : payable && !expired ? (ctx?.canSupersede && !held ? ["continue_payment", "cancel_checkout"] : ["continue_payment"])
+        : ["view_status"];
+  const frozenTotal = attempt.payment.total;
   return {
-    schema: GUEST_CHECKOUT_PROJECTION_SCHEMA,
-    state: "pending",
-    attemptId: null,
-    lines: [],
-    total: null,
-    redirectUrl: null,
-    order: null,
-    retryAfter: null,
-    unavailable: null,
-  };
-}
-
-export function projectGuestCheckout(
-  attempt: CheckoutAttempt | undefined,
-  now?: number,
-): GuestCheckoutProjection {
-  if (!attempt) {
-    return {
-      ...projectPreparedGuestCheckout(),
-      state: "recoverable-failure",
-      unavailable: { code: "CHECKOUT_NOT_FOUND", message: "Checkout not found" },
-    };
-  }
-  const lines = linesOf(attempt);
-  const paid = attempt.phase === "paid" && attempt.order
-    ? {
-        ...projectedOptions(attempt.order),
-        orderId: attempt.order.orderId,
-        receiptId: attempt.order.receiptId,
-        lines,
-        total: attempt.order.total,
-        ...projectedPricing(attempt.order),
-        // Only the cart key's holder reads this (commerce-thank-you-contact-20261113).
-        contact: attempt.order.contactSnapshot?.contact,
-        test: attempt.order.mode !== "live",
-      }
-    : null;
-  const isTerminalOrReleased = attempt.phase === "released" || attempt.phase === "releasing";
-  const isExpired =
-    typeof now === "number" &&
-    typeof attempt.session?.expiresAt === "number" &&
-    now >= attempt.session.expiresAt;
-  const redirectUrl =
-    paid !== null || isTerminalOrReleased || isExpired
-      ? null
-      : attempt.session?.redirectUrl ?? null;
-  return {
-    schema: GUEST_CHECKOUT_PROJECTION_SCHEMA,
-    state: stateOf(attempt),
-    attemptId: attempt.attemptId,
-    ...projectedOptions(attempt),
-    lines,
-    total: attempt.payment.total,
-    ...projectedPricing(attempt.payment),
-    redirectUrl,
-    order: paid,
-    retryAfter: attempt.phase === "released" ? attempt.attemptId : null,
-    unavailable: unavailableOf(attempt),
+    ...base, state: paid ? "paid" : lp === "released" ? "released-retry" : payable ? "pending" : "recoverable-failure",
+    lifecyclePhase: lp, attemptId: attempt.attemptId, ...optOf(attempt), lines, total: frozenTotal, frozenTotal,
+    liveEstimateTotal: paid ? null : base.liveEstimateTotal, permittedActions, ...priOf(attempt.payment),
+    redirectUrl: isOpen && !expired ? s?.redirectUrl ?? null : null, paymentExpiresAt: isOpen && s ? s.expiresAt : null,
+    earliestVerificationAt: isOpen || lp === "cancelling" ? heldUntil ?? null : null,
+    order: paid, retryAfter: lp === "released" ? attempt.attemptId : null,
+    unavailable: uCode ? { code: uCode, message: guestCheckoutErrorMessage(uCode) } : null,
   };
 }

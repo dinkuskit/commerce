@@ -47,22 +47,7 @@ export function admitSameOriginWrite(input: {
   headers?: Headers | Record<string, string>;
   siteOrigin: string;
 }, deny: () => never): void {
-  const requestOrigin = canonicalizeHttpOrigin(input.requestUrl);
-  if (requestOrigin === null || requestOrigin !== input.siteOrigin) {
-    deny();
-  }
-  const originHeader = headerValue(input.headers, GUEST_ORIGIN_HEADER);
-  const fetchSite = headerValue(input.headers, GUEST_SEC_FETCH_SITE_HEADER)?.toLowerCase();
-  if (originHeader !== undefined) {
-    const presented = canonicalizeHttpOrigin(originHeader);
-    if (presented === null || presented !== input.siteOrigin) {
-      deny();
-    }
-    if (fetchSite !== undefined && fetchSite !== "same-origin") {
-      deny();
-    }
-    return;
-  }
-  if (fetchSite === "same-origin") return;
-  deny();
+  if (canonicalizeHttpOrigin(input.requestUrl) !== input.siteOrigin) deny();
+  const oh = headerValue(input.headers, GUEST_ORIGIN_HEADER), fs = headerValue(input.headers, GUEST_SEC_FETCH_SITE_HEADER)?.toLowerCase();
+  if (oh !== undefined ? canonicalizeHttpOrigin(oh) !== input.siteOrigin || fs !== undefined && fs !== "same-origin" : fs !== "same-origin") deny();
 }

@@ -106,43 +106,16 @@ export async function loadCatalogItemMedia(
   }
 }
 
-export async function saveCatalogItemMedia(
-  storage: SaveCatalogItemMediaStorage,
-  rawInput: unknown,
-): Promise<SaveCatalogItemMediaResult> {
-  const input = (rawInput ?? {}) as Partial<SaveCatalogItemMediaInput>;
-  const catalogItemId = typeof input.catalogItemId === "string" ? input.catalogItemId.trim() : "";
-  if (
-    typeof rawInput !== "object" ||
-    Array.isArray(rawInput) ||
-    !catalogItemId ||
-    Object.keys(input).some((key) => !["catalogItemId", "gallery", "image"].includes(key))
-  ) {
+export async function saveCatalogItemMedia(storage: SaveCatalogItemMediaStorage, rawInput: unknown): Promise<SaveCatalogItemMediaResult> {
+  const input = (rawInput ?? {}) as Partial<SaveCatalogItemMediaInput>, id = typeof input.catalogItemId === "string" ? input.catalogItemId.trim() : "";
+  if (typeof rawInput !== "object" || Array.isArray(rawInput) || !id || Object.keys(input).some(k => k !== "catalogItemId" && k !== "gallery" && k !== "image"))
     invalid("request body has an invalid field");
-  }
-  const image =
-    input.image === undefined
-      ? undefined
-      : input.image === null || input.image === ""
-        ? null
-        : normalizeMediaReference(input.image, "image");
+  const image = input.image === undefined ? undefined : input.image === null || input.image === "" ? null : normalizeMediaReference(input.image, "image");
   const gallery = input.gallery === undefined ? undefined : normalizeGallery(input.gallery);
-  const item = await catalogStorage(() => storage.catalog.get(catalogItemId), "catalog item lookup failed");
-  if (item === null || item.recordKind !== "catalog-item" || item.itemId !== catalogItemId) {
-    catalogFail("CATALOG_ITEM_NOT_FOUND", "catalog item was not found");
-  }
-  const current = await loadCatalogItemMedia(storage.media, catalogItemId);
-  const next = mediaRecord(
-    catalogItemId,
-    image === undefined ? current.image : image,
-    gallery ?? current.gallery,
-  );
+  const item = await catalogStorage(() => storage.catalog.get(id), "catalog item lookup failed");
+  if (!item || item.recordKind !== "catalog-item" || item.itemId !== id) catalogFail("CATALOG_ITEM_NOT_FOUND", "catalog item was not found");
+  const current = await loadCatalogItemMedia(storage.media, id), next = mediaRecord(id, image === undefined ? current.image : image, gallery ?? current.gallery);
   if (JSON.stringify(current) === JSON.stringify(next)) return { changed: false, media: current };
-  try {
-    if (next.image === null && next.gallery.length === 0) await storage.media.delete(catalogItemId);
-    else await storage.media.put(catalogItemId, next);
-  } catch (error) {
-    storageFailure("catalog media update failed", error);
-  }
+  await catalogStorage<unknown>(() => next.image === null && !next.gallery.length ? storage.media.delete(id) : storage.media.put(id, next), "catalog media update failed");
   return { changed: true, media: next };
 }

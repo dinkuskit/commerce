@@ -13,75 +13,36 @@ const ASCII_PATTERN = /^[\x00-\x7F]*$/;
 const CONTROL_PATTERN = /[\u0000-\u001F\u007F]/;
 
 function requireString(value: unknown, field: string): string {
-  if (typeof value !== "string") {
-    invalidCatalogInput(`${field} must be a string`);
-  }
+  if (typeof value !== "string") invalidCatalogInput(`${field} must be a string`);
   return value;
 }
 
 export function normalizeSku(value: unknown): string {
   const normalized = requireString(value, "sku").normalize("NFKC").trim();
-  if (!ASCII_PATTERN.test(normalized)) {
-    invalidCatalogInput("sku must contain ASCII characters only");
-  }
-
+  if (!ASCII_PATTERN.test(normalized)) invalidCatalogInput("sku must contain ASCII characters only");
   const canonical = normalized.toUpperCase();
-  if (canonical.length < 1 || canonical.length > 64) {
-    invalidCatalogInput("sku must be between 1 and 64 characters");
-  }
-  if (!SKU_PATTERN.test(canonical)) {
-    invalidCatalogInput("sku must be uppercase alphanumeric hyphen segments");
-  }
+  if (!canonical || canonical.length > 64) invalidCatalogInput("sku must be between 1 and 64 characters");
+  if (!SKU_PATTERN.test(canonical)) invalidCatalogInput("sku must be uppercase alphanumeric hyphen segments");
   return canonical;
 }
 
-/** The customer-facing product name, as typed at Add product or Rename. */
 export function normalizeProductName(value: unknown): string {
   const name = requireString(value, "name").normalize("NFKC").trim();
-  if (name.length < 1 || name.length > 160 || CONTROL_PATTERN.test(name)) {
-    invalidCatalogInput("name must be 1-160 characters without controls");
-  }
+  if (!name || name.length > 160 || CONTROL_PATTERN.test(name)) invalidCatalogInput("name must be 1-160 characters without controls");
   return name;
 }
 
-export function normalizeCreateCatalogItemInput(
-  input: unknown,
-): NormalizedCreateCatalogItemInput {
-  if (!isRecord(input)) {
-    invalidCatalogInput("request body must be an object");
-  }
-
-  const candidate = input as Partial<CreateCatalogItemInput>;
-  const commandId = requireString(candidate.commandId, "commandId");
-  if (commandId.trim() !== commandId || !COMMAND_ID_PATTERN.test(commandId)) {
-    invalidCatalogInput("commandId must be 1-128 ASCII [A-Za-z0-9:_-]");
-  }
-
-  const name = normalizeProductName(candidate.name);
-
-  const sku = normalizeSku(candidate.sku);
-  const manageStock = Object.hasOwn(candidate, "manageStock")
-    ? candidate.manageStock
-    : false;
-  if (typeof manageStock !== "boolean") {
-    invalidCatalogInput("manageStock must be a boolean");
-  }
-  const fulfillment = candidate.fulfillment;
-  if (
-    fulfillment !== undefined &&
-    fulfillment !== "physical" &&
-    fulfillment !== "digital"
-  ) {
-    invalidCatalogInput("fulfillment must be physical or digital");
-  }
+export function normalizeCreateCatalogItemInput(input: unknown): NormalizedCreateCatalogItemInput {
+  if (!isRecord(input)) invalidCatalogInput("request body must be an object");
+  const c = input as Partial<CreateCatalogItemInput>, commandId = requireString(c.commandId, "commandId");
+  if (commandId.trim() !== commandId || !COMMAND_ID_PATTERN.test(commandId)) invalidCatalogInput("commandId must be 1-128 ASCII [A-Za-z0-9:_-]");
+  const name = normalizeProductName(c.name), sku = normalizeSku(c.sku);
+  const manageStock = Object.hasOwn(c, "manageStock") ? c.manageStock : false;
+  if (typeof manageStock !== "boolean") invalidCatalogInput("manageStock must be a boolean");
+  const fulfillment = c.fulfillment;
+  if (fulfillment !== undefined && fulfillment !== "physical" && fulfillment !== "digital") invalidCatalogInput("fulfillment must be physical or digital");
   return {
-    commandId,
-    creationIntent: { manageStock },
-    kind: "simple-product",
-    name,
-    sku,
-    skuKey: sku,
-    stockManagement: createInitialStockManagement(manageStock),
-    ...(fulfillment === undefined ? {} : { fulfillment: fulfillment as CatalogFulfillment }),
+    commandId, creationIntent: { manageStock }, kind: "simple-product", name, sku, skuKey: sku,
+    stockManagement: createInitialStockManagement(manageStock), ...fulfillment !== undefined && { fulfillment: fulfillment as CatalogFulfillment },
   };
 }

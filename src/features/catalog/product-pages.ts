@@ -53,20 +53,17 @@ export async function pageProduct(pages: ProductPages, entryId: string, sold?: b
  * other note exists, so of two creates for one page only one sells it. False
  * when another product took the page first.
  */
+const checkPageOwner = (catalog: Catalog, entryId: string, catalogItemId: string) =>
+  editProduct(catalog, catalogItemId, item => { if (item.pageId && item.pageId !== entryId) conflict(); return null; });
+
 export async function claimProductPage(storage: { catalog: Catalog; pages: ProductPages }, entryId: string, catalogItemId: string): Promise<boolean> {
-  await editProduct(storage.catalog, catalogItemId, item => {
-    if (item.pageId && item.pageId !== entryId) conflict();
-    return null;
-  });
+  await checkPageOwner(storage.catalog, entryId, catalogItemId);
   return (await storage.pages.compareAndSet("e:" + entryId, null, { entryId, catalogItemId })).applied;
 }
 
 /** Notes the picked product; missing products, choice IDs and products another page sells are refused. */
 export async function linkProductPage(storage: { catalog: Catalog; pages: ProductPages }, entryId: string, catalogItemId: string): Promise<void> {
-  await editProduct(storage.catalog, catalogItemId, item => {
-    if (item.pageId && item.pageId !== entryId) conflict();
-    return null; // Validate the product without changing it; only the page's pick is written.
-  });
+  await checkPageOwner(storage.catalog, entryId, catalogItemId);
   await storage.pages.put("e:" + entryId, { entryId, catalogItemId });
 }
 
@@ -118,27 +115,17 @@ export async function setProductPageOnSale(storage: { catalog: Catalog; pages: P
     // A page deleted for good keeps its products until they are gone, so no other page can take one halfway.
     return { ...(name ? named(item, name) : item), offSale: onSale ? undefined : true, pageId: entryId, pageClaim: claim, deleting: deleted };
   }, false, fence).catch(gone);
-  // A check that stopped after selling the panel's pick, before moving the pointer, left that pick on sale under this
-  // page; taking the page off the shop withdraws it too (catalog-archive-is-page-trash-20261115), and deleting it for
-  // good withdraws it before deleting it below, so a delete that stops halfway leaves nothing on sale.
   const pick = input.catalogItemId === undefined && !onSale ? await pageProduct(pages, entryId) : undefined;
   if (pick && pick !== catalogItemId) await editProduct(catalog, pick, item => {
-    // Deleted for good, it is held like the page's own product, so a variant added meanwhile is not kept.
     if (item.pageId !== entryId || item.offSale && item.deleting === deleted) return null;
     changed ||= !offShop(item);
     return { ...item, offSale: true, deleting: deleted };
   }).catch(gone);
-  // Give the old product up before the pointer moves, so a check that stops halfway is finished by the next one.
   if (old && old.catalogItemId !== catalogItemId) await release(old.catalogItemId, old.claim);
-  // The page is gone for good, so its products are too, freeing their SKUs (catalog-permanent-delete-20261122). Its
-  // links go only after them, so the same request finishes a delete that stopped.
   if (deleted) for (const itemId of new Set([catalogItemId, pick])) if (itemId) await forgetProduct(catalog, storage.rows, itemId, entryId);
   const moved = deleted ? !mine || (await pages.compareAndDelete(key, mine.revision)).applied
     : (await pages.compareAndSet(key, mine?.revision ?? null, { entryId, catalogItemId, claim })).applied;
-  if (!moved && (await pages.get(key))?.catalogItemId !== catalogItemId) {
-    await release(catalogItemId, claim);
-    conflict();
-  }
+  if (!moved && (await pages.get(key))?.catalogItemId !== catalogItemId) { await release(catalogItemId, claim); conflict(); }
   if (deleted) await pages.delete("e:" + entryId);
   return { changed };
 }

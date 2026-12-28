@@ -15,49 +15,30 @@ function fail(message: string): never {
   throw new Error(message);
 }
 
-function parseRate(value: unknown): bigint {
-  if (value === undefined) return 0n;
-  if (typeof value === "number") {
-    if (!Number.isSafeInteger(value) || value < 0) fail("Invalid add-on answer");
-    return BigInt(value);
-  }
-  if (typeof value === "string" && /^\d+$/.test(value)) {
-    const rate = BigInt(value);
-    if (rate <= MAX_SAFE_RATE) return rate;
-  }
+const parseRate = (v: unknown): bigint => {
+  if (v === undefined) return 0n;
+  if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return BigInt(v);
+  if (typeof v === "string" && /^\d+$/.test(v) && BigInt(v) <= MAX_SAFE_RATE) return BigInt(v);
   fail("Invalid add-on answer");
-}
+};
 
-/** An amount times a rate in millionths, to the cent, halves up. */
 const cents = (amount: bigint, rate: bigint) => (amount * rate + 500_000n) / 1_000_000n;
 
-/** The address a tax answer names: the delivery address, or billing for a checkout with nothing to ship, one field a line. */
 export const taxAddress = (a?: { line1: string; line2?: string; city: string; region?: string; postalCode: string; country: string }) =>
   a && [a.line1, a.line2, a.city, a.region, a.postalCode, a.country].join("\n");
 
-function usd(minor: bigint): Money {
-  return normalizeMoney({ currency: "USD", minor: minor.toString() });
-}
+const usd = (minor: bigint): Money => normalizeMoney({ currency: "USD", minor: minor.toString() });
 
 function shippingCharge(config: TrustedShippingConfiguration, goods: bigint): Money {
-  if (typeof config.configurationId !== "string" || !config.configurationId.trim() ||
-      !Number.isSafeInteger(config.revision) || config.revision < 1) {
-    fail("Invalid shipping configuration");
-  }
+  const bad = () => fail("Invalid shipping configuration");
+  if (typeof config.configurationId !== "string" || !config.configurationId.trim() || !Number.isSafeInteger(config.revision) || config.revision < 1) bad();
   if (config.mode === "free") {
-    if (config.amount !== undefined && parseMinorUnits(normalizeMoney(config.amount).minor) !== 0n) {
-      fail("Free shipping configuration must be zero");
-    }
+    if (config.amount !== undefined && parseMinorUnits(normalizeMoney(config.amount).minor) !== 0n) bad();
     return { currency: "USD", minor: "0" };
   }
-  if (config.mode !== "flat" || !config.amount) fail("Invalid shipping configuration");
-  const amount = normalizeMoney(config.amount);
-  if (amount.currency !== "USD" || parseMinorUnits(amount.minor) < 0n) {
-    fail("Flat shipping must be non-negative USD");
-  }
-  // An amount the owner set waives it (checkout-free-shipping-over-20261027).
-  const over = config.freeOver && normalizeMoney(config.freeOver);
-  if (over && (over.currency !== "USD" || parseMinorUnits(over.minor) < 1n)) fail("Invalid shipping configuration");
+  if (config.mode !== "flat" || !config.amount) bad();
+  const amount = normalizeMoney(config.amount), over = config.freeOver && normalizeMoney(config.freeOver);
+  if (amount.currency !== "USD" || parseMinorUnits(amount.minor) < 0n || over && (over.currency !== "USD" || parseMinorUnits(over.minor) < 1n)) bad();
   return over && goods >= BigInt(over.minor) ? usd(0n) : amount;
 }
 
@@ -100,53 +81,30 @@ export async function composeCheckoutPricing(
     }
     shipRate += parseRate(answer.shipRate);
   }
-  const pricingLines: CheckoutPricingLine[] = lines.map((line, index) => {
-    if (!Number.isSafeInteger(line.quantity) || line.quantity < 1) {
-      fail("Invalid quantity");
-    }
-    const unit = normalizeMoney(line.unitPrice);
-    const subtotal = parseMinorUnits(unit.minor) * BigInt(line.quantity);
+  const pricingLines: CheckoutPricingLine[] = lines.map((line, i) => {
+    if (!Number.isSafeInteger(line.quantity) || line.quantity < 1) fail("Invalid quantity");
+    const unit = normalizeMoney(line.unitPrice), subtotal = parseMinorUnits(unit.minor) * BigInt(line.quantity);
     let off = 0n, rate = 0n;
     for (const answer of addons) {
-      const said = answer.lines[index];
-      if (!said || said.item !== line.catalogItemId || said.price !== unit.minor || said.qty !== line.quantity) {
-        fail("Checkout contention; retry");
-      }
-      if (answer.to === undefined && said.rate !== undefined) {
-        fail("Invalid add-on answer");
-      }
-      off += parseMinorUnits(said.off);
-      rate += parseRate(said.rate);
+      const said = answer.lines[i];
+      if (!said || said.item !== line.catalogItemId || said.price !== unit.minor || said.qty !== line.quantity) fail("Checkout contention; retry");
+      if (answer.to === undefined && said.rate !== undefined) fail("Invalid add-on answer");
+      off += parseMinorUnits(said.off); rate += parseRate(said.rate);
     }
     if (off > subtotal) fail("Invalid add-on answer");
     return {
       catalogItemId: line.catalogItemId, quantity: line.quantity, unitPrice: unit,
       lineSubtotal: usd(subtotal), discount: usd(off), netAmount: usd(subtotal - off),
-      ...(taxed ? { tax: usd(cents(subtotal - off, rate)) } : {}),
+      ...taxed && { tax: usd(cents(subtotal - off, rate)) },
     };
   });
-  const sum = (key: "lineSubtotal" | "discount") => usd(pricingLines.reduce((total, line) => total + BigInt(line[key].minor), 0n));
-  const merchandiseSubtotal = sum("lineSubtotal");
-  const couponDiscount = sum("discount");
-  const netMerchandise = usd(BigInt(merchandiseSubtotal.minor) - BigInt(couponDiscount.minor));
-  const free = addons.some(answer => answer.ship);
-  let charge = shippingCharge(config, BigInt(netMerchandise.minor));
-  if (free) charge = usd(0n);
-  const tax = pricingLines.reduce((total, line) => total + BigInt(line.tax?.minor ?? 0),
-    cents(BigInt(charge.minor), shipRate));
+  const sum = (k: "lineSubtotal" | "discount") => pricingLines.reduce((t, l) => t + BigInt(l[k].minor), 0n);
+  const subMinor = sum("lineSubtotal"), discMinor = sum("discount"), netMinor = subMinor - discMinor;
+  const free = addons.some(a => a.ship), charge = free ? usd(0n) : shippingCharge(config, netMinor), chargeMinor = BigInt(charge.minor);
+  const tax = pricingLines.reduce((t, l) => t + BigInt(l.tax?.minor ?? 0), cents(chargeMinor, shipRate));
   return Object.freeze({
-    schema: CHECKOUT_PRICING_SCHEMA,
-    merchandiseSubtotal,
-    couponDiscount,
-    netMerchandise,
-    shipping: {
-      configurationId: config.configurationId.trim(),
-      revision: config.revision,
-      mode: free || config.freeOver && charge.minor === "0" ? "free" : config.mode,
-      charge,
-    },
-    ...(taxed ? { tax: usd(tax) } : {}),
-    finalTotal: usd(BigInt(netMerchandise.minor) + BigInt(charge.minor) + tax),
-    lines: Object.freeze(pricingLines),
+    schema: CHECKOUT_PRICING_SCHEMA, merchandiseSubtotal: usd(subMinor), couponDiscount: usd(discMinor), netMerchandise: usd(netMinor),
+    shipping: { configurationId: config.configurationId.trim(), revision: config.revision, mode: free || config.freeOver && charge.minor === "0" ? "free" : config.mode, charge },
+    ...taxed && { tax: usd(tax) }, finalTotal: usd(netMinor + chargeMinor + tax), lines: Object.freeze(pricingLines),
   });
 }

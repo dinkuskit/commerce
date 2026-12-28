@@ -17,6 +17,7 @@ import {
   GUEST_CHECKOUT_START_ROUTE,
   GUEST_CHECKOUT_CART_ROUTE,
   CHECKOUT_ADDONS_ROUTE,
+  CHECKOUT_CANCEL_ROUTE,
   CHECKOUT_FINANCIAL_ROUTE,
   CHECKOUT_HOST_ROUTE,
   CHECKOUT_SESSION_ROUTE,
@@ -26,7 +27,8 @@ import {
   resolveHostCheckoutServices,
   withBackgroundCheck,
 } from "./features/checkout/kernel/index.js";
-import { COURIER_OUTBOX_ROUTE, courierOutbox, FULFILLMENT_ROUTE, fulfillment, refuse, ORDER_LOOKUP_ROUTE, ORDER_NUMBERS_COLLECTION, ORDERS_API_ROUTE, ORDERS_COLLECTION, clearOldLookupGuesses, createPaidOrderReceiver, lookUpOrder, ordersApi, type OrderNumbers, type OrdersCollection } from "./features/orders/index.js";
+import { COURIER_OUTBOX_ROUTE, courierOutbox, FULFILLMENT_ROUTE, fulfillment, ORDER_LOOKUP_ROUTE, ORDER_NUMBERS_COLLECTION, ORDERS_API_ROUTE, ORDERS_COLLECTION, clearOldLookupGuesses, createPaidOrderReceiver, lookUpOrder, ordersApi, type OrderNumbers, type OrdersCollection } from "./features/orders/index.js";
+import { refuseRoute } from "./shared/refuse.js";
 
 import { metered, RUN_CALLS } from "./shared/metered.js";
 
@@ -89,11 +91,13 @@ async function sellScheduled(ctx: SaleContext, held: ScheduledSale) {
 type PrivateRoute = Extract<NonNullable<SandboxedPlugin["routes"]>[string], { handler: unknown }>;
 /** A private POST route for signed-in users holding the permission. */
 const privatePost = (permission: PrivateRoute["permission"], handler: PrivateRoute["handler"]): PrivateRoute => ({ public: false, permission, methods: ["POST"], handler });
-/** A private POST door for the store's own server code: anyone signed in, whatever their role, is refused. */
 const storeOnly = (handler: PrivateRoute["handler"]): PrivateRoute["handler"] => async (route, ctx) => {
-  if (route.user) throw refuse("STORE_ONLY", "Only the store's own code may use this door.", 403);
+  if (route.user) refuseRoute("STORE_ONLY", "Only the store's own code may use this door.", 403);
   return handler(route, ctx);
 };
+const storePost = (handler: PrivateRoute["handler"]) => privatePost("plugins:manage", storeOnly(handler));
+const meteredStore = (handler: PrivateRoute["handler"]) => storeOnly((route, ctx) => handler(route, metered(ctx, RUN_CALLS - 2)));
+const guestStore = (handler: PrivateRoute["handler"]) => pluginRoute({ public: false, permission: "plugins:manage", methods: ["POST"], request: guestRequest, handler: meteredStore(handler) });
 
 /**
  * Finishes one permanent delete that stopped halfway each run: its product is still held,
@@ -185,17 +189,12 @@ const plugin: SandboxedPlugin = {
     [GUEST_CHECKOUT_PREPARE_ROUTE]: guestRoute(installedCheckout.prepare),
     [GUEST_CHECKOUT_START_ROUTE]: guestRoute(installedCheckout.start),
     [GUEST_CHECKOUT_CART_ROUTE]: guestRoute(installedCheckout.cart),
-    // The store's own code starts checkout here with the add-ons' answers (commerce-addons-door-20261124), and gets back the
-    // lock: the frozen payment request it hands Payments.
-    [CHECKOUT_ADDONS_ROUTE]: pluginRoute({ public: false, permission: "plugins:manage", methods: ["POST"], request: guestRequest,
-      handler: storeOnly((route, ctx) => installedCheckout.start(route as never, ctx, true)) }),
-    // The store's own code names the payment account, then attaches the session Payments opened (host-services.ts).
-    [CHECKOUT_HOST_ROUTE]: privatePost("plugins:manage", storeOnly((route, ctx) => bindCheckoutHost(route.input, ctx))),
-    [CHECKOUT_SESSION_ROUTE]: privatePost("plugins:manage", storeOnly((route, ctx) => installedCheckout.session(route.input, ctx))),
-    // Each payment operation Payments signed: the only way an order becomes paid (financial.ts). Two calls stay back for the scheduler.
-    [CHECKOUT_FINANCIAL_ROUTE]: privatePost("plugins:manage", storeOnly((route, ctx) => installedCheckout.financial(route.input, metered(ctx, RUN_CALLS - 2)))),
-    // The store's own code carries waiting orders to Ship's plugin and brings back the labels it bought.
-    [FULFILLMENT_ROUTE]: privatePost("plugins:manage", storeOnly((route, ctx) => fulfillment(route, ctx, shipCatalogLookup(ctx.storage["catalog_items"] as never)))),
+    [CHECKOUT_ADDONS_ROUTE]: guestStore((route, ctx) => installedCheckout.start(route as never, ctx, true)),
+    [CHECKOUT_CANCEL_ROUTE]: guestStore((route, ctx) => installedCheckout.cancel(route as never, ctx)),
+    [CHECKOUT_HOST_ROUTE]: storePost((route, ctx) => bindCheckoutHost(route.input, ctx)),
+    [CHECKOUT_SESSION_ROUTE]: privatePost("plugins:manage", meteredStore((route, ctx) => installedCheckout.session(route.input, ctx))),
+    [CHECKOUT_FINANCIAL_ROUTE]: privatePost("plugins:manage", meteredStore((route, ctx) => installedCheckout.financial(route.input, ctx))),
+    [FULFILLMENT_ROUTE]: storePost((route, ctx) => fulfillment(route, ctx, shipCatalogLookup(ctx.storage["catalog_items"] as never))),
     [GUEST_CHECKOUT_READINESS_ROUTE]: publicRead((route, ctx) => installedCheckout.readiness(route, ctx), ["origin"]),
     // The order lookup page: order number plus checkout email, from the store's own server page.
     // The store's courier reads shipped orders here for Reviews (order-shipped-outbox-20261122); it refuses anyone signed in.

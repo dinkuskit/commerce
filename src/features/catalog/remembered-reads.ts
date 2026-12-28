@@ -24,27 +24,17 @@ export interface RememberedReads {
  * product keeps its own single-read failure handling.
  */
 export function rememberReads(storage: Record<string, unknown>): RememberedReads {
-  const reads = new Map<string, Map<string, Promise<unknown>>>();
-  const known = (name: string) => {
-    let collection = reads.get(name);
-    if (!collection) reads.set(name, (collection = new Map()));
-    return collection;
-  };
-  const wrapped = new Map<string, unknown>();
+  const reads = new Map<string, Map<string, Promise<unknown>>>(), wrapped = new Map<string, unknown>();
+  const known = (name: string) => reads.get(name) ?? (reads.set(name, new Map()), reads.get(name)!);
   const view = new Proxy(storage, {
     get(target, name, receiver) {
       const collection = Reflect.get(target, name, receiver) as Readable | undefined;
       if (typeof name !== "string" || typeof collection?.get !== "function") return collection;
       let remembered = wrapped.get(name);
       if (!remembered) {
-        const seen = known(name);
-        const versions = new Map<string, Promise<{ value: unknown; revision: string } | null>>();
+        const seen = known(name), versions = new Map<string, Promise<{ value: unknown; revision: string } | null>>();
         const forget = (id: string) => { seen.delete(id); versions.delete(id); };
-        const get = (id: string) => {
-          let read = seen.get(id);
-          if (!read) seen.set(id, (read = collection.get(id)));
-          return read;
-        };
+        const get = (id: string) => seen.get(id) ?? (seen.set(id, collection.get(id)), seen.get(id)!);
         remembered = new Proxy(collection, {
           get(inner, key, innerReceiver) {
             if (key === "get") return get;
@@ -56,34 +46,29 @@ export function rememberReads(storage: Record<string, unknown>): RememberedReads
                 const found = await method.call(inner, missing);
                 for (const id of missing) seen.set(id, Promise.resolve(found.get(id) ?? null));
               }
-              const rows = await Promise.all(ids.map(async id => [id, await seen.get(id)] as const));
-              return new Map(rows.filter(([, value]) => value !== null));
+              return new Map((await Promise.all(ids.map(async id => [id, await seen.get(id)] as const))).filter(([, v]) => v !== null));
             };
             if (key === "getVersioned") return (id: string) => {
-              let result = versions.get(id);
-              if (!result) {
-                result = method.call(inner, id);
-                versions.set(id, result!);
-                const value = result!.then(row => row?.value ?? null);
-                value.catch(() => {}); // The versioned caller observes the original failure.
-                seen.set(id, value);
+              let r = versions.get(id);
+              if (!r) {
+                versions.set(id, r = method.call(inner, id));
+                const v = r!.then(row => row?.value ?? null);
+                v.catch(() => {});
+                seen.set(id, v);
               }
-              return result;
+              return r;
             };
             if (key === "compareAndSet") return async (id: string, revision: string | null, value: unknown) => {
-              // Forget before issuing the write: even a rejected transport may have committed.
               forget(id);
-              const result = await method.call(inner, id, revision, value);
-              if (result.applied) {
+              const r = await method.call(inner, id, revision, value);
+              if (r.applied) {
                 seen.set(id, Promise.resolve(value));
-                if (result.revision) versions.set(id, Promise.resolve({ value, revision: result.revision }));
+                if (r.revision) versions.set(id, Promise.resolve({ value, revision: r.revision }));
               }
-              return result;
+              return r;
             };
-            if (["put", "delete", "compareAndDelete", "updateIf"].includes(String(key))) return async (id: string, ...args: unknown[]) => {
-              forget(id);
-              return method.call(inner, id, ...args);
-            };
+            if (key === "put" || key === "delete" || key === "compareAndDelete" || key === "updateIf")
+              return async (id: string, ...args: unknown[]) => { forget(id); return method.call(inner, id, ...args); };
             return method.bind(inner);
           },
         });
@@ -95,17 +80,12 @@ export function rememberReads(storage: Record<string, unknown>): RememberedReads
   return {
     storage: view,
     async prefetch(name, ids) {
-      const collection = storage[name] as Readable | undefined;
-      const seen = known(name);
-      const wanted = missingIds(seen, ids);
+      const collection = storage[name] as Readable | undefined, seen = known(name), wanted = missingIds(seen, ids);
       if (!wanted.length || typeof collection?.getMany !== "function") return;
-      let found: Map<string, unknown>;
       try {
-        found = await collection.getMany(wanted);
-      } catch {
-        return;
-      }
-      for (const id of wanted) if (!seen.has(id)) seen.set(id, Promise.resolve(found.get(id) ?? null));
+        const found = await collection.getMany(wanted);
+        for (const id of wanted) if (!seen.has(id)) seen.set(id, Promise.resolve(found.get(id) ?? null));
+      } catch { /* single-read fallback */ }
     },
     seed(name, rows) {
       const seen = known(name);

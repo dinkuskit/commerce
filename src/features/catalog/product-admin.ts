@@ -229,7 +229,7 @@ async function describeCatalogProducts(
   catalog: Pick<CatalogProductListStorage["catalog"], "get">,
   revisionFor?: (id: string) => string | undefined,
 ): Promise<CatalogProductListItem[]> {
-  const managed = (record: CatalogItemRecord) =>
+  const isManaged = (record: CatalogItemRecord) =>
     !REGISTRY_BUILD && normalizeStoredStockManagement(record.stockManagement).mode === "managed";
   const resolved = new Map<string, Awaited<ReturnType<typeof resolveCatalogVariantMember>>>();
   for (const record of records) {
@@ -237,74 +237,46 @@ async function describeCatalogProducts(
       resolved.set(member.catalogItemId, await resolveCatalogVariantMember(catalog, member.catalogItemId));
     }
   }
-  const unmanaged = [
-    ...records.filter((record) => !managed(record)).map((record) => record.itemId),
-    ...[...resolved].filter(([, member]) => member?.item && !managed(member.item)).map(([id]) => id),
+  const allIds = [...records.map(r => r.itemId), ...resolved.keys()];
+  const unmanaged = REGISTRY_BUILD ? allIds : [
+    ...records.filter(r => !isManaged(r)).map(r => r.itemId),
+    ...[...resolved].filter(([, m]) => m?.item && !isManaged(m.item)).map(([id]) => id),
   ];
-  const prices = { ...storage.prices, get: await readMany(storage.prices, [...records.map((record) => record.itemId), ...resolved.keys()], "catalog price lookup failed") };
+  const prices = { ...storage.prices, get: await readMany(storage.prices, allIds, "catalog price lookup failed") };
   const availability = { ...storage.availability, get: await readMany(storage.availability, unmanaged, "manual availability lookup failed") };
+  const dollar = (m?: Money) => m ? formatClerkDollar(m) : null;
+  const stockFields = (managed: boolean, s: CatalogManualAvailabilityRecord | null) => ({
+    manageStock: managed, stockStatus: s ? toClerkStockStatus(s.status) : null, ...s?.shipBy && { shipBy: s.shipBy },
+  });
   const products: CatalogProductListItem[] = [];
   for (const record of records) {
-    const revision = revisionFor?.(record.itemId);
-    const weightOz = catalogItemState(record, record).weightOz;
+    const revision = revisionFor?.(record.itemId), weightOz = catalogItemState(record, record).weightOz;
     const price = await resolveCatalogItemPrice(prices, record.itemId, catalog);
-    const itemManaged = managed(record);
-    const stock = itemManaged
-      ? null
-      : await loadCatalogItemManualAvailability(availability, record.itemId, catalog);
+    const itemManaged = !REGISTRY_BUILD && isManaged(record);
+    const stock = itemManaged ? null : await loadCatalogItemManualAvailability(availability, record.itemId, catalog);
     const product: CatalogProductListItem = {
-      catalogItemId: record.itemId,
-      ...(revision ? { revision: "catalog:" + revision } : {}),
-      name: record.name,
-      sku: record.sku,
-      regular:
-        price.listable && price.regular !== undefined
-          ? formatClerkDollar(price.regular)
-          : null,
-      sale: price.sale === undefined ? null : formatClerkDollar(price.sale),
-      manageStock: itemManaged,
-      stockStatus: stock === null ? null : toClerkStockStatus(stock.status),
-      ...(stock?.shipBy ? { shipBy: stock.shipBy } : {}),
-      ...(record.gtin ? { gtin: record.gtin } : {}),
-      ...(record.mpn ? { mpn: record.mpn } : {}),
-      ...(record.brand ? { brand: record.brand } : {}),
-      fulfillment: record.fulfillment ?? "physical",
-      ...(weightOz ? { weightOz } : {}),
-      ...(record.offSale ? { offSale: true as const } : {}),
+      catalogItemId: record.itemId, ...revision && { revision: "catalog:" + revision },
+      name: record.name, sku: record.sku, regular: price.listable ? dollar(price.regular) : null, sale: dollar(price.sale),
+      ...stockFields(itemManaged, stock), ...record.gtin && { gtin: record.gtin },
+      ...record.mpn && { mpn: record.mpn }, ...record.brand && { brand: record.brand },
+      fulfillment: record.fulfillment ?? "physical", ...weightOz && { weightOz }, ...record.offSale && { offSale: true as const },
     };
     if (record.variantProduct) {
       const members: CatalogProductVariantListItem[] = [];
       for (const member of record.variantProduct.members) {
-        const memberRecord = resolved.get(member.catalogItemId);
-        if (!memberRecord?.member || !memberRecord.product) continue;
-        // Every choice saves against the same product snapshot.
+        const mr = resolved.get(member.catalogItemId);
+        if (!mr?.member || !mr.product) continue;
         const priceState = revision ? { value: await prices.get(member.catalogItemId), revision: "catalog:" + revision } : await storage.prices.getVersioned(member.catalogItemId);
-        const memberPrice = await resolveCatalogItemPrice({ ...storage.prices, get: async () => priceState?.value ?? null }, member.catalogItemId, catalog);
-        const memberManaged =
-          memberRecord.item.stockManagement && managed(memberRecord.item);
-        const memberAvailability = memberManaged
-          ? null
-          : await loadCatalogItemManualAvailability(availability, member.catalogItemId, catalog);
+        const mp = await resolveCatalogItemPrice({ ...storage.prices, get: async () => priceState?.value ?? null }, member.catalogItemId, catalog);
+        const memberManaged = !REGISTRY_BUILD && Boolean(mr.item.stockManagement) && isManaged(mr.item);
+        const ma = memberManaged ? null : await loadCatalogItemManualAvailability(availability, member.catalogItemId, catalog);
         members.push({
-          catalogItemId: member.catalogItemId,
-          sku: memberRecord.item.sku,
-          selections: variantSelections(memberRecord.product, memberRecord.member),
-          regular: memberPrice.regular ? formatClerkDollar(memberPrice.regular) : null,
-          sale: memberPrice.sale ? formatClerkDollar(memberPrice.sale) : null,
-          manageStock: memberManaged,
-          stockStatus: memberAvailability ? toClerkStockStatus(memberAvailability.status) : null,
-          ...(memberAvailability?.shipBy ? { shipBy: memberAvailability.shipBy } : {}),
-          fulfillment: member.fulfillment,
-          priceRevision: priceState?.revision ?? null,
-          ...(memberRecord.item.weightOz ? { weightOz: memberRecord.item.weightOz } : {}),
+          catalogItemId: member.catalogItemId, sku: mr.item.sku, selections: variantSelections(mr.product, mr.member),
+          regular: dollar(mp.regular), sale: dollar(mp.sale), ...stockFields(memberManaged, ma),
+          fulfillment: member.fulfillment, priceRevision: priceState?.revision ?? null, ...mr.item.weightOz && { weightOz: mr.item.weightOz },
         });
       }
-      product.variantProduct = {
-        productId: record.variantProduct.productId,
-        revision: record.variantProduct.revision,
-        options: record.variantProduct.options,
-        members,
-      };
+      product.variantProduct = { productId: record.variantProduct.productId, revision: record.variantProduct.revision, options: record.variantProduct.options, members };
     }
     products.push(product);
   }
@@ -414,37 +386,17 @@ function displayForm(
 }
 
 function normalizeSaveInput(value: unknown): SaveCatalogProductPricesInput {
-  if (!isRecord(value)) {
-    invalidCatalogInput("price save input must be an object");
-  }
-  const input = value as Record<string, unknown>;
-  if (typeof input.catalogItemId !== "string" || input.catalogItemId.trim().length === 0) {
-    invalidCatalogInput("catalogItemId must be a non-empty string");
-  }
-  if (typeof input.regular !== "string" || typeof input.sale !== "string") {
-    invalidCatalogInput("price fields must be strings");
-  }
-  if (input.stockStatus !== undefined && typeof input.stockStatus !== "string") {
-    invalidCatalogInput("stock status must be a string");
-  }
-  if (input.shipBy !== undefined && input.shipBy !== "" && !isCalendarDay(input.shipBy)) {
-    invalidCatalogInput("Invalid ship date");
-  }
-  if (input.manageStock !== undefined && typeof input.manageStock !== "boolean") {
-    invalidCatalogInput("manageStock must be a boolean");
-  }
-  if (input.expectedRevision !== undefined && input.expectedRevision !== null && typeof input.expectedRevision !== "string") {
-    invalidCatalogInput("invalid price revision");
-  }
+  if (!isRecord(value)) invalidCatalogInput("price save input must be an object");
+  const { catalogItemId, regular, sale, stockStatus, shipBy, manageStock, expectedRevision, feedChannels } = value;
+  if (typeof catalogItemId !== "string" || !catalogItemId.trim()) invalidCatalogInput("catalogItemId must be a non-empty string");
+  if (typeof regular !== "string" || typeof sale !== "string") invalidCatalogInput("price fields must be strings");
+  if (stockStatus !== undefined && typeof stockStatus !== "string") invalidCatalogInput("stock status must be a string");
+  if (shipBy !== undefined && shipBy !== "" && !isCalendarDay(shipBy)) invalidCatalogInput("Invalid ship date");
+  if (manageStock !== undefined && typeof manageStock !== "boolean") invalidCatalogInput("manageStock must be a boolean");
+  if (expectedRevision != null && typeof expectedRevision !== "string") invalidCatalogInput("invalid price revision");
   return {
-    catalogItemId: input.catalogItemId,
-    regular: input.regular,
-    sale: input.sale,
-    manageStock: input.manageStock,
-    stockStatus: input.stockStatus,
-    shipBy: input.shipBy as string | undefined,
-    expectedRevision: input.expectedRevision as string | null | undefined,
-    ...(input.feedChannels === undefined ? {} : { feedChannels: normalizeProductFeedChannels(input.feedChannels) }),
+    catalogItemId, regular, sale, manageStock, stockStatus, shipBy: shipBy as string | undefined, expectedRevision: expectedRevision as string | null | undefined,
+    ...feedChannels !== undefined && { feedChannels: normalizeProductFeedChannels(feedChannels) },
   };
 }
 
@@ -455,42 +407,39 @@ export async function saveCatalogProductPrices(
   const input = normalizeSaveInput(rawInput);
   const id = input.catalogItemId.trim();
   const saved = await saveProductData(storage.catalog, id, async (data, item, root) => {
-    const management = normalizeStoredStockManagement(item.stockManagement);
-    const managed = !REGISTRY_BUILD && management.mode === "managed", nextManaged = input.manageStock ?? managed;
+    const management = REGISTRY_BUILD ? undefined : normalizeStoredStockManagement(item.stockManagement);
+    const managed = !REGISTRY_BUILD && management!.mode === "managed", nextManaged = input.manageStock ?? managed;
     const current = data.items[id] ?? {};
     const snapshot = { get: async (key: string) => key === id ? item : key === root.itemId ? root : null };
     const availability = await loadCatalogItemManualAvailability(storage.availability, id, snapshot);
     const status = toClerkStockStatus(availability.status);
     // The Registry build never sets stock up, so no item there is ever setup-pending.
-    if (!REGISTRY_BUILD && !nextManaged && management.mode === "managed" && management.status === "setup-pending")
+    if (!REGISTRY_BUILD && !nextManaged && management!.mode === "managed" && management!.status === "setup-pending")
       return refused(input, MANAGE_STOCK_SETUP_PENDING_MESSAGE, true, null);
     // Nor does it ever hold a managed item (`managed` is false there), so only the library build can refuse a
     // status on one.
-    if (nextManaged && managed && input.stockStatus !== undefined)
+    if (!REGISTRY_BUILD && nextManaged && managed && input.stockStatus !== undefined)
       return refused(input, MANAGED_STOCK_STATUS_MESSAGE, true, null);
     if (!nextManaged && input.stockStatus !== undefined && !isClerkStockStatus(input.stockStatus))
       return refused(input, CLERK_STOCK_STATUS_MESSAGE, nextManaged, managed ? null : status);
     // A refused price redraw uses the requested mode, not the stored mode.
     // Keep a valid manual choice even when the merchant is turning off Manage stock.
     const nextStatus = nextManaged ? null : input.stockStatus as ClerkStockStatus | undefined ?? status;
-    const regular = parseClerkDollar(input.regular), sale = parseClerkDollar(input.sale);
-    const invalid = invalidMessage(regular, sale);
-    if (invalid) return refused(input, invalid, nextManaged, nextStatus);
-    const targetRegular = regular.status === "amount" ? regular.amount : null;
-    const targetSale = sale.status === "amount" ? sale.amount : null;
+    const refuseForm = (m: string) => refused(input, m, nextManaged, nextStatus);
+    const regular = parseClerkDollar(input.regular), sale = parseClerkDollar(input.sale), invalid = invalidMessage(regular, sale);
+    if (invalid) return refuseForm(invalid);
+    const targetRegular = regular.status === "amount" ? regular.amount : null, targetSale = sale.status === "amount" ? sale.amount : null;
     const existing = await resolveCatalogItemPrice(storage.prices, id, snapshot);
     if (input.expectedRevision !== undefined && !input.expectedRevision?.startsWith("catalog:")) {
       if (Object.hasOwn(current, "price") || ((await storage.prices.getVersioned(id))?.revision ?? null) !== input.expectedRevision)
         catalogFail("COMMAND_CONFLICT", "Price changed; reload before saving");
     }
-    if (targetSale && !targetRegular)
-      return refused(input, existing?.regular ? CLERK_END_SALE_MESSAGE : CLERK_SALE_NEEDS_REGULAR_MESSAGE, nextManaged, nextStatus);
-    if (targetSale && targetRegular && !saleIsStrictlyLower(targetSale, targetRegular))
-      return refused(input, CLERK_SALE_LOWER_MESSAGE, nextManaged, nextStatus);
+    if (targetSale && !targetRegular) return refuseForm(existing?.regular ? CLERK_END_SALE_MESSAGE : CLERK_SALE_NEEDS_REGULAR_MESSAGE);
+    if (targetSale && targetRegular && !saleIsStrictlyLower(targetSale, targetRegular)) return refuseForm(CLERK_SALE_LOWER_MESSAGE);
     if (nextManaged !== managed) {
       if (REGISTRY_BUILD) catalogFail("MANAGE_STOCK_UNAVAILABLE", MANAGE_STOCK_UNAVAILABLE_MESSAGE);
-      if (root.itemId === item.itemId) root.stockManagement = setManageStock(management, nextManaged);
-      else current.stockManagement = setManageStock(management, nextManaged);
+      else if (root.itemId === item.itemId) root.stockManagement = setManageStock(management!, nextManaged);
+      else current.stockManagement = setManageStock(management!, nextManaged);
     }
 
     data.items[id] = { ...current, price: targetRegular ? catalogPriceRecord(id, targetRegular, targetSale) : null,

@@ -390,7 +390,7 @@ test('real bridge calls: a first capture, a refund, a repeat, a review and the b
     const left = await state.lock({ session: true }), { session } = await state.attemptOf(left);
     await state.door(SESSION_DOOR, { orderId: left.orderId, lockVersion: 1, outcome: 'expired-unpaid', session });
     const { id, record } = await state.cartOf(left);
-    await carts.put(id, { ...record, remindAt: past });
+    await carts.put(id, { ...record, remindAt: past, attempts: record.attempts.map(a => ({ ...a, endedAt: +past - 36_000 })) });
     await carts.put('old-' + index, { attempts: [], cart: { lines: [] }, cartExpires: past });
     await state.collections.checkout_guest_capabilities.put('old-' + index, { cartId: 'old-' + index, expiresAt: past });
     for (let guess = 0; guess < 10; guess++) await state.collections.order_lookup_guesses.put(`old-${index}-${guess}`, { tries: 5, expiresAt: +past });

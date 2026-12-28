@@ -29,10 +29,6 @@ function invalid(code: CheckoutContactErrorCode): never {
 
 const CONTACT_KEYS = ["email", "phone", "delivery", "billing"] as const;
 
-function hasOnlyContactKeys(value: Record<string, unknown>): boolean {
-  return Object.keys(value).every((key) => CONTACT_KEYS.includes(key as never));
-}
-
 const ADDRESS_FIELD_MAX_LENGTH = 200;
 const ADDRESS_FIELDS = ["name", "line1", "line2", "city", "region", "postalCode", "country"];
 const OPTIONAL_ADDRESS_FIELDS = new Set(["line2", "region"]);
@@ -84,43 +80,27 @@ export const normalizeCheckoutDelivery = normalizeDelivery;
 function normalizeEmail(value: unknown): string {
   if (typeof value !== "string") invalid("EMAIL_REQUIRED");
   if (CONTROL_CHARACTER.test(value)) invalid("EMAIL_INVALID");
-  const email = value.trim();
-  if (
-    email.length === 0 ||
-    email.length > EMAIL_MAX_LENGTH ||
-    !EMAIL_SYNTAX.test(email)
-  ) {
-    invalid(email.length === 0 ? "EMAIL_REQUIRED" : "EMAIL_INVALID");
-  }
-  const at = email.lastIndexOf("@");
-  if (at <= 0 || at > EMAIL_LOCAL_MAX_LENGTH || at === email.length - 1) {
-    invalid("EMAIL_INVALID");
-  }
+  const email = value.trim(), at = email.lastIndexOf("@");
+  if (!email) invalid("EMAIL_REQUIRED");
+  if (email.length > EMAIL_MAX_LENGTH || !EMAIL_SYNTAX.test(email) || at <= 0 || at > EMAIL_LOCAL_MAX_LENGTH || at === email.length - 1) invalid("EMAIL_INVALID");
   return `${email}`;
 }
 
 function normalizePhone(value: unknown): string | undefined {
-  if (value === undefined || value === null) invalid("INVALID_INPUT");
-  if (typeof value !== "string") invalid("INVALID_INPUT");
-  if (CONTROL_CHARACTER.test(value)) invalid("INVALID_INPUT");
+  if (typeof value !== "string" || CONTROL_CHARACTER.test(value)) invalid("INVALID_INPUT");
   const phone = value.trim();
-  if (phone.length === 0) return undefined;
-  if (phone.length > PHONE_MAX_LENGTH) {
-    invalid("INVALID_INPUT");
-  }
+  if (!phone) return undefined;
+  if (phone.length > PHONE_MAX_LENGTH) invalid("INVALID_INPUT");
   return `${phone}`;
 }
 
 export function normalizeCheckoutContactInput(raw: unknown): NormalizedCheckoutContact {
-  if (!isObject(raw) || !hasOnlyContactKeys(raw) || !Object.hasOwn(raw, "email")) {
-    invalid("INVALID_INPUT");
-  }
-
+  if (!isObject(raw) || !Object.keys(raw).every(k => CONTACT_KEYS.includes(k as never)) || !Object.hasOwn(raw, "email")) invalid("INVALID_INPUT");
   const email = normalizeEmail(raw.email);
   const phone = Object.hasOwn(raw, "phone") ? normalizePhone(raw.phone) : undefined;
   const delivery = Object.hasOwn(raw, "delivery") ? normalizeDelivery(raw.delivery) : undefined;
   const billing = Object.hasOwn(raw, "billing") ? normalizeDelivery(raw.billing, true) : undefined;
-  return { email, ...(phone === undefined ? {} : { phone }), ...(delivery ? { delivery } : {}), ...(billing ? { billing } : {}) };
+  return { email, ...(phone === undefined ? {} : { phone }), ...delivery && { delivery }, ...billing && { billing } };
 }
 
 /**
@@ -187,20 +167,13 @@ export async function captureCheckoutContact(
     invalid("PHONE_REQUIRED");
   }
   if (needsDelivery) {
-    if (!contact.delivery) invalid("DELIVERY_REQUIRED");
-    if (!requirements.shippingCountries.includes(contact.delivery.country)) invalid("DELIVERY_COUNTRY_UNAVAILABLE");
-    if (contact.delivery.country === "US" && !isEligibleUsRegion(contact.delivery.region)) invalid("DELIVERY_INVALID");
-    if (contact.delivery.country === "US" && !isValidUsPostalCode(contact.delivery.postalCode)) invalid("DELIVERY_INVALID");
+    const d = contact.delivery;
+    if (!d) invalid("DELIVERY_REQUIRED");
+    if (!requirements.shippingCountries.includes(d.country)) invalid("DELIVERY_COUNTRY_UNAVAILABLE");
+    if (d.country === "US" && (!isEligibleUsRegion(d.region) || !isValidUsPostalCode(d.postalCode))) invalid("DELIVERY_INVALID");
   }
-  // Every checkout carries a billing address, in any country; the storefront sends a copy when it equals delivery.
   if (!contact.billing) invalid("BILLING_INVALID");
-
-  return freezeCheckoutContactSnapshot({
-    schema: CHECKOUT_CONTACT_SNAPSHOT_SCHEMA,
-    contact,
-    requirePhoneNumber: requirements.requirePhoneNumber,
-    revision: requirements.revision,
-  });
+  return freezeCheckoutContactSnapshot({ schema: CHECKOUT_CONTACT_SNAPSHOT_SCHEMA, contact, requirePhoneNumber: requirements.requirePhoneNumber, revision: requirements.revision });
 }
 
 /** A frozen copy detached from its source, keeping only the v1 snapshot fields. */
@@ -208,12 +181,7 @@ export function freezeCheckoutContactSnapshot(snapshot: CheckoutContactSnapshot)
   const contact: Record<string, unknown> = {};
   for (const key of CONTACT_KEYS) {
     const value = snapshot.contact[key];
-    if (value !== undefined) contact[key] = typeof value === "string" ? `${value}` : Object.freeze({ ...value });
+    if (value !== undefined) contact[key] = typeof value === "string" ? value : Object.freeze({ ...value });
   }
-  return Object.freeze({
-    schema: snapshot.schema,
-    contact: Object.freeze(contact) as unknown as NormalizedCheckoutContact,
-    requirePhoneNumber: snapshot.requirePhoneNumber,
-    revision: snapshot.revision === null ? null : `${snapshot.revision}`,
-  });
+  return Object.freeze({ schema: snapshot.schema, contact: Object.freeze(contact) as unknown as NormalizedCheckoutContact, requirePhoneNumber: snapshot.requirePhoneNumber, revision: snapshot.revision });
 }

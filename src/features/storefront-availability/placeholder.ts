@@ -72,32 +72,17 @@ export async function loadStorefrontPlaceholderImage(
 }
 
 export async function setStorefrontPlaceholderImage(
-  storage: StorefrontPlaceholderImageStorage,
-  rawInput: unknown,
-  options: SetStorefrontPlaceholderImageOptions = {},
+  storage: StorefrontPlaceholderImageStorage, rawInput: unknown, options: SetStorefrontPlaceholderImageOptions = {},
 ): Promise<SetStorefrontPlaceholderImageResult> {
   const input = rawInput as { image?: unknown } | null;
-  if (
-    !isRecord(input) ||
-    Object.keys(input).join() !== "image"
-  ) {
-    invalidAvailabilityInput("placeholder accepts only image");
-  }
+  if (!isRecord(input) || Object.keys(input).join() !== "image") invalidAvailabilityInput("placeholder accepts only image");
   let image: MediaReference | null;
-  try {
-    image = reference(input.image);
-  } catch (error) {
-    invalidAvailabilityInput(error instanceof Error ? error.message : "Placeholder image is invalid");
-  }
+  try { image = reference(input.image); }
+  catch (error) { invalidAvailabilityInput(error instanceof Error ? error.message : "Placeholder image is invalid"); }
   const current = await loadStorefrontPlaceholderImage(storage);
-  if (JSON.stringify(current.image) === JSON.stringify(image)) {
-    return { changed: false, placeholder: current };
-  }
+  if (JSON.stringify(current.image) === JSON.stringify(image)) return { changed: false, placeholder: current };
   const updated = record(image, (options.now ?? (() => new Date()))().toISOString());
-  try {
-    await storage.put(updated.recordId, updated);
-  } catch {
-    unavailable("placeholder image update failed");
-  }
+  try { await storage.put(updated.recordId, updated); }
+  catch { unavailable("placeholder image update failed"); }
   return { changed: true, placeholder: updated };
 }

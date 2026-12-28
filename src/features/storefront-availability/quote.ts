@@ -41,13 +41,15 @@ async function resolveQuoteLine(
   const line: CatalogQuoteLine = { catalogItemId, name: (parent ?? item).name, unitPrice, fulfillment, ...(variant ? { variant } : {}) };
   // A managed item is never sellable on the Registry (see resolve.ts), so this never runs there.
   if (REGISTRY_BUILD) return { ok: true, line };
-  const management = normalizeStoredStockManagement(item.stockManagement);
-  if (management?.mode !== "managed") return { ok: true, line };
-  if (management.status !== "active") return { ok: false, reason: "inventory-setup" };
-  const config = await loadStoreInventoryConfiguration(storage.configurations);
-  if (!config) return { ok: false, reason: "inventory-unavailable" };
-  const { allowBackorders } = await loadCatalogItemBackorderPolicy(storage.backorderPolicies, item.itemId);
-  return { ok: true, line, inventoryBinding: config.binding, skuId: management.inventorySkuId, allowBackorders };
+  else {
+    const management = normalizeStoredStockManagement(item.stockManagement);
+    if (management?.mode !== "managed") return { ok: true, line };
+    if (management.status !== "active") return { ok: false, reason: "inventory-setup" };
+    const config = await loadStoreInventoryConfiguration(storage.configurations);
+    if (!config) return { ok: false, reason: "inventory-unavailable" };
+    const { allowBackorders } = await loadCatalogItemBackorderPolicy(storage.backorderPolicies, item.itemId);
+    return { ok: true, line, inventoryBinding: config.binding, skuId: management.inventorySkuId, allowBackorders };
+  }
 }
 
 /** Max concurrent lines per batch; with shared config/settings singleflight memos, inflight stays <= 6. */

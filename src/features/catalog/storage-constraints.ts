@@ -18,87 +18,31 @@ const INDEX_NAMES: Record<CatalogUniqueField, string> = {
 // so an operator-supplied identity can never collide with an integrity sentinel.
 const PROBE_PREFIX = "__DK_CAT_PROBE__";
 
-function makeProbe(
-  suffix: string,
-  token: string,
-  commandId: string,
-  skuKey: string,
-): CatalogIntegrityProbeRecord {
-  return {
-    recordKind: "integrity-probe",
-    itemId: `__dk_cat_${suffix}_${token}`,
-    commandId,
-    kind: "integrity-probe",
-    name: "catalog integrity probe",
-    sku: skuKey,
-    skuKey,
-    state: "internal",
-    createdAt: "1970-01-01T00:00:00.000Z",
-  };
-}
+const makeProbe = (suffix: string, token: string, commandId: string, skuKey: string): CatalogIntegrityProbeRecord => ({
+  recordKind: "integrity-probe", itemId: `__dk_cat_${suffix}_${token}`, commandId, kind: "integrity-probe",
+  name: "catalog integrity probe", sku: skuKey, skuKey, state: "internal", createdAt: "1970-01-01T00:00:00.000Z",
+});
 
-function makeProbes(
-  field: CatalogUniqueField,
-): [CatalogIntegrityProbeRecord, CatalogIntegrityProbeRecord] {
-  const token = globalThis.crypto.randomUUID();
-  if (field === "commandId") {
-    const commandId = `${PROBE_PREFIX}:CMD:${token}`;
-    return [
-      makeProbe("cmd-l", token, commandId, `${PROBE_PREFIX}-CMD-L-${token}`),
-      makeProbe("cmd-r", token, commandId, `${PROBE_PREFIX}-CMD-R-${token}`),
-    ];
-  }
-  const skuKey = `${PROBE_PREFIX}-SKU-${token}`;
-  return [
-    makeProbe("sku-l", token, `${PROBE_PREFIX}:SKU:L:${token}`, skuKey),
-    makeProbe("sku-r", token, `${PROBE_PREFIX}:SKU:R:${token}`, skuKey),
-  ];
-}
-
-function errorChain(error: unknown): unknown[] {
-  const chain: unknown[] = [];
-  let current = error;
-  for (let depth = 0; current && depth < 6; depth += 1) {
-    chain.push(current);
-    if (typeof current !== "object" || !("cause" in current)) break;
-    current = (current as { cause?: unknown }).cause;
-  }
-  return chain;
-}
-
-function errorText(error: unknown): string {
-  return errorChain(error)
-    .map((entry) => {
-      if (entry instanceof Error) return entry.message;
-      if (typeof entry === "object" && entry && "message" in entry) {
-        return String((entry as { message?: unknown }).message ?? "");
-      }
-      return String(entry);
-    })
-    .join("\n");
-}
-
-function errorProperties(error: unknown): Array<Record<string, unknown>> {
-  return errorChain(error).filter(
-    (entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null,
-  );
+function makeProbes(field: CatalogUniqueField): [CatalogIntegrityProbeRecord, CatalogIntegrityProbeRecord] {
+  const t = globalThis.crypto.randomUUID(), p = PROBE_PREFIX;
+  return field === "commandId"
+    ? [makeProbe("cmd-l", t, `${p}:CMD:${t}`, `${p}-CMD-L-${t}`), makeProbe("cmd-r", t, `${p}:CMD:${t}`, `${p}-CMD-R-${t}`)]
+    : [makeProbe("sku-l", t, `${p}:SKU:L:${t}`, `${p}-SKU-${t}`), makeProbe("sku-r", t, `${p}:SKU:R:${t}`, `${p}-SKU-${t}`)];
 }
 
 function namesUniqueViolation(error: unknown, names: string[]): boolean {
-  const text = errorText(error);
-  const properties = errorProperties(error);
-  if (!namesIndex(text, properties, names)) return false;
-
-  const hasPostgresCode = properties.some((entry) => String(entry.code ?? "") === "23505");
-  const hasSqliteCode = properties.some((entry) =>
-    ["SQLITE_CONSTRAINT", "SQLITE_CONSTRAINT_UNIQUE"].includes(String(entry.code ?? "")),
+  const chain: unknown[] = [];
+  for (let cur = error; cur && chain.length < 6;) {
+    chain.push(cur);
+    if (typeof cur !== "object" || !("cause" in cur)) break;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  const text = chain.map(e => e instanceof Error ? e.message : typeof e === "object" && e && "message" in e ? String((e as { message?: unknown }).message ?? "") : String(e)).join("\n");
+  const props = chain.filter((e): e is Record<string, unknown> => typeof e === "object" && e !== null);
+  return namesIndex(text, props, names) && (
+    props.some(e => ["23505", "SQLITE_CONSTRAINT", "SQLITE_CONSTRAINT_UNIQUE"].includes(String(e.code ?? ""))) ||
+    /unique constraint failed|duplicate key value violates unique constraint|SQLITE_CONSTRAINT(?:_UNIQUE)?/i.test(text)
   );
-  const namesUniqueFailure =
-    /unique constraint failed/i.test(text) ||
-    /duplicate key value violates unique constraint/i.test(text) ||
-    /SQLITE_CONSTRAINT(?:_UNIQUE)?/i.test(text);
-
-  return hasPostgresCode || hasSqliteCode || namesUniqueFailure;
 }
 
 export function isConfirmedUniqueViolation(

@@ -19,47 +19,17 @@ const MANUAL_AVAILABILITY_STATUSES = new Set<CatalogManualAvailabilityStatus>([
 ]);
 
 function normalizeInput(value: unknown): SetCatalogItemManualAvailabilityInput {
-  if (!isRecord(value)) {
-    invalidCatalogInput("manual availability input must be an object");
-  }
-  const input = value as Record<string, unknown>;
-  if (
-    Object.keys(input).length !== 2 ||
-    typeof input.catalogItemId !== "string" ||
-    input.catalogItemId.trim().length === 0 ||
-    typeof input.status !== "string" ||
-    !MANUAL_AVAILABILITY_STATUSES.has(
-      input.status as CatalogManualAvailabilityStatus,
-    )
-  ) {
+  if (!isRecord(value)) invalidCatalogInput("manual availability input must be an object");
+  if (Object.keys(value).length !== 2 || typeof value.catalogItemId !== "string" || !value.catalogItemId.trim() ||
+      typeof value.status !== "string" || !MANUAL_AVAILABILITY_STATUSES.has(value.status as CatalogManualAvailabilityStatus))
     invalidCatalogInput("manual availability accepts catalogItemId and status only");
-  }
-  return {
-    catalogItemId: input.catalogItemId.trim(),
-    status: input.status as CatalogManualAvailabilityStatus,
-  };
+  return { catalogItemId: value.catalogItemId.trim(), status: value.status as CatalogManualAvailabilityStatus };
 }
 
-function normalizeStoredAvailability(
-  value: CatalogManualAvailabilityRecord | null,
-  catalogItemId: string,
-): CatalogManualAvailabilityRecord {
-  if (value === null) {
-    return {
-      recordKind: "catalog-manual-availability",
-      recordId: catalogItemId,
-      catalogItemId,
-      status: DEFAULT_CATALOG_MANUAL_AVAILABILITY,
-    };
-  }
-  if (
-    value.recordKind !== "catalog-manual-availability" ||
-    value.recordId !== catalogItemId ||
-    value.catalogItemId !== catalogItemId ||
-    !MANUAL_AVAILABILITY_STATUSES.has(value.status)
-  ) {
+function normalizeStoredAvailability(value: CatalogManualAvailabilityRecord | null, catalogItemId: string): CatalogManualAvailabilityRecord {
+  if (!value) return { recordKind: "catalog-manual-availability", recordId: catalogItemId, catalogItemId, status: DEFAULT_CATALOG_MANUAL_AVAILABILITY };
+  if (value.recordKind !== "catalog-manual-availability" || value.recordId !== catalogItemId || value.catalogItemId !== catalogItemId || !MANUAL_AVAILABILITY_STATUSES.has(value.status))
     catalogFail("STORAGE_UNAVAILABLE", "stored manual availability is invalid");
-  }
   return value;
 }
 

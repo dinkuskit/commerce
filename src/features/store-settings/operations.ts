@@ -16,20 +16,13 @@ function storageError(message: string, cause: unknown): StoreSettingsError {
   return new StoreSettingsError("STORAGE_UNAVAILABLE", message, 503, { cause });
 }
 
-export async function loadMerchantStoreSettings(
-  settings: Pick<PluginContext["settings"], "getVersioned">,
-): Promise<VersionedMerchantStoreSettings> {
+export async function loadMerchantStoreSettings(settings: Pick<PluginContext["settings"], "getVersioned">): Promise<VersionedMerchantStoreSettings> {
   let stored;
+  try { stored = await settings.getVersioned<unknown>(MERCHANT_STORE_SETTINGS_KEY); }
+  catch (error) { throw storageError("merchant store settings could not be read", error); }
+  if (!stored) return { settings: DEFAULT_SETTINGS, revision: null };
   try {
-    stored = await settings.getVersioned<unknown>(MERCHANT_STORE_SETTINGS_KEY);
-  } catch (error) {
-    throw storageError("merchant store settings could not be read", error);
-  }
-  if (stored === null) return { settings: DEFAULT_SETTINGS, revision: null };
-  try {
-    if (typeof stored.revision !== "string" || stored.revision.length === 0) {
-      throw new Error("invalid opaque settings revision");
-    }
+    if (typeof stored.revision !== "string" || !stored.revision) throw new Error("invalid opaque settings revision");
     return { settings: normalizeStoredSettings(stored.value), revision: stored.revision };
   } catch (error) {
     if (error instanceof StoreSettingsError) throw error;
@@ -41,26 +34,15 @@ export function assertCurrentMerchantStoreSettings(isCurrent: boolean): asserts 
   if (!isCurrent) throw new StoreSettingsError("CONFLICT", "settings changed elsewhere; reload before retrying");
 }
 
-export async function saveMerchantStoreSettings(
-  settings: SettingsAccess,
-  raw: SaveMerchantStoreSettingsInput,
-): Promise<VersionedMerchantStoreSettings> {
-  if (!isRecord(raw)) {
-    invalidStoreSettings("settings input must be an object");
-  }
-  if (typeof raw.expectedRevision !== "string" && raw.expectedRevision !== null) {
-    invalidStoreSettings("expectedRevision must be an opaque string or null");
-  }
+export async function saveMerchantStoreSettings(settings: SettingsAccess, raw: SaveMerchantStoreSettingsInput): Promise<VersionedMerchantStoreSettings> {
+  if (!isRecord(raw)) invalidStoreSettings("settings input must be an object");
+  if (typeof raw.expectedRevision !== "string" && raw.expectedRevision !== null) invalidStoreSettings("expectedRevision must be an opaque string or null");
   const current = await loadMerchantStoreSettings(settings);
   assertCurrentMerchantStoreSettings(current.revision === raw.expectedRevision);
-  const { expectedRevision: _expectedRevision, ...settingsInput } = raw;
-  const next = normalizeSettingsInput(settingsInput, current.settings);
+  const { expectedRevision, ...settingsInput } = raw, next = normalizeSettingsInput(settingsInput, current.settings);
   let result;
-  try {
-    result = await settings.compareAndSet(MERCHANT_STORE_SETTINGS_KEY, raw.expectedRevision, next);
-  } catch (error) {
-    throw storageError("merchant store settings could not be saved", error);
-  }
+  try { result = await settings.compareAndSet(MERCHANT_STORE_SETTINGS_KEY, expectedRevision, next); }
+  catch (error) { throw storageError("merchant store settings could not be saved", error); }
   assertCurrentMerchantStoreSettings(result.applied);
   return { settings: next, revision: result.revision ?? null };
 }

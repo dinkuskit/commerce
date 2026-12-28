@@ -23,39 +23,21 @@ let generation = 0;
  * success stops further attempts, and a failure is logged without its details and changes nothing.
  */
 export async function ensureBackgroundCheck(ctx: PluginContext, activate = false): Promise<boolean> {
-  // Switching on is a one-off, so it always supersedes tries already in flight and
-  // forgets any earlier registration (even if cron is temporarily absent on this call).
-  if (activate) {
-    generation++;
-    registered = false;
-    retryAt = 0;
-  }
+  if (activate) resetBackgroundCheckForTest();
   const cron = ctx.cron;
-  if (!cron || (!activate && (registered || Date.now() < retryAt))) return registered;
+  if (!cron || !activate && (registered || Date.now() < retryAt)) return registered;
   const attemptGeneration = generation;
   retryAt = activate ? 0 : Date.now() + BACKGROUND_CHECK_RETRY_MS;
-  // Tries can overlap once one hangs past the minute. Any success means the task is there; a late
-  // failure never undoes it.
-  const attempt = register(cron, activate).then(() => {
-    if (attemptGeneration !== generation) return false;
-    registered = true;
-    return true;
-  }, () => {
+  const attempt = register(cron, activate).then(() => attemptGeneration === generation && (registered = true), () => {
     ctx.log.warn(NOT_REGISTERED, { reason: "failed" });
     return false;
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<false>(resolve => {
-    timer = setTimeout(() => {
-      ctx.log.warn(NOT_REGISTERED, { reason: "timeout" });
-      resolve(false);
-    }, BACKGROUND_CHECK_REGISTER_BUDGET_MS);
+    timer = setTimeout(() => { ctx.log.warn(NOT_REGISTERED, { reason: "timeout" }); resolve(false); }, BACKGROUND_CHECK_REGISTER_BUDGET_MS);
   });
-  try {
-    return await Promise.race([attempt, deadline]);
-  } finally {
-    clearTimeout(timer);
-  }
+  try { return await Promise.race([attempt, deadline]); }
+  finally { clearTimeout(timer); }
 }
 
 async function register(cron: NonNullable<PluginContext["cron"]>, activate: boolean): Promise<void> {
