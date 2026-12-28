@@ -59,7 +59,10 @@ for (const release of releases) {
   test(`release preparation uses official CLI on the prebundle and preserves attestation outputs (${release.kind})`, async t => {
     const f = await fixture(t, release.version);
     assert.equal(f.selector, `${release.slug}@${release.version}`);
-    f.run();
+    const output = f.run();
+    assert.match(output, /artifact=backend\.js/);
+    assert.match(output, /internal_budget_remaining_bytes=\d+/);
+    assert.match(output, /registry_capacity_remaining_bytes=\d+/);
     const fields = Object.fromEntries((await readFile(f.output, 'utf8')).trim().split('\n').map(line => {
       const at = line.indexOf('=');
       return [line.slice(0, at), line.slice(at + 1)];
@@ -112,4 +115,15 @@ test('release preparation refuses a prerelease under the stable slug and a stabl
   const release = await fixture(t, stable.version);
   assert.throws(() => release.run(`${beta.slug}@${stable.version}`), /Release selector must match/);
   await assert.rejects(readFile(release.output), { code: 'ENOENT' });
+});
+
+test('release preparation rejects packaged backend.js over the 122,880 B internal target before emitting outputs', async t => {
+  const f = await fixture(t, releases[0].version);
+  const pluginPath = join(f.directory, '.tmp/sandbox-source/src/plugin.ts');
+  const original = await readFile(pluginPath, 'utf8');
+  // Append non-tree-shaken synthetic padding so the packaged backend.js exceeds 122,880 B while remaining under 131,072 B.
+  const padding = `globalThis.__commerceSyntheticPad = "${'x'.repeat(2_000)}";\n`;
+  await writeFile(pluginPath, `${original}\n${padding}`);
+  assert.throws(() => f.run(), /exceeds internal target of 122880 bytes/);
+  await assert.rejects(readFile(f.output), { code: 'ENOENT' });
 });

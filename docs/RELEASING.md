@@ -192,6 +192,20 @@ code and declared access are identical to the stable build; any other
 slug/version pairing is refused. The Registry has no prerelease filter, which
 is why betas publish under their own package.
 
+Both `npm run build:sandbox` (`scripts/check-registry-bundle.mjs`) and
+`scripts/prepare-emdash-release.mjs` enforce the same check on the packaged
+`backend.js`: an internal target of **122,880 bytes (120 KiB)** that keeps an
+**8,192-byte (8 KiB)** emergency reserve below EmDash's **131,072-byte (128 KiB)**
+decompressed per-file ceiling, while preserving EmDash's **262,144-byte** total
+decompressed size and **20-file** bundle limits. `dist/sandbox/plugin.mjs` is
+labeled separately. Using any of the reserve requires an explicit maintainer
+approval bound to the plugin, release, artifact SHA-256, exact extra bytes,
+merchant benefit, alternatives tried, emergency room left, approving maintainer,
+and dated recovery owner; any artifact change requires fresh review, and nothing
+can override the upstream 131,072-byte ceiling. See
+[CONTRIBUTING.md](https://github.com/dinkuskit/.github/blob/main/CONTRIBUTING.md)
+for the shared reserve policy.
+
 ## Publish signal (known upstream issue)
 
 The delegated release service currently ends successful publishes in

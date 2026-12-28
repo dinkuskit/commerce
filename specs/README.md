@@ -5,8 +5,16 @@
 sources and runs both TLC configurations. No processor credentials or live
 services are needed.
 
-- The build checks `dist/sandbox/plugin.mjs` against the Registry's 131,072-byte
-  per-file limit and the packaged `backend.js` against Commerce's own 122,880.
+- The build labels `dist/sandbox/plugin.mjs` separately and enforces the packaged
+  `backend.js` against Commerce's `122,880 B` (120 KiB) internal target, keeping
+  an `8,192 B` (8 KiB) emergency reserve below EmDash's `131,072 B` (128 KiB)
+  decompressed per-file ceiling while preserving the `262,144 B` total and
+  `20`-file Registry limits. Both `scripts/check-registry-bundle.mjs` and
+  `scripts/bench-checkout-experience.mjs` report remaining internal budget and
+  remaining Registry capacity separately. Any temporary reserve use requires a
+  scoped maintainer exception bound to the exact plugin, release, artifact
+  SHA-256, extra bytes, merchant benefit, alternatives tried, emergency room
+  left, and dated recovery owner (never permanent, blanket, or over `131,072 B`).
 - `npm run audit:repo` uses the locked TypeScript compiler for the structural
   checks in `src`, `cli` and `bin`. For a standalone TypeScript scan use
   `ast-grep scan --rule guards/ast-grep-rules.yml src`. These are syntactic

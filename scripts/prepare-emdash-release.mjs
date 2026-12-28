@@ -5,6 +5,7 @@ import { BETA_SLUG_SUFFIX, betaManifest, isPrereleaseVersion } from './beta-rele
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inspectRegistryTarball } from './repo-contract.mjs';
 import { stageRegistryListing } from './stage-registry-listing.mjs';
 
 // Keep official release preparation, but give it Commerce's already audited
@@ -70,16 +71,33 @@ try {
       fields['bundle-file'] !== bundle) {
     throw new Error('Official release preparation returned unexpected metadata');
   }
+  const preparedTarball = join(directory, bundle);
+  const { report } = await inspectRegistryTarball(preparedTarball, {
+    plugin: effectiveManifest.slug,
+    release: effectiveVersion,
+  });
+  if (!report.ok) {
+    throw new Error(`Prepared Registry bundle failed budget validation:\n${report.errors.join('\n')}`);
+  }
   const output = resolve(root, '.emdash-release', basename(bundle));
   await mkdir(resolve(root, '.emdash-release'), { recursive: true });
-  await copyFile(join(directory, bundle), output);
+  await copyFile(preparedTarball, output);
   await writeFile(resolve(root, '.emdash-release/emdash-plugin.jsonc'), `${JSON.stringify(mediaManifest, null, 2)}\n`);
   fields['bundle-file'] = output;
   if (Object.values(fields).some(value => /[\r\n]/.test(value))) throw new Error('Invalid release output');
   if (process.env.GITHUB_OUTPUT) {
     await appendFile(process.env.GITHUB_OUTPUT, Object.entries(fields).map(([key, value]) => `${key}=${value}\n`).join(''));
   }
-  console.log(`Prepared ${selector}: ${output}`);
+  console.log([
+    `Prepared ${selector}: ${output}`,
+    `artifact=${report.artifact}`,
+    `backend_bytes=${report.bytes}`,
+    `internal_budget_remaining_bytes=${report.internalBudgetRemainingBytes}`,
+    `registry_capacity_remaining_bytes=${report.registryCapacityRemainingBytes}`,
+    `bundle_total_bytes=${report.bundleTotalBytes}`,
+    `bundle_file_count=${report.bundleFileCount}`,
+    `backend_sha256=${report.sha256}`,
+  ].join(' '));
 } finally {
   await rm(directory, { recursive: true, force: true });
 }
