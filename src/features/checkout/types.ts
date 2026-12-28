@@ -109,6 +109,10 @@ export const CURRENT_PAYMENT_WINDOW_MAX_SECONDS = 1860;
 export const LEGACY_EXACT_PAYMENT_WINDOW_SECONDS = 1800;
 export const PAYMENTS_CREATE_RETRY_BOUND_HOURS = 23;
 export const PAYMENTS_SAFE_PROVIDER_DELAY_SECONDS = 60;
+/** Minimum remaining coupon lineage window before starting a discounted checkout (1860s max window + 300s reconciliation margin). */
+export const COUPON_MIN_REMAINING_SECONDS = 2160;
+export const LEGACY_ACCEPT_HOSTED_TOKEN_SECONDS = 900;
+export const LEGACY_ACCEPT_HOSTED_DRAIN_MARGIN = 300;
 
 export const CURRENT_PAYMENT_WINDOW = {
   minSeconds: CURRENT_PAYMENT_WINDOW_MIN_SECONDS,
@@ -223,6 +227,58 @@ export type FinancialState = "pending" | "authorized" | "paid" | "partially_refu
 export interface FinancialSummary { state: FinancialState; captured: number; refunded: number; lost: number; review: string[] }
 /** One proven operation as it was recorded. `review` says why it does not match the lock; such an operation never counts. */
 export type FinancialEffect = FinancialEventEvidence & { review?: string };
+export interface CheckoutHostCapabilities {
+  paymentsCancel: boolean;
+  pinnedHolds: boolean;
+  boundForms: boolean;
+  acceptUi: boolean;
+}
+export type CheckoutInstrument = "stripe" | "accept_ui" | "accept_hosted";
+export type CheckoutLifecyclePhase =
+  | "editable"
+  | "preparing"
+  | "open"
+  | "in_flight"
+  | "cancelling"
+  | "releasing"
+  | "released"
+  | "paid";
+export type CheckoutPermittedAction =
+  | "edit_cart"
+  | "start_checkout"
+  | "continue_payment"
+  | "cancel_checkout"
+  | "view_status"
+  | "view_order";
+export interface CheckoutPinnedHolds { couponRef?: string; stockRef?: string }
+export interface CheckoutReleaseCheckpoints { coupon?: boolean; stock?: boolean }
+export interface CheckoutOperationState { key: string; generation: number; leaseAt: number }
+export interface CheckoutPaymentWinner { attemptId: string; orderId: string; captureOpId: string; capturedAt: string }
+export interface PaidTwiceNotice {
+  winnerAttemptId: string;
+  winnerOrderId: string;
+  duplicateAttemptId: string;
+  providerOpId: string;
+  amountMinor: number;
+}
+export interface CheckoutCouponLineageEntry { deadlineAt: number }
+export interface CheckoutCancelReceipt {
+  orderId: string;
+  attemptId: string;
+  lockVersion: number;
+  generation: number;
+  idempotencyKey: string;
+  cartVersion: string | null;
+  phase: CheckoutAttempt["phase"];
+  pendingReleases: readonly ("coupon" | "stock")[];
+}
+export interface GuestCheckoutErrorDetail {
+  attemptId?: string | null;
+  cartVersion?: string | null;
+  earliestVerificationAt?: number;
+  retryGuidance?: string;
+  retryAfterSeconds?: number;
+}
 export interface CheckoutAttempt {
   attemptId: string;
   cart: CartLine[];
@@ -232,7 +288,7 @@ export interface CheckoutAttempt {
   reviewToken?: string;
   payment: PaymentRequest;
   stock?: StockRequest;
-  phase: "reserving" | "paying" | "releasing" | "released" | "paid";
+  phase: "reserving" | "paying" | "cancelling" | "releasing" | "released" | "paid";
   session?: PaymentSession;
   order?: CommerceOrder;
   /** Copied onto the order when payment completes. Not an order number in Inventory. */
@@ -242,11 +298,23 @@ export interface CheckoutAttempt {
   /** The store's mode when this attempt started. Payments is asked about it only while the store is in that mode, and its order records it. Absent means test. */
   paymentMode?: PaymentMode;
   /** Durable canonical reason for releasing; host support or elapsed time is never a reason. */
-  paymentReleaseReason?: "never-started" | "not-created" | "expired-unpaid" | "refunded";
+  paymentReleaseReason?: "never-started" | "not-created" | "expired-unpaid" | "refunded" | "cancelled-unpaid";
   /** The add-ons whose answers priced this checkout (commerce-addons-door-20261124), copied onto its order. */
   addons?: readonly AddonUse[];
   /** Every proven payment operation, keyed by its type, provider ID and amount, and what they add up to (financial.ts). */
-  finance?: FinancialSummary & { effects: Readonly<Record<string, FinancialEffect>> };
+  finance?: FinancialSummary & { effects: Readonly<Record<string, FinancialEffect>>; paidTwiceNotices?: readonly PaidTwiceNotice[] };
+  startKey?: string;
+  instrument?: CheckoutInstrument;
+  inFlight?: true;
+  hold?: string;
+  holdUntil?: number;
+  cancelReq?: true;
+  fenced?: true;
+  banned?: true;
+  op?: CheckoutOperationState;
+  pinnedHolds?: CheckoutPinnedHolds;
+  released?: CheckoutReleaseCheckpoints;
+  endedAt?: number;
 }
 /** One durable aggregate per trusted cart. Preserve past attempts and paid receipts. */
 /**
@@ -257,6 +325,10 @@ export interface CheckoutRecord {
   attempts: CheckoutAttempt[]; cart?: { lines: CartLine[]; key?: string }; cartExpires?: string;
   /** The store's own facts on this cart. A cart write that names none keeps them; `{}` clears them. */
   attributes?: CartAttributes;
+  /** Immutable cart-level payment winner claimed by CAS on first accepted valid capture. */
+  paymentWinner?: CheckoutPaymentWinner;
+  /** Fixed non-sliding coupon lineage deadlines per code epoch. */
+  couponLineage?: Readonly<Record<string, CheckoutCouponLineageEntry>>;
   /**
    * The left cart (store-emails-plugin-20261122): when to look (Unix seconds, indexed) and the shopper's tick. Once left,
    * `leftKey` (`<time> <cartId>`, indexed) orders the courier's `cart.left` news, `leftLink` is the cart link made for it and
@@ -338,15 +410,22 @@ export type GuestCheckoutState =
   | "released-retry";
 
 export type GuestCheckoutErrorCode =
+  | "ALREADY_PAID"
+  | "ATTEMPT_MISMATCH"
+  | "CANCEL_IN_PROGRESS"
   | "CAPABILITY_DENIED"
   | "CHECKOUT_FROZEN"
   | "CHECKOUT_NOT_FOUND"
   | "CONTENTION"
+  | "COUPON_WINDOW_TOO_SHORT"
   | "INVALID_CART"
   | "INVENTORY_UNAVAILABLE"
   | "ORIGIN_DENIED"
+  | "PAYMENT_HELD"
+  | "PAYMENT_IN_FLIGHT"
   | "PAYMENTS_UNAVAILABLE"
   | "PRODUCT_UNAVAILABLE"
+  | "PROVIDER_UNAVAILABLE"
   | "RETRY_REQUIRED"
   | "REVIEWED_CART_MISMATCH"
   | "UNAVAILABLE";
@@ -389,11 +468,17 @@ export interface GuestCheckoutProjection {
   variantSelections?: readonly CheckoutVariantSelectionSnapshot[];
   schema: typeof GUEST_CHECKOUT_PROJECTION_SCHEMA;
   state: GuestCheckoutState;
+  lifecyclePhase: CheckoutLifecyclePhase;
   attemptId: string | null;
   lines: GuestCheckoutLine[];
   total: Money | null;
+  frozenTotal: Money | null;
+  liveEstimateTotal: Money | null;
+  permittedActions: readonly CheckoutPermittedAction[];
   pricing?: GuestCheckoutPricingSummary;
   redirectUrl: string | null;
+  paymentExpiresAt?: number | null;
+  earliestVerificationAt?: number | null;
   order: GuestCheckoutOrderSummary | null;
   retryAfter: string | null;
   unavailable: ({ code: GuestCheckoutErrorCode; message: string }) | null;
@@ -434,6 +519,7 @@ export interface GuestCheckoutHostOptions {
   checkoutSiteUrl?: string;
   paymentBindingRef?: string;
   paymentMode?: PaymentMode;
+  capabilities?: CheckoutHostCapabilities;
   resolvePayments?: CheckoutExecution["resolvePayments"];
   paymentAssociations?: CheckoutPaymentAssociationPort;
   resolveInventory?: CheckoutExecution["resolveInventory"];
@@ -478,8 +564,9 @@ export type GuestCheckoutResult =
       reviewToken?: string;
       /** Only the add-ons door answers this, to the store's own code: what Payments needs to open a session. */
       lock?: import("./host-services.js").CheckoutLock;
+      cancel?: CheckoutCancelReceipt;
     }
   | {
       ok: false;
-      error: { code: GuestCheckoutErrorCode; message: string };
+      error: { code: GuestCheckoutErrorCode; message: string } & GuestCheckoutErrorDetail;
     };

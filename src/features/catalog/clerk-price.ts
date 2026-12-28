@@ -16,21 +16,17 @@ export type ParsedClerkDollar =
 
 export function parseClerkDollar(value: string): ParsedClerkDollar {
   const trimmed = value.trim();
-  if (trimmed.length === 0) return { status: "blank" };
-  const unsigned = trimmed.startsWith("$") ? trimmed.slice(1).trim() : trimmed;
-  const match = AMOUNT_PATTERN.exec(unsigned);
-  if (match === null) return { status: "invalid" };
-  const centsText = match[2] ?? "";
-  const minor =
-    BigInt(match[1] ?? "0") * 100n + BigInt(centsText.padEnd(2, "0") || "0");
+  if (!trimmed) return { status: "blank" };
+  const match = AMOUNT_PATTERN.exec(trimmed.startsWith("$") ? trimmed.slice(1).trim() : trimmed);
+  if (!match) return { status: "invalid" };
+  const minor = BigInt(match[1] ?? "0") * 100n + BigInt((match[2] ?? "").padEnd(2, "0") || "0");
   if (minor > MAX_SAFE_MINOR) return { status: "invalid" };
-  const amount = { currency: COMMERCE_CURRENCY_USD, minor: minor.toString() };
+  const amount = { currency: COMMERCE_CURRENCY_USD, minor: String(minor) };
   parseMinorUnits(amount.minor);
   return { status: "amount", amount };
 }
 
 export function formatClerkDollar(amount: Money): string {
   const minor = parseMinorUnits(amount.minor);
-  const cents = (minor % 100n).toString().padStart(2, "0");
-  return `${(minor / 100n).toString()}.${cents}`;
+  return `${minor / 100n}.${String(minor % 100n).padStart(2, "0")}`;
 }

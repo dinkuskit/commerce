@@ -1,11 +1,11 @@
 import type { PluginContext, StorageCollection } from "emdash";
-import { utcTimestamp } from "../../shared/clock.js";
+import { utcTimestamp, wholeEpochSeconds } from "../../shared/clock.js";
 import { canonical, isRecord } from "../../shared/record.js";
-import { refuse } from "../../shared/refuse.js";
+import { refuseRoute } from "../../shared/refuse.js";
 import type { PaidOrderReceiver } from "../../handoffs/paid-order.js";
 import { readHostProofKeyRing, verifyFinancialEvent, type FinancialEventEvidence } from "./host-proof.js";
 import { accountOf, findLocked } from "./host-services.js";
-import { completeOrder, release } from "./orchestrate.js";
+import { completeOrder, endedRemind, paidOf, release } from "./orchestrate.js";
 import { orderFinance, paidOrderOf } from "./paid-orders.js";
 import { createCheckoutPaymentAssociationPort } from "./storage.js";
 import type { CheckoutAttempt, CheckoutRecord, FinancialEffect, FinancialSummary } from "./types.js";
@@ -28,24 +28,21 @@ export function financialSummary(effects: readonly FinancialEffect[]): Financial
   const review = new Set<string>(), counted = new Map<string, number>();
   for (const { operationType, providerOpId, amountMinor, review: wrong } of effects) {
     const id = operationType + ":" + providerOpId, seen = counted.get(id);
-    // One provider operation has one amount; told two, the smaller is all that is sure.
     if (wrong || seen !== undefined) review.add(wrong ?? "CONFLICTING_REPLAY");
     if (!wrong) counted.set(id, Math.min(seen ?? amountMinor, amountMinor));
   }
-  const of = (type: FinancialEventEvidence["operationType"]) => [...counted].filter(([id]) => id.startsWith(type + ":")).map(([, minor]) => minor);
-  const sum = (minors: number[]) => minors.reduce((total, minor) => total + minor, 0);
+  const by = (t: string) => [...counted].filter(([k]) => k.startsWith(t + ":"));
+  const of = (t: FinancialEventEvidence["operationType"]) => by(t).map(([, m]) => m);
+  const ids = (t: string) => by(t).map(([k]) => k.slice(t.length + 1));
+  const sum = (ms: number[]) => ms.reduce((a, b) => a + b, 0);
   const captures = of("capture"), captured = sum(captures), authorized = of("authorization").length, voids = of("void"), full = sum(of("full_refund")), back = full + sum(of("partial_refund"));
-  const ids = (type: string) => [...counted.keys()].filter(id => id.startsWith(type + ":")).map(id => id.slice(type.length + 1));
-  // Each dispute is one provider ID, so closing one never closes another.
   const opened = ids("dispute_opened"), losses = of("dispute_lost"), closed = [...ids("dispute_won"), ...ids("dispute_lost")];
-  // Authorize.net also voids a captured payment that has not settled, which gives the money back. With an authorization
-  // beside it nothing says which of the two was voided, so the capture stands and the owner looks.
   const refunded = Math.min(captured, back + (authorized ? 0 : sum(voids)));
   if (voids.length && authorized && captured) review.add("VOID_AND_CAPTURE");
   if (back > captured) review.add(captured ? "OVER_REFUND" : "REFUND_BEFORE_CAPTURE");
   if (full && back < captured) review.add("REFUND_MISMATCH");
   if (captures.length > 1) review.add("EXCESS_CAPTURE");
-  if (closed.some((id, index) => !opened.includes(id) || closed.indexOf(id) < index)) review.add("DISPUTE_MISMATCH");
+  if (closed.some((id, i) => !opened.includes(id) || closed.indexOf(id) < i)) review.add("DISPUTE_MISMATCH");
   return { captured, refunded, lost: sum(losses), review: [...review].sort(), state: opened.some(id => !closed.includes(id)) ? "disputed" : losses.length ? "dispute_lost"
     : voids.length && refunded === captured ? "voided" : captured ? refunded === captured ? "refunded" : refunded ? "partially_refunded" : "paid"
       : authorized ? "authorized" : "pending" };
@@ -70,12 +67,12 @@ type Carts = StorageCollection<CheckoutRecord>;
  */
 export async function applyFinancialEvent(ctx: PluginContext, input: unknown, orders?: PaidOrderReceiver) {
   const { evidence, proof, ...extra } = isRecord(input) ? input : {}, ring = await readHostProofKeyRing(ctx.settings);
-  if (!ring || Object.keys(extra).length || !await verifyFinancialEvent(evidence, proof, ring)) throw refuse("BAD_PROOF", "This event is not proven.", 403);
+  if (!ring || Object.keys(extra).length || !await verifyFinancialEvent(evidence, proof, ring)) refuseRoute("BAD_PROOF", "This event is not proven.", 403);
   const event = evidence as FinancialEventEvidence, { orderId } = event, carts = ctx.storage.checkout_carts as Carts;
   const runtime = { carts, paymentAssociations: createCheckoutPaymentAssociationPort(ctx.storage.checkout_payment_associations as never) };
   for (let tries = 0; tries < TRIES; tries++) {
     const found = await findLocked(runtime, orderId);
-    if (!found) throw refuse("LOCK_NOT_FOUND", "No locked order has this ID.", 404);
+    if (!found) refuseRoute("LOCK_NOT_FOUND", "No locked order has this ID.", 404);
     const { cartId, attempt, lockVersion, stored: { version, record } } = found, held = attempt.finance?.effects ?? {};
     const answer = (result: string, { state, captured, refunded, lost, review }: FinancialSummary) => ({ orderId, result, state, captured, refunded, lost, review });
     const wrong = mismatch(event, attempt, lockVersion);
@@ -85,13 +82,24 @@ export async function applyFinancialEvent(ctx: PluginContext, input: unknown, or
       return answer("duplicate", attempt.finance!);
     }
     const effects = { ...held, [key]: { ...event, ...(wrong && { review: wrong }) } }, money = financialSummary(Object.values(effects));
-    const next: CheckoutAttempt = { ...attempt, finance: { ...money, effects } }, paid = record.attempts.find(({ order }) => order);
+    const notices = attempt.finance?.paidTwiceNotices;
+    const next: CheckoutAttempt = { ...attempt, finance: { ...money, effects, ...(notices && { paidTwiceNotices: notices }) } };
+    const paid = paidOf(record), winId = record.paymentWinner?.attemptId ?? paid?.attemptId;
+    let paymentWinner = record.paymentWinner;
     if (money.captured > money.refunded + money.lost) {
-      // A cart makes one order. Money held for another of its checkouts is the owner's to give back.
-      if (!paid) completeOrder({}, next, attempt, attempt.attemptId, Object.values(effects).find(each => each.operationType === "capture" && !each.review)!.providerOpId);
-      else if (paid !== attempt) next.finance!.review = [...money.review, "SECOND_PAYMENT"].sort();
-    } else if (money.captured && attempt.phase === "paying") release(next, "refunded");
-    const after: CheckoutRecord = { ...record, attempts: record.attempts.map(each => each === attempt ? next : each),
+      const opId = Object.values(effects).find(each => each.operationType === "capture" && !each.review)!.providerOpId;
+      if (!winId) {
+        completeOrder({}, next, attempt, attempt.attemptId, opId);
+        paymentWinner = { attemptId: attempt.attemptId, orderId: next.order!.orderId, captureOpId: opId, capturedAt: next.order!.paidAt! };
+      } else if (winId !== attempt.attemptId) {
+        next.finance!.review = [...new Set([...money.review, "SECOND_PAYMENT"])].sort();
+        if (!notices?.some(n => n.providerOpId === event.providerOpId)) {
+          next.finance!.paidTwiceNotices = [...notices ?? [], { winnerAttemptId: winId, winnerOrderId: record.paymentWinner?.orderId ?? paid!.order!.orderId, duplicateAttemptId: attempt.attemptId, providerOpId: event.providerOpId, amountMinor: event.amountMinor }];
+        }
+      }
+    } else if (money.captured && (attempt.phase === "paying" || attempt.phase === "cancelling")) release(next, "refunded", wholeEpochSeconds());
+    const after: CheckoutRecord = { ...record, ...endedRemind(record, next, attempt.phase === "released"), ...(paymentWinner && { paymentWinner }),
+      attempts: record.attempts.map(each => each === attempt ? next : each),
       ...(paid || next.order) && { outboxKey: record.outboxKey ?? `${utcTimestamp()} ${cartId}` } };
     const written = await carts.compareAndSet(cartId, version, after);
     if (!written.applied) continue;
@@ -99,7 +107,7 @@ export async function applyFinancialEvent(ctx: PluginContext, input: unknown, or
     await publish(carts, cartId, written.revision, after, orders).catch(() => {});
     return answer(next.finance!.review.length ? "review" : "applied", next.finance!);
   }
-  throw refuse("BUSY", "This order is busy. Send the event again.", 503);
+  refuseRoute("BUSY", "This order is busy. Send the event again.", 503);
 }
 
 /**

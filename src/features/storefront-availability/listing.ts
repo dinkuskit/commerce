@@ -91,67 +91,25 @@ export async function setOutOfStockListing(
   rawInput: unknown,
   options: SetOutOfStockListingOptions = {},
 ): Promise<SetOutOfStockListingResult> {
-  if (!isRecord(rawInput)) {
-    invalidAvailabilityInput("request body must be an object");
-  }
+  if (!isRecord(rawInput)) invalidAvailabilityInput("request body must be an object");
   const versioned = versionedListingStorage(storage);
-  if (!versioned) {
-    const listing = await loadOutOfStockListing(storage);
-    // offCatalog left out keeps the owner's catalog choice.
-    const { hideOutOfStock, offCatalog = !!listing.offCatalog, ...rest } = rawInput as Record<string, unknown>;
-    if (
-      Object.keys(rest).length ||
-      typeof hideOutOfStock !== "boolean" ||
-      typeof offCatalog !== "boolean"
-    ) {
-      invalidAvailabilityInput("request body has an invalid field");
-    }
-    // A 0.9.0 beta's cart email choice is dropped on the next save, even one that changes nothing else.
-    if (listing.hideOutOfStock === hideOutOfStock && !!listing.offCatalog === offCatalog && !("cartEmail" in listing)) {
-      return { changed: false, listing };
-    }
-    const updated = listingUpdate(hideOutOfStock, offCatalog, (options.now ?? (() => new Date()))());
-    try {
-      await storage.put(updated.recordId, updated);
-    } catch {
-      availabilityUnavailable("out-of-stock listing update failed");
-    }
-    return { changed: true, listing: updated };
-  }
-
-  const { hideOutOfStock, offCatalog: requestedOffCatalog, ...rest } = rawInput as Record<string, unknown>;
-  if (
-    Object.keys(rest).length ||
-    typeof hideOutOfStock !== "boolean" ||
-    (requestedOffCatalog !== undefined && typeof requestedOffCatalog !== "boolean")
-  ) {
+  const { hideOutOfStock, offCatalog: reqOff, ...rest } = rawInput as Record<string, unknown>;
+  if (Object.keys(rest).length || typeof hideOutOfStock !== "boolean" || reqOff !== undefined && typeof reqOff !== "boolean")
     invalidAvailabilityInput("request body has an invalid field");
-  }
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    let row: { value: StorefrontOutOfStockListingRecord | null; revision: string } | null;
-    try {
-      row = await versioned.getVersioned(STOREFRONT_OUT_OF_STOCK_LISTING_RECORD_ID);
-    } catch {
-      availabilityUnavailable("out-of-stock listing lookup failed");
-    }
-    const listing = normalizeStoredListing(row?.value ?? null);
-    // offCatalog left out keeps the owner's catalog choice from this revision.
-    const offCatalog = typeof requestedOffCatalog === "boolean" ? requestedOffCatalog : !!listing.offCatalog;
-    if (listing.hideOutOfStock === hideOutOfStock && !!listing.offCatalog === offCatalog && !("cartEmail" in listing)) {
-      return { changed: false, listing };
-    }
+  const commit = async (listing: StorefrontOutOfStockListingRecord, write: (u: StorefrontOutOfStockListingRecord) => Promise<boolean>): Promise<SetOutOfStockListingResult | null> => {
+    const offCatalog = typeof reqOff === "boolean" ? reqOff : !!listing.offCatalog;
+    if (listing.hideOutOfStock === hideOutOfStock && !!listing.offCatalog === offCatalog && !("cartEmail" in listing)) return { changed: false, listing };
     const updated = listingUpdate(hideOutOfStock, offCatalog, (options.now ?? (() => new Date()))());
-    let applied;
-    try {
-      applied = await versioned.compareAndSet(
-        updated.recordId,
-        row?.revision ?? null,
-        updated,
-      );
-    } catch {
-      availabilityUnavailable("out-of-stock listing update failed");
-    }
-    if (applied.applied) return { changed: true, listing: updated };
+    try { return await write(updated) ? { changed: true, listing: updated } : null; }
+    catch { availabilityUnavailable("out-of-stock listing update failed"); }
+  };
+  if (!versioned) return (await commit(await loadOutOfStockListing(storage), async u => { await storage.put(u.recordId, u); return true; }))!;
+  for (let i = 0; i < 4; i++) {
+    let row: { value: StorefrontOutOfStockListingRecord | null; revision: string } | null;
+    try { row = await versioned.getVersioned(STOREFRONT_OUT_OF_STOCK_LISTING_RECORD_ID); }
+    catch { availabilityUnavailable("out-of-stock listing lookup failed"); }
+    const res = await commit(normalizeStoredListing(row?.value ?? null), async u => (await versioned.compareAndSet(u.recordId, row?.revision ?? null, u)).applied);
+    if (res) return res;
   }
   availabilityUnavailable("out-of-stock listing update lost to a concurrent write");
 }

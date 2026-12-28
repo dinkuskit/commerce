@@ -54,42 +54,15 @@ function normalizeOptionalText(raw: unknown, label: string, max = 256): string |
  * Normalize optional identifier fields from a write body.
  * Explicit null/empty clears a field; omitted keys leave existing values alone when merging.
  */
-export function normalizeIdentifierPatch(raw: unknown): {
-  gtin?: string | null;
-  mpn?: string | null;
-  brand?: string | null;
-} {
-  if (!isRecord(raw)) {
-    invalidCatalogInput("identifiers input must be an object");
-  }
-  const input = raw as Record<string, unknown>;
-  const allowed = new Set(["gtin", "mpn", "brand"]);
-  for (const key of Object.keys(input)) {
-    if (!allowed.has(key)) {
-      invalidCatalogInput(`unknown identifier field: ${key}`);
-    }
-  }
+export function normalizeIdentifierPatch(raw: unknown): { gtin?: string | null; mpn?: string | null; brand?: string | null } {
+  if (!isRecord(raw)) invalidCatalogInput("identifiers input must be an object");
+  const keys = Object.keys(raw);
+  for (const key of keys) if (key !== "gtin" && key !== "mpn" && key !== "brand") invalidCatalogInput(`unknown identifier field: ${key}`);
+  if (!keys.length) invalidCatalogInput("identifiers requires at least one of gtin, mpn, brand");
   const patch: { gtin?: string | null; mpn?: string | null; brand?: string | null } = {};
-  if ("gtin" in input) {
-    patch.gtin =
-      input.gtin === null || input.gtin === ""
-        ? null
-        : normalizeGtin(input.gtin);
-  }
-  if ("mpn" in input) {
-    patch.mpn =
-      input.mpn === null || input.mpn === ""
-        ? null
-        : (normalizeOptionalText(input.mpn, "mpn") ?? null);
-  }
-  if ("brand" in input) {
-    patch.brand =
-      input.brand === null || input.brand === ""
-        ? null
-        : (normalizeOptionalText(input.brand, "brand") ?? null);
-  }
-  if (!Object.keys(patch).length) {
-    invalidCatalogInput("identifiers requires at least one of gtin, mpn, brand");
+  for (const key of keys as ("gtin" | "mpn" | "brand")[]) {
+    const v = raw[key];
+    patch[key] = v === null || v === "" ? null : key === "gtin" ? normalizeGtin(v) : (normalizeOptionalText(v, key) ?? null);
   }
   return patch;
 }

@@ -53,109 +53,51 @@ function sameCommandPayload(
   );
 }
 
-async function findCommand(
-  storage: CatalogStorage,
-  commandId: string,
-): Promise<CatalogItemRecord | null> {
+async function findCommand(storage: CatalogStorage, commandId: string): Promise<CatalogItemRecord | null> {
   const result = await catalogStorage(() => storage.query({ where: { commandId }, limit: 2 }), "catalog command lookup failed");
-
-  const items = result.items
-    .map(({ data }) => data)
-    .filter((record): record is CatalogItemRecord => record.recordKind === "catalog-item")
-    .map((record) => ({
-      ...record,
-      creationIntent: record.creationIntent ?? { manageStock: false },
-      stockManagement:
-        record.stockManagement === undefined
-          ? createInitialStockManagement(false)
-          : normalizeStoredStockManagement(record.stockManagement),
-    }));
-  if (items.length > 1) {
-    catalogFail("STORAGE_CONSTRAINTS_UNAVAILABLE", "catalog command uniqueness untrustworthy");
-  }
+  const items = result.items.map(({ data }) => data).filter((r): r is CatalogItemRecord => r.recordKind === "catalog-item").map(r => ({
+    ...r, creationIntent: r.creationIntent ?? { manageStock: false },
+    stockManagement: r.stockManagement === undefined ? createInitialStockManagement(false) : normalizeStoredStockManagement(r.stockManagement),
+  }));
+  if (items.length > 1) catalogFail("STORAGE_CONSTRAINTS_UNAVAILABLE", "catalog command uniqueness untrustworthy");
   return items[0] ?? null;
 }
 
-function resolveExistingCommand(
-  existing: CatalogItemRecord,
-  input: NormalizedCreateCatalogItemInput,
-  options: CreateCatalogItemOptions,
-): CreateCatalogItemResult {
-  if (JSON.stringify([existing.variantProductId, existing.variantSelections, existing.variantFulfillment]) !==
-      JSON.stringify([options.variantMember?.productId, options.variantMember?.selections, options.variantMember?.fulfillment])) {
+function resolveExistingCommand(existing: CatalogItemRecord, input: NormalizedCreateCatalogItemInput, options: CreateCatalogItemOptions): CreateCatalogItemResult {
+  const vm = options.variantMember;
+  if (JSON.stringify([existing.variantProductId, existing.variantSelections, existing.variantFulfillment]) !== JSON.stringify([vm?.productId, vm?.selections, vm?.fulfillment]))
     catalogFail("COMMAND_CONFLICT", "commandId belongs to another member");
-  }
-  if (!sameCommandPayload(existing, input)) {
-    catalogFail("COMMAND_CONFLICT", "commandId used with other input");
-  }
+  if (!sameCommandPayload(existing, input)) catalogFail("COMMAND_CONFLICT", "commandId used with other input");
   return { created: false, item: existing };
 }
 
-export async function createCatalogItem(
-  storage: CatalogStorage,
-  rawInput: unknown,
-  options: CreateCatalogItemOptions = {},
-): Promise<CreateCatalogItemResult> {
+export async function createCatalogItem(storage: CatalogStorage, rawInput: unknown, options: CreateCatalogItemOptions = {}): Promise<CreateCatalogItemResult> {
   const input = normalizeCreateCatalogItemInput(rawInput);
   if (!options.proven) await assertCatalogStorageConstraints(storage, options.collection, options.pluginId);
-
   const existing = await findCommand(storage, input.commandId);
   if (existing) return resolveExistingCommand(existing, input, options);
-
-  // What was asked for, kept on the item and, for a product with options, on its variant record.
-  const asked = { kind: input.kind, name: input.name, sku: input.sku, skuKey: input.skuKey };
+  const asked = { kind: input.kind, name: input.name, sku: input.sku, skuKey: input.skuKey }, vm = options.variantMember;
+  const itemId = (options.createId ?? (() => globalThis.crypto.randomUUID()))();
   const item: CatalogItemRecord = {
-    recordKind: "catalog-item",
-    itemId: (options.createId ?? (() => globalThis.crypto.randomUUID()))(),
-    ...input,
-    state: "draft",
-    ...options.offSale && { offSale: true },
+    recordKind: "catalog-item", itemId, ...input, state: "draft", ...options.offSale && { offSale: true },
     createdAt: (options.now ?? (() => new Date()))().toISOString(),
-    ...(options.variantMember ? {
-      variantProductId: options.variantMember.productId,
-      variantSelections: options.variantMember.selections,
-      variantFulfillment: options.variantMember.fulfillment,
-    } : {}),
-    creationPayload: {
-      ...asked,
-      manageStock: input.creationIntent.manageStock,
-      ...(input.fulfillment === undefined ? {} : { fulfillment: input.fulfillment }),
-    } satisfies CatalogCreationPayload,
+    ...vm && { variantProductId: vm.productId, variantSelections: vm.selections, variantFulfillment: vm.fulfillment },
+    creationPayload: { ...asked, manageStock: input.creationIntent.manageStock, ...input.fulfillment !== undefined && { fulfillment: input.fulfillment } },
+    ...input.fulfillment !== undefined && !vm && { variantProduct: {
+      creationPayload: JSON.stringify({ commandId: input.commandId, fulfillment: input.fulfillment, ...asked }),
+      schema: "dinkuskit.commerce.product-variants/v1", productId: itemId, revision: 0, defaultMemberId: itemId,
+      options: [], members: [{ catalogItemId: itemId, selections: [], fulfillment: input.fulfillment }],
+    } },
   };
-  if (input.fulfillment !== undefined && !options.variantMember) {
-    item.variantProduct = {
-      creationPayload: JSON.stringify({
-        commandId: input.commandId,
-        fulfillment: input.fulfillment,
-        ...asked,
-      }),
-      schema: "dinkuskit.commerce.product-variants/v1",
-      productId: item.itemId,
-      revision: 0,
-      defaultMemberId: item.itemId,
-      options: [],
-      members: [{
-        catalogItemId: item.itemId,
-        selections: [],
-        fulfillment: input.fulfillment,
-      }],
-    } satisfies CatalogVariantProduct;
-  }
-
   try {
-    await storage.put(item.itemId, item);
+    await storage.put(itemId, item);
     return { created: true, item };
   } catch (error) {
     const uniqueField = await findUniqueViolation(error, options.collection, options.pluginId);
-    if (!uniqueField) {
-      catalogFail("STORAGE_UNAVAILABLE", "catalog item create failed", { cause: error });
-    }
-
-    const concurrentCommand = await findCommand(storage, input.commandId);
-    if (concurrentCommand) return resolveExistingCommand(concurrentCommand, input, options);
-    if (uniqueField === "skuKey") {
-      catalogFail("SKU_CONFLICT", "sku is already assigned to another catalog item");
-    }
+    if (!uniqueField) catalogFail("STORAGE_UNAVAILABLE", "catalog item create failed", { cause: error });
+    const concurrent = await findCommand(storage, input.commandId);
+    if (concurrent) return resolveExistingCommand(concurrent, input, options);
+    if (uniqueField === "skuKey") catalogFail("SKU_CONFLICT", "sku is already assigned to another catalog item");
     catalogFail("STORAGE_CONSTRAINTS_UNAVAILABLE", "catalog command conflict unresolved", { cause: error });
   }
 }

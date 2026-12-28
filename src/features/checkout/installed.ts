@@ -9,6 +9,7 @@ import { trustedOrigin } from "./capability.js";
 import { clearExpiredCarts } from "./storage.js";
 import { CART_EMAIL_STOPS, remindCarts } from "./remind.js";
 import {
+  cancelGuestCheckout,
   guestCheckoutFailure,
   prepareGuestCheckout,
   startGuestCheckout,
@@ -55,6 +56,8 @@ export interface InstalledCheckoutHandlers {
   prepare(route: InstalledGuestCheckoutRequest, ctx: PluginContext): Promise<GuestCheckoutResult>;
   /** `door`: the add-ons door, which alone takes add-on answers (commerce-addons-door-20261124) and answers with the lock. */
   start(route: InstalledGuestCheckoutRequest, ctx: PluginContext, door?: boolean): Promise<GuestCheckoutResult>;
+  /** Explicit shopper-initiated supersede/cancel door, store-only. */
+  cancel(route: InstalledGuestCheckoutRequest, ctx: PluginContext): Promise<GuestCheckoutResult>;
   cart(route: InstalledGuestCheckoutRequest, ctx: PluginContext): Promise<GuestCheckoutResult>;
   readiness(route: InstalledGuestCheckoutRequest, ctx: PluginContext): Promise<CheckoutReadinessResponse>;
   /** The host seam's session door: attaches what Payments opened, or its unpaid end. Refusals throw. */
@@ -69,37 +72,21 @@ export interface InstalledCheckoutHandlers {
 /** Binds Orders' receiving side from the installation's own storage. */
 export type InstalledPaidOrders = (ctx: PluginContext) => PaidOrderReceiver | undefined;
 
-const collectionMethods = {
+const METHODS: Record<string, string[]> = {
   carts: ["getVersioned", "compareAndSet"],
   capabilities: ["compareAndSet", "get", "getVersioned"],
-  catalogItems: ["get"],
-  prices: ["get"],
-  backorderPolicies: ["get"],
-  manualAvailability: ["get"],
   configurations: ["query"],
-  settings: ["get"],
-  listing: ["get"],
   paymentAssociations: ["get", "compareAndSet"],
-} as const;
-
+};
 
 function installedStorage(ctx: InstalledContext): InstalledStorage {
-  if (!isObject(ctx.plugin) ||
-      !isCommerceInstallationId(ctx.plugin.id) ||
+  if (!isObject(ctx.plugin) || !isCommerceInstallationId(ctx.plugin.id) ||
       typeof ctx.plugin.version !== "string" || !ctx.plugin.version.trim() ||
-      !isObject(ctx.storage) ||
-      !isObject(ctx.site) ||
-      typeof ctx.site.url !== "string") {
-    checkoutUnavailable();
-  }
-
+      !isObject(ctx.storage) || !isObject(ctx.site) || typeof ctx.site.url !== "string") checkoutUnavailable();
   const storage = ctx.storage as InstalledStorage;
-  for (const [name, methods] of Object.entries(collectionMethods)) {
-    const collection = storage[SANDBOX_GUEST_CHECKOUT_STORAGE[name as keyof typeof collectionMethods]];
-    if (!isObject(collection) ||
-        methods.some(method => typeof collection[method] !== "function")) {
-      checkoutUnavailable();
-    }
+  for (const [name, key] of Object.entries(SANDBOX_GUEST_CHECKOUT_STORAGE)) {
+    const col = storage[key];
+    if (!isObject(col) || (METHODS[name] ?? ["get"]).some(m => typeof col[m] !== "function")) checkoutUnavailable();
   }
   return storage;
 }
@@ -109,25 +96,11 @@ function siteOrigin(ctx: InstalledContext) {
 }
 
 function runtimeFor(ctx: PluginContext, services: InstalledCheckoutServices, paidOrders?: InstalledPaidOrders) {
-  const storage = installedStorage(ctx);
-  const origin = siteOrigin(ctx);
-  const host = Object.freeze({
-    ...services.host,
-    loadCheckoutContactRequirements: () =>
-      loadCheckoutContactRequirements(ctx.settings),
-  });
-  const resolved = resolveTrustedSiteOrigin({
-    constructorSiteUrl: host.siteUrl,
-    runtimeSiteUrl: origin,
-    topLevelSiteUrl: host.topLevelSiteUrl,
-    checkoutSiteUrl: host.checkoutSiteUrl,
-  });
+  const storage = installedStorage(ctx), origin = siteOrigin(ctx);
+  const host = Object.freeze({ ...services.host, loadCheckoutContactRequirements: () => loadCheckoutContactRequirements(ctx.settings) });
+  const resolved = resolveTrustedSiteOrigin({ constructorSiteUrl: host.siteUrl, runtimeSiteUrl: origin, topLevelSiteUrl: host.topLevelSiteUrl, checkoutSiteUrl: host.checkoutSiteUrl });
   if (!resolved.ok || resolved.origin !== origin) checkoutUnavailable();
-  return bindGuestCheckoutRuntime(storage, SANDBOX_GUEST_CHECKOUT_STORAGE, {
-    runtimeSiteUrl: origin,
-    host,
-    paidOrders: paidOrders?.(ctx),
-  });
+  return bindGuestCheckoutRuntime(storage, SANDBOX_GUEST_CHECKOUT_STORAGE, { runtimeSiteUrl: origin, host, paidOrders: paidOrders?.(ctx) });
 }
 
 /**
@@ -181,6 +154,7 @@ export function createInstalledCheckoutHandlers(
       const lock = door && result.ok && result.checkout.attemptId && !result.checkout.order ? await lockedCheckout(runtime, result.checkout.attemptId) : undefined;
       return lock ? { ...result, lock } : result;
     }),
+    cancel: (route, ctx) => guest(route, ctx, runtime => cancelGuestCheckout(runtime, route.input, route.request.headers)),
     cart: (route, ctx) => guest(route, ctx, runtime => cartGuestCheckout(runtime, route.input, route.request.headers, ctx.storage[CART_EMAIL_STOPS] as never)),
     readiness,
     session: async (input, ctx) => attachCheckoutSession(runtimeFor(ctx, await resolveServices(ctx), paidOrders), input),

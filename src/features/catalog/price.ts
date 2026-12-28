@@ -127,22 +127,10 @@ export async function loadCatalogItemPrice(
   return readPrice(storage, catalogItemId, catalog);
 }
 
-export async function resolveCatalogItemPrice(
-  storage: CatalogPriceStorage,
-  catalogItemId: string,
-  catalog: CatalogReader,
-): Promise<CatalogItemPriceResolution> {
-  const id = requireCatalogItemId(catalogItemId);
-  const price = await readPrice(storage, id, catalog);
-  return price === null
-    ? { catalogItemId: id, listable: false }
-    : {
-        catalogItemId: id,
-        listable: true,
-        regular: price.regular,
-        ...(price.sale ? { sale: price.sale } : {}),
-        customerPays: price.sale ?? price.regular,
-      };
+export async function resolveCatalogItemPrice(storage: CatalogPriceStorage, catalogItemId: string, catalog: CatalogReader): Promise<CatalogItemPriceResolution> {
+  const id = requireCatalogItemId(catalogItemId), price = await readPrice(storage, id, catalog);
+  return price ? { catalogItemId: id, listable: true, regular: price.regular, ...price.sale && { sale: price.sale }, customerPays: price.sale ?? price.regular }
+    : { catalogItemId: id, listable: false };
 }
 
 export async function commitCatalogItemPrice(

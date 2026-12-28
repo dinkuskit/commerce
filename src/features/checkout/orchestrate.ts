@@ -4,12 +4,13 @@ import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { sha256Hex } from "../../shared/secret.js";
 import { normalizeMoney, parseMinorUnits, type Money } from "../catalog/kernel/index.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
+import { checkoutConflict } from "./errors.js";
 import { createCurrentPaymentRequest, providerSessionWindowIsValid } from "./payment-window.js";
 import { composeCheckoutPricing, taxAddress } from "./pricing.js";
 import { handOffPaidOrder, type PaidOrderHandoffResult } from "./paid-orders.js";
 import { cut, lineOptions } from "../../shared/line-text.js";
-import { CHECKOUT_PRICING_SCHEMA, CHECKOUT_VARIANT_SELECTION_SCHEMA } from "./types.js";
-import type { AddonAnswer, AddonUse, CartLine, CheckoutAttempt, CheckoutExecution, CheckoutPaymentAssociation, CheckoutRecord, CheckoutLine, CheckoutVariantSelectionSnapshot, PaymentOutcome, PaymentSession, StockRequest, TrustedShippingConfiguration } from "./types.js";
+import { CHECKOUT_PRICING_SCHEMA, CHECKOUT_VARIANT_SELECTION_SCHEMA, COUPON_MIN_REMAINING_SECONDS } from "./types.js";
+import type { AddonAnswer, AddonUse, CartLine, CheckoutAttempt, CheckoutCouponLineageEntry, CheckoutExecution, CheckoutInstrument, CheckoutPaymentAssociation, CheckoutPaymentWinner, CheckoutPinnedHolds, CheckoutRecord, CheckoutLine, CheckoutVariantSelectionSnapshot, PaymentOutcome, PaymentSession, StockRequest, TrustedShippingConfiguration } from "./types.js";
 import {
   captureCheckoutContact,
   CheckoutContactError,
@@ -32,60 +33,39 @@ export type ReviewedCartShipping = Pick<TrustedShippingConfiguration, "mode" | "
   revision?: number;
 };
 
-const moneyMinor = (money: Money | undefined) =>
-  money?.currency === "USD" && typeof money.minor === "string" && UNIT_MINOR_PATTERN.test(money.minor) ? money.minor : "invalid";
+const moneyMinor = (m?: Money) => m?.currency === "USD" && typeof m.minor === "string" && UNIT_MINOR_PATTERN.test(m.minor) ? m.minor : "invalid";
 
-function canonicalShipping(shipping: ReviewedCartShipping): string {
-  const id = typeof shipping.configurationId === "string" && shipping.configurationId.trim() ? shipping.configurationId.trim() : null;
-  const rev = typeof shipping.revision === "number" && Number.isSafeInteger(shipping.revision) ? shipping.revision : null;
-  const amount = shipping.amount === undefined ? (shipping.mode === "free" ? "0" : null) : moneyMinor(shipping.amount);
-  const freeOver = shipping.freeOver === undefined ? null : moneyMinor(shipping.freeOver);
-  return JSON.stringify([id, rev, shipping.mode, amount, freeOver]);
+function canonicalShipping(s: ReviewedCartShipping): string {
+  const id = typeof s.configurationId === "string" && s.configurationId.trim() || null;
+  const rev = typeof s.revision === "number" && Number.isSafeInteger(s.revision) ? s.revision : null;
+  return JSON.stringify([id, rev, s.mode, s.amount === undefined ? (s.mode === "free" ? "0" : null) : moneyMinor(s.amount), s.freeOver === undefined ? null : moneyMinor(s.freeOver)]);
 }
 
 export async function computeReviewedCartToken(
-  version: string | number | null,
-  lines: readonly ReviewedCartLine[],
-  unitMinors: readonly (string | undefined)[],
-  shipping?: ReviewedCartShipping | null,
+  version: string | number | null, lines: readonly ReviewedCartLine[], unitMinors: readonly (string | undefined)[], shipping?: ReviewedCartShipping | null,
 ): Promise<string> {
-  const sorted = lines
-    .map((line, index) => ({ line, unit: unitMinors[index] }))
-    .sort((a, b) => (a.line.catalogItemId < b.line.catalogItemId ? -1 : a.line.catalogItemId > b.line.catalogItemId ? 1 : 0));
-  let subtotal = 0n;
-  let priced = true;
-  const parts: string[] = [];
-  for (const { line, unit: rawUnit } of sorted) {
-    const unit = typeof rawUnit === "string" && UNIT_MINOR_PATTERN.test(rawUnit) ? rawUnit : "unpriced";
-    if (unit === "unpriced") priced = false;
-    else subtotal += BigInt(unit) * BigInt(line.quantity);
-    parts.push(`${line.catalogItemId}:${line.quantity}:${unit}`);
-  }
-  const body = `${version ?? "null"}|USD|${parts.join("|")}|${priced ? subtotal.toString() : "unpriced"}`;
-  const canonical = shipping ? `v3|${body}|ship:${canonicalShipping(shipping)}` : `v2|${body}`;
-  return `review:${await sha256Hex(canonical)}:${lines.length}`;
+  const sorted = lines.map((line, i) => ({ line, unit: unitMinors[i] })).sort((a, b) => a.line.catalogItemId < b.line.catalogItemId ? -1 : a.line.catalogItemId > b.line.catalogItemId ? 1 : 0);
+  let subtotal = 0n, priced = true;
+  const parts = sorted.map(({ line, unit: r }) => {
+    const unit = typeof r === "string" && UNIT_MINOR_PATTERN.test(r) ? r : "unpriced";
+    if (unit === "unpriced") priced = false; else subtotal += BigInt(unit) * BigInt(line.quantity);
+    return `${line.catalogItemId}:${line.quantity}:${unit}`;
+  });
+  const body = `${version ?? "null"}|USD|${parts.join("|")}|${priced ? subtotal : "unpriced"}`;
+  return `review:${await sha256Hex(shipping ? `v3|${body}|ship:${canonicalShipping(shipping)}` : `v2|${body}`)}:${lines.length}`;
 }
 
 /** Reviewed-cart token matching an active unpaid attempt's frozen terms at the current cart version. */
-export async function activeAttemptReviewToken(
-  version: string | number | null,
-  attempt: CheckoutAttempt,
-  pricing?: CheckoutExecution["pricing"],
-): Promise<string> {
-  const frozenShip = attempt.payment.pricing?.shipping;
+export async function activeAttemptReviewToken(version: string | number | null, attempt: CheckoutAttempt, pricing?: CheckoutExecution["pricing"]): Promise<string> {
+  const fs = attempt.payment.pricing?.shipping;
   let shipping: ReviewedCartShipping | undefined;
-  if (frozenShip && frozenShip.configurationId !== "not-shipped") {
-    const currentShip = pricing ? await pricing.resolveShippingConfiguration() : null;
-    shipping = currentShip &&
-      currentShip.configurationId.trim() === frozenShip.configurationId &&
-      currentShip.revision === frozenShip.revision &&
-      (currentShip.mode === frozenShip.mode
-        ? frozenShip.mode !== "flat" || frozenShip.charge.minor === currentShip.amount?.minor
-        : frozenShip.mode === "free" && frozenShip.charge.minor === "0" && Boolean(currentShip.freeOver || attempt.addons?.length))
-      ? currentShip
-      : { configurationId: frozenShip.configurationId, revision: frozenShip.revision, mode: frozenShip.mode, ...(frozenShip.mode === "flat" ? { amount: frozenShip.charge } : {}) };
+  if (fs && fs.configurationId !== "not-shipped") {
+    const cs = pricing ? await pricing.resolveShippingConfiguration() : null;
+    shipping = cs && cs.configurationId.trim() === fs.configurationId && cs.revision === fs.revision &&
+      (cs.mode === fs.mode ? fs.mode !== "flat" || fs.charge.minor === cs.amount?.minor : fs.mode === "free" && fs.charge.minor === "0" && Boolean(cs.freeOver || attempt.addons?.length))
+      ? cs : { configurationId: fs.configurationId, revision: fs.revision, mode: fs.mode, ...fs.mode === "flat" && { amount: fs.charge } };
   }
-  return computeReviewedCartToken(version, attempt.payment.lines, attempt.payment.lines.map(line => line.unitPrice.minor), shipping);
+  return computeReviewedCartToken(version, attempt.payment.lines, attempt.payment.lines.map(l => l.unitPrice.minor), shipping);
 }
 
 const QUOTE_FAILURES = {
@@ -130,31 +110,23 @@ async function freeze(
   if (!quote.ok) fail(QUOTE_FAILURES[quote.reason]!);
   const shipsGoods = quote.lines.some(line => line.fulfillment === "physical");
   let resolvedShipping: TrustedShippingConfiguration | undefined;
-  let reviewedToken: string | undefined;
-  if (reviewToken !== undefined) {
-    if (shipsGoods && e.pricing) {
-      const config = await e.pricing.resolveShippingConfiguration();
-      if (!config) fail("Pricing configuration unavailable");
-      resolvedShipping = structuredClone(config);
-    }
-    reviewedToken = await computeReviewedCartToken(
-      cartVersion ?? null,
-      cart,
-      quote.lines.map(quoted => quoted.unitPrice?.minor),
-      resolvedShipping,
-    );
-    if (reviewToken !== reviewedToken) fail("Reviewed cart mismatch");
+  if (shipsGoods && e.pricing) {
+    const config = await e.pricing.resolveShippingConfiguration();
+    if (!config) fail("Pricing configuration unavailable");
+    resolvedShipping = structuredClone(config);
   }
+  const reviewedToken = await computeReviewedCartToken(
+    cartVersion ?? null, cart, quote.lines.map(q => q.unitPrice?.minor), resolvedShipping,
+  );
+  if (reviewToken !== undefined && reviewToken !== reviewedToken) fail("Reviewed cart mismatch");
   const contactSnapshot = await captureCheckoutContact(rawContact, e.loadCheckoutContactRequirements, shipsGoods);
   for (const [index, quoted] of quote.lines.entries()) {
     const line = cart[index];
     const { variant } = quoted;
     if (variant) selections.push({ schema: CHECKOUT_VARIANT_SELECTION_SCHEMA, productId: variant.productId,
       catalogItemId: line.catalogItemId, selections: variant.selections, fulfillment: variant.fulfillment });
-    // Payments shows the choices under the name on Stripe's page, the same text as the order page.
     const options = cut(lineOptions({ variantSelections: selections }, line.catalogItemId));
     lines.push({ ...line, name: quoted.name, unitPrice: quoted.unitPrice, ...(options ? { options } : {}) });
-    // Catalog quotes stock only for a managed item, which the Registry build never has.
     if (!REGISTRY_BUILD && quoted.stock) {
       stock ??= { operationId: attemptId, binding: quote.inventory!, requirements: [] };
       const existing = stock.requirements.find(r => r.skuId === quoted.stock!.skuId);
@@ -166,34 +138,16 @@ async function freeze(
     }
   }
   const { delivery, billing } = contactSnapshot.contact;
-  if (!resolvedShipping && shipsGoods && e.pricing) {
-    const config = await e.pricing.resolveShippingConfiguration();
-    if (!config) fail("Pricing configuration unavailable");
-    resolvedShipping = structuredClone(config);
-  }
   const pricing = e.pricing ? await composeCheckoutPricing(lines, e, shipsGoods, addons, taxAddress(delivery ?? billing), resolvedShipping)
     : addons ? fail("Pricing composition is unavailable") : undefined;
-  reviewedToken ??= await computeReviewedCartToken(
-    cartVersion ?? null,
-    cart,
-    quote.lines.map(quoted => quoted.unitPrice?.minor),
-    resolvedShipping,
-  );
-  const minor = lines.reduce((sum, line) => sum + parseMinorUnits(line.unitPrice.minor) * BigInt(line.quantity), 0n).toString();
+  const minor = lines.reduce((sum, l) => sum + parseMinorUnits(l.unitPrice.minor) * BigInt(l.quantity), 0n).toString();
   const total = pricing?.finalTotal ?? normalizeMoney({ currency: "USD", minor });
   return {
-    attemptId,
-    cart,
-    contactSnapshot,
-    reviewToken: reviewedToken,
-    ...(e.paymentMode ? { paymentMode: e.paymentMode } : {}),
-    ...(selections.length ? { variantSelections: selections } : {}),
-    payment: createCurrentPaymentRequest({
-    attemptId, bindingRef: e.paymentBindingRef, lines, total,
-    ...(pricing ? { pricing } : {}),
-    }),
-    ...(stock ? { stock } : {}),
-    ...(addons ? { addons: addons.map(({ from, ref, codes }) => ({ from, ref, codes })) } : {}),
+    attemptId, cart, contactSnapshot, reviewToken: reviewedToken,
+    ...e.paymentMode && { paymentMode: e.paymentMode },
+    ...selections.length && { variantSelections: selections },
+    payment: createCurrentPaymentRequest({ attemptId, bindingRef: e.paymentBindingRef, lines, total, ...pricing && { pricing } }),
+    ...stock && { stock }, ...addons && { addons: addons.map(({ from, ref, codes }) => ({ from, ref, codes })) },
     phase: "reserving",
   };
 }
@@ -213,20 +167,32 @@ const RATE = (value: unknown) => typeof value === "string" && /^\d{1,6}$/.test(v
  * courier's 8 KB beside the largest address. Anything malformed, including what makes a check throw, leaves checkout unavailable.
  */
 function addonAnswers(list: AddonAnswer[]): AddonAnswer[] {
-  if (!list.length || list.length > 4 || new Set(list.map(answer => answer.from)).size < list.length ||
-    !list.every(answer => /^(codes,)?from,lines(,ref)?(,ship)?(,shipRate,to)?$/.test(sortedKeys(answer)) && TEXT(answer.from, 64) &&
-      (answer.ref === undefined || TEXT(answer.ref, 200)) && (answer.ship ?? "free") === "free" && (answer.to === undefined || RATE(answer.shipRate)) &&
-      (answer.codes ?? []).length <= 6 && (answer.codes ?? []).every(code => TEXT(code, 64)) && answer.lines.length <= 100 &&
-      answer.lines.every(line => sortedKeys(line) === (answer.to === undefined ? "item,off,price,qty" : "item,off,price,qty,rate") &&
-        TEXT(line.item, 200) && CENTS(line.price) && CENTS(line.off) && (answer.to === undefined || RATE(line.rate)))) ||
-    JSON.stringify(list.map(answer => [answer.from, answer.ref, answer.codes])).length > 1500) {
-    fail("Invalid add-on answer");
-  }
+  if (!list.length || list.length > 4 || new Set(list.map(a => a.from)).size < list.length ||
+    !list.every(a => {
+      const tx = a.to !== undefined;
+      return /^(codes,)?from,lines(,ref)?(,ship)?(,shipRate,to)?$/.test(sortedKeys(a)) && TEXT(a.from, 64) &&
+        (a.ref === undefined || TEXT(a.ref, 200)) && (a.ship ?? "free") === "free" && (!tx || RATE(a.shipRate)) &&
+        (a.codes ?? []).length <= 6 && (a.codes ?? []).every(c => TEXT(c, 64)) && a.lines.length <= 100 &&
+        a.lines.every(l => sortedKeys(l) === (tx ? "item,off,price,qty,rate" : "item,off,price,qty") && TEXT(l.item, 200) && CENTS(l.price) && CENTS(l.off) && (!tx || RATE(l.rate)));
+    }) ||
+    JSON.stringify(list.map(a => [a.from, a.ref, a.codes])).length > 1500) fail("Invalid add-on answer");
   return list;
 }
 const chosen = (addons?: readonly AddonUse[]) => JSON.stringify(addons?.map(({ from, codes }) => [from, codes]) ?? []);
-/** Prefer the earliest paid attempt over later ones (a late payment can revive an earlier expired attempt). */
-export const currentAttempt = (attempts?: readonly CheckoutAttempt[]) => attempts?.find(a => a.phase === "paid") ?? attempts?.at(-1);
+/** Prefer the immutable payment winner, then earliest paid attempt, else newest attempt. */
+export const paidOf = (r?: CheckoutRecord) =>
+  r && ((r.paymentWinner && r.attempts.find(a => a.attemptId === r.paymentWinner!.attemptId)) ?? r.attempts.find(a => a.phase === "paid" || !!a.order));
+export const currentAttempt = (attempts?: readonly CheckoutAttempt[], winner?: CheckoutPaymentWinner) =>
+  (winner && attempts?.find(a => a.attemptId === winner.attemptId)) ?? attempts?.find(a => a.phase === "paid") ?? attempts?.at(-1);
+
+export interface StartCheckoutExtra {
+  startIdempotencyKey?: string;
+  boundStart?: boolean;
+  expectedCartVersion?: string | null;
+  instrument?: CheckoutInstrument;
+  pinnedHolds?: CheckoutPinnedHolds;
+  couponDeadlineAt?: number;
+}
 
 type StoredCheckoutRead = { version: string; record: CheckoutRecord } | null;
 
@@ -234,7 +200,7 @@ type StoredCheckoutRead = { version: string; record: CheckoutRecord } | null;
 /** `saved`: the lines were read from the saved cart, which must still hold them (the guest route). */
 /** `remind`: the left cart's fields, saved with the new attempt unless that cart was already left (or emailed by a 0.9.0 beta). */
 export async function startCheckout(e: CheckoutExecution, cartId: string, rawCart: unknown, retryAfter?: string, saved?: boolean,
-  remind?: Pick<CheckoutRecord, "remindAt" | "news">, fence?: (record?: CheckoutRecord) => void, reviewToken?: string): Promise<CheckoutAttempt> {
+  remind?: Pick<CheckoutRecord, "remindAt" | "news">, fence?: (record?: CheckoutRecord) => void, reviewToken?: string, extra?: StartCheckoutExtra): Promise<CheckoutAttempt> {
   if (!cartId.trim()) fail("Invalid cart identity");
   const body = isRecord(rawCart) ? rawCart as { lines: unknown; contact?: unknown; addons?: AddonAnswer[] } : undefined;
   if (!Array.isArray(rawCart) && !body || body && !/^(addons,)?(contact,)?lines$/.test(sortedKeys(body))) fail("Invalid cart");
@@ -243,8 +209,11 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
   for (let tries = 0; tries < 20; tries++) {
     const stored = await e.store.read(cartId);
     fence?.(stored?.record);
-    const previous = currentAttempt(stored?.record.attempts);
+    const paid = paidOf(stored?.record), v = stored?.version ?? null;
+    if (paid && extra?.boundStart) checkoutConflict("ALREADY_PAID", paid.attemptId, v);
+    const previous = currentAttempt(stored?.record.attempts, stored?.record.paymentWinner);
     if (previous && previous.phase !== "released") {
+      if (extra?.boundStart && previous.startKey !== extra.startIdempotencyKey) checkoutConflict("ATTEMPT_MISMATCH", previous.attemptId, v);
       if (reviewToken !== undefined && previous.phase !== "paid" &&
         reviewToken !== previous.reviewToken &&
         reviewToken !== await activeAttemptReviewToken(stored!.version, previous, e.pricing)) {
@@ -254,72 +223,57 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
       if (JSON.stringify(previous.cart) + chosen(previous.addons) !== JSON.stringify(cart) + chosen(requested)) fail("Active checkout cart is frozen");
       return drive(e, cartId, previous.attemptId, true, undefined, stored);
     }
+    if (stored?.record.paymentWinner) fail("ALREADY_PAID");
+    if (extra?.boundStart && v !== extra.expectedCartVersion) checkoutConflict("ATTEMPT_MISMATCH", null, v);
     // Checkout buys the saved cart: one changed, or deleted by expiry cleanup, since it was read is contention.
     if ((saved || stored?.record.cart) && JSON.stringify(stored?.record.cart?.lines) !== JSON.stringify(cart)) fail("Checkout contention; retry");
     if (previous && retryAfter !== previous.attemptId) fail("Retry requires the released attempt identity");
     if (!previous && retryAfter !== undefined) fail("Retry checkout not found");
-    const attempt = await freeze(
-      cart,
-      e,
-      requested,
-      body?.contact,
-      stored?.version ?? null,
-      reviewToken,
+    // D13: Non-sliding 60m coupon lineage window check before freeze/issuance.
+    let nextLineage = stored?.record.couponLineage;
+    if (extra?.couponDeadlineAt !== undefined) {
+      const now = Math.floor((e.now ?? epochSeconds)()), codes = requested?.flatMap(a => a.codes ?? []) ?? [];
+      const updated: Record<string, CheckoutCouponLineageEntry> = { ...nextLineage };
+      for (const code of codes.length ? codes : ["*"]) {
+        const prior = updated[code]?.deadlineAt, eff = typeof prior === "number" && now < prior ? Math.min(prior, extra.couponDeadlineAt) : extra.couponDeadlineAt;
+        if (!Number.isFinite(eff) || eff - now < COUPON_MIN_REMAINING_SECONDS) fail("COUPON_WINDOW_TOO_SHORT");
+        updated[code] = { deadlineAt: eff };
+      }
+      nextLineage = updated;
+    }
+    const attempt = await freeze(cart, e, requested, body?.contact, stored?.version ?? null, reviewToken);
+    Object.assign(attempt,
+      extra?.startIdempotencyKey && { startKey: extra.startIdempotencyKey },
+      extra?.instrument && { instrument: extra.instrument },
+      extra?.pinnedHolds && (extra.pinnedHolds.couponRef || extra.pinnedHolds.stockRef) && { pinnedHolds: extra.pinnedHolds },
+      stored?.record.attributes && Object.keys(stored.record.attributes).length && { attributes: stored.record.attributes },
     );
-    // The saved cart's attributes are frozen with the attempt (commerce-cart-attributes-order-paid-20261123).
-    const attributes = stored?.record.attributes;
-    if (attributes && Object.keys(attributes).length) attempt.attributes = attributes;
     if (stored?.record.attempts.some(a => a.attemptId === attempt.attemptId)) fail("Attempt identity reused");
     // Persist the attempt before claiming its association, so a lost append leaves no claim behind.
-    if (!await e.store.compareAndSet(cartId, stored?.version ?? null, { ...stored?.record, ...!stored?.record.emailed && !stored?.record.leftKey && remind, attempts: [...(stored?.record.attempts ?? []), attempt] })) {
+    if (!await e.store.compareAndSet(cartId, stored?.version ?? null, {
+      ...stored?.record,
+      ...nextLineage && { couponLineage: nextLineage },
+      ...!stored?.record.emailed && !stored?.record.leftKey && remind,
+      attempts: [...(stored?.record.attempts ?? []), attempt],
+    })) {
       continue;
     }
     if (e.paymentAssociations) {
-      const association: CheckoutPaymentAssociation = {
-        recordKind: "checkout-payment-association",
-        attemptId: attempt.attemptId,
-        cartId,
-        bindingRef: attempt.payment.bindingRef,
-      };
-      const associationOwner = async (): Promise<"mine" | "foreign" | "none"> => {
-        const port = e.paymentAssociations;
-        if (!port || typeof port.get !== "function") return "none";
-        const existing = await port.get(attempt.attemptId);
-        return !existing ? "none" : sameAssociation(existing, association) ? "mine" : "foreign";
-      };
-      // Drop the append only after a foreign association proves no driver for this cart can claim it.
-      const removeAppended = async (): Promise<boolean> => {
-        for (let undo = 0; undo < 20; undo++) {
-          const latest = await e.store.read(cartId);
-          const mine = latest?.record.attempts.find(a => a.attemptId === attempt.attemptId);
-          if (!latest || !mine) return true;
-          if (mine.phase !== "reserving" || mine.session || mine.order) return false;
+      const assoc = assocOf(attempt, cartId), port = e.paymentAssociations;
+      if (!await port.claim(assoc)) {
+        const existing = typeof port.get === "function" ? await port.get(attempt.attemptId) : null;
+        if (existing && sameAssoc(existing, assoc)) return drive(e, cartId, attempt.attemptId, true, undefined, undefined, REGISTRY_BUILD || !attempt.stock);
+        let removed = false;
+        if (existing) for (let undo = 0; undo < 20 && !removed; undo++) {
+          const latest = await e.store.read(cartId), mine = latest?.record.attempts.find(a => a.attemptId === attempt.attemptId);
+          if (!latest || !mine) { removed = true; break; }
+          if (mine.phase !== "reserving" || mine.session || mine.order) break;
           const attempts = latest.record.attempts.filter(a => a.attemptId !== attempt.attemptId);
-          if (!attempts.length && !latest.record.cart) {
-            if (e.store.compareAndDelete) {
-              if (await e.store.compareAndDelete(cartId, latest.version)) return true;
-              continue;
-            }
-            if (await e.store.compareAndSet(cartId, latest.version, { ...latest.record, cart: { lines: cart }, attempts })) return true;
-            continue;
-          }
-          if (await e.store.compareAndSet(cartId, latest.version, { ...latest.record, attempts })) return true;
+          removed = !attempts.length && !latest.record.cart && e.store.compareAndDelete
+            ? await e.store.compareAndDelete(cartId, latest.version)
+            : await e.store.compareAndSet(cartId, latest.version, { ...latest.record, ...!attempts.length && !latest.record.cart && { cart: { lines: cart } }, attempts });
         }
-        return false;
-      };
-      let claimed: boolean;
-      try {
-        claimed = await e.paymentAssociations.claim(association);
-      } catch (error) {
-        // A thrown claim leaves ownership unknown. Keep the attempt: a resumed
-        // start may already have claimed it and entered Inventory.reserve.
-        throw error;
-      }
-      if (!claimed) {
-        const owner = await associationOwner();
-        if (owner === "mine") return drive(e, cartId, attempt.attemptId, true, undefined, undefined, REGISTRY_BUILD || !attempt.stock);
-        // Without a foreign row, a resumed driver can still claim and reserve; keep the attempt.
-        if (owner === "none" || !await removeAppended()) fail("Checkout contention; retry");
+        if (!removed) fail("Checkout contention; retry");
         continue;
       }
     }
@@ -336,42 +290,24 @@ export interface SettlementProbe { handoff: PaidOrderHandoffResult }
 
 /** Identity only: the payments port answers for the payment; payloads and success pages are never authority. */
 export async function reconcileCheckout(
-  e: CheckoutExecution,
-  cartId: string,
-  attemptId: string,
-  settling?: SettlementProbe,
-  initialRead?: StoredCheckoutRead,
+  e: CheckoutExecution, cartId: string, attemptId: string, settling?: SettlementProbe, initialRead?: StoredCheckoutRead, instrument?: CheckoutInstrument,
 ): Promise<CheckoutAttempt> {
-  return drive(e, cartId, attemptId, false, settling, initialRead);
+  return drive(e, cartId, attemptId, false, settling, initialRead, false, instrument);
 }
 
-function sameAssociation(existing: CheckoutPaymentAssociation, expected: CheckoutPaymentAssociation): boolean {
-  return existing.recordKind === expected.recordKind &&
-    existing.attemptId === expected.attemptId &&
-    existing.cartId === expected.cartId &&
-    existing.bindingRef === expected.bindingRef;
+function assocOf(attempt: CheckoutAttempt, cartId: string): CheckoutPaymentAssociation {
+  return { recordKind: "checkout-payment-association", attemptId: attempt.attemptId, cartId, bindingRef: attempt.payment.bindingRef };
 }
+const sameAssoc = (a: CheckoutPaymentAssociation, b: CheckoutPaymentAssociation) =>
+  a.recordKind === b.recordKind && a.attemptId === b.attemptId && a.cartId === b.cartId && a.bindingRef === b.bindingRef;
 
 /** True when this driver may reserve stock or open a payment session. */
 async function claimedForDrive(e: CheckoutExecution, cartId: string, attempt: CheckoutAttempt): Promise<boolean> {
   const port = e.paymentAssociations;
   if (!port) return true;
-  const expected: CheckoutPaymentAssociation = {
-    recordKind: "checkout-payment-association",
-    attemptId: attempt.attemptId,
-    cartId,
-    bindingRef: attempt.payment.bindingRef,
-  };
-  if (typeof port.get === "function") {
-    const existing = await port.get(attempt.attemptId);
-    if (existing) return sameAssociation(existing, expected);
-  }
-  return port.claim(expected);
-}
-
-function samePaymentSession(left: PaymentSession, right: PaymentSession): boolean {
-  return left.sessionId === right.sessionId && left.redirectUrl === right.redirectUrl &&
-    left.createdAt === right.createdAt && left.expiresAt === right.expiresAt;
+  const expected = assocOf(attempt, cartId);
+  const existing = typeof port.get === "function" ? await port.get(attempt.attemptId) : null;
+  return existing ? sameAssoc(existing, expected) : port.claim(expected);
 }
 
 function validateOutcome(value: PaymentOutcome, attempt: CheckoutAttempt): void {
@@ -381,14 +317,14 @@ function validateOutcome(value: PaymentOutcome, attempt: CheckoutAttempt): void 
     if (attempt.session) fail("Known payment session cannot be not-created");
     return;
   }
+  const s = value.session, a = attempt.session;
   const total = normalizeMoney(value.total);
   if (total.currency !== attempt.payment.total.currency || total.minor !== attempt.payment.total.minor) fail("Payment total mismatch");
-  const s = value.session;
   if (!providerSessionWindowIsValid(s, attempt.payment)) fail("Invalid payment window");
   let url: URL;
-  try { url = new URL(s.redirectUrl); } catch { return fail("Invalid payment redirect"); }
+  try { url = new URL(s.redirectUrl); } catch { fail("Invalid payment redirect"); }
   if (url.protocol !== "https:" || url.username || url.password) fail("Invalid payment redirect");
-  if (attempt.session && !samePaymentSession(attempt.session, s)) fail("Payment session changed");
+  if (a && (a.sessionId !== s.sessionId || a.redirectUrl !== s.redirectUrl || a.createdAt !== s.createdAt || a.expiresAt !== s.expiresAt)) fail("Payment session changed");
   if (value.outcome === "paid" && !value.paymentId) fail("Missing payment identity");
 }
 
@@ -404,7 +340,7 @@ async function finishPaid(
   settling?: SettlementProbe,
 ): Promise<CheckoutAttempt> {
   const handoff = await handOffPaidOrder(e, attempt, record.attempts);
-  if (settling) settling.handoff = handoff;
+  if (!REGISTRY_BUILD && settling) settling.handoff = handoff;
   const { outboxKey, ...rest } = record;
   if (outboxKey && e.paidOrders && handoff === "stored" && record.attempts.filter(({ order }) => order).length === 1) {
     await e.store.compareAndSet(cartId, version, rest).catch(() => {});
@@ -424,66 +360,64 @@ function reserveTicketIds(result: unknown, lines: number): readonly string[] | n
   for (const id of ids) if (typeof id !== "string" || !id.trim() || id !== id.trim()) fail("Invalid reservation outcome");
   return ids;
 }
-export function release(next: CheckoutAttempt, reason: NonNullable<CheckoutAttempt["paymentReleaseReason"]>): void {
-  next.phase = !REGISTRY_BUILD && next.stock ? "releasing" : "released";
+export const pendingExternalReleases = (a: CheckoutAttempt): ("coupon" | "stock")[] => [
+  ...a.pinnedHolds?.couponRef && !a.released?.coupon ? ["coupon" as const] : [],
+  ...a.pinnedHolds?.stockRef && !a.released?.stock ? ["stock" as const] : [],
+];
+export const endedRemind = (r: CheckoutRecord, next: CheckoutAttempt, wasReleased = false) =>
+  next.phase === "released" && !wasReleased && typeof next.endedAt === "number" && !r.emailed && !r.leftKey &&
+  !paidOf(r) && next.contactSnapshot?.contact.email
+    ? { remindAt: String(next.endedAt + 36_000) } : {};
+export function release(next: CheckoutAttempt, reason: NonNullable<CheckoutAttempt["paymentReleaseReason"]>, now?: number): void {
+  const pending = (!REGISTRY_BUILD && Boolean(next.stock)) || pendingExternalReleases(next).length > 0;
+  next.phase = pending ? "releasing" : "released";
   next.paymentReleaseReason = reason;
+  if (!pending && typeof now === "number") next.endedAt = Math.floor(now);
 }
 export function completeOrder(e: Pick<CheckoutExecution, "now">, next: CheckoutAttempt, attempt: CheckoutAttempt, attemptId: string, paymentId?: string): void {
   next.phase = "paid";
   next.order = {
     orderId: "order:" + attemptId, receiptId: "receipt:" + attemptId, attemptId,
-    ...(paymentId === undefined ? {} : { paymentId }),
-    ...(attempt.paymentMode ? { mode: attempt.paymentMode } : {}),
+    ...paymentId !== undefined && { paymentId }, ...attempt.paymentMode && { mode: attempt.paymentMode },
     paidAt: new Date((e.now?.() ?? epochSeconds()) * 1000).toISOString(),
     lines: attempt.payment.lines, total: attempt.payment.total,
-    ...(attempt.payment.pricing ? { pricing: structuredClone(attempt.payment.pricing) } : {}),
-    ...(attempt.variantSelections ? { variantSelections: structuredClone(attempt.variantSelections) } : {}),
-    ...(attempt.ticketIds ? { ticketIds: [...attempt.ticketIds] } : {}),
-    ...(next.contactSnapshot ? { contactSnapshot: next.contactSnapshot } : {}),
-    ...(attempt.phase === "released" ? { paidAfterEnd: true as const } : {}),
-    ...(attempt.addons ? { addons: attempt.addons } : {}),
-    ...(attempt.attributes ? { attributes: attempt.attributes } : {}),
+    ...attempt.payment.pricing && { pricing: structuredClone(attempt.payment.pricing) },
+    ...attempt.variantSelections && { variantSelections: structuredClone(attempt.variantSelections) },
+    ...attempt.ticketIds && { ticketIds: [...attempt.ticketIds] },
+    ...next.contactSnapshot && { contactSnapshot: next.contactSnapshot },
+    ...attempt.phase === "released" && { paidAfterEnd: true as const },
+    ...attempt.addons && { addons: attempt.addons }, ...attempt.attributes && { attributes: attempt.attributes },
   };
 }
 
 async function drive(
-  e: CheckoutExecution,
-  cartId: string,
-  attemptId: string,
-  create: boolean,
-  settling?: SettlementProbe,
-  initialRead?: StoredCheckoutRead,
-  alreadyClaimed = false,
+  e: CheckoutExecution, cartId: string, attemptId: string, create: boolean,
+  settling?: SettlementProbe, initialRead?: StoredCheckoutRead, alreadyClaimed = false, instrument?: CheckoutInstrument,
 ): Promise<CheckoutAttempt> {
   let seeded = initialRead;
+  const nowFn = () => (e.now ?? epochSeconds)();
   for (let tries = 0; tries < 20; tries++) {
     const stored = seeded !== undefined ? seeded : await e.store.read(cartId);
     seeded = undefined;
     if (!stored) fail("Checkout not found");
-    const index = stored.record.attempts.findIndex(a => a.attemptId === attemptId);
-    const attempt = stored.record.attempts[index];
+    const index = stored.record.attempts.findIndex(a => a.attemptId === attemptId), attempt = stored.record.attempts[index];
     if (!attempt) fail("Checkout not found");
     if (attempt.phase === "paid") return finishPaid(e, cartId, stored, attempt, settling);
     const isZero = attempt.payment.total.currency === "USD" && attempt.payment.total.minor === "0";
-    const paidSibling = stored.record.attempts.find(a => (a.phase === "paid" || !!a.order) && a.attemptId !== attemptId);
+    const paid = paidOf(stored.record), paidSibling = paid && paid.attemptId !== attemptId ? paid : undefined;
     const supersededBy = create || isZero ? paidSibling : undefined;
-    // Only a settling caller asks again about a checkout that ended unpaid (commerce-late-payment-makes-order-20261123).
-    if (attempt.phase === "released" && !(settling && attempt.paymentReleaseReason === "expired-unpaid")) {
+    if (attempt.phase === "released" && !(!REGISTRY_BUILD && settling && attempt.paymentReleaseReason === "expired-unpaid")) {
       return supersededBy ? finishPaid(e, cartId, stored, supersededBy, settling) : attempt;
     }
     const next = structuredClone(attempt);
-    if (attempt.contactSnapshot) {
-      next.contactSnapshot = freezeCheckoutContactSnapshot(attempt.contactSnapshot);
-    }
+    if (attempt.contactSnapshot) next.contactSnapshot = freezeCheckoutContactSnapshot(attempt.contactSnapshot);
     let paymentsFailed = false;
     const enteringPaying = attempt.phase === "reserving" && !paidSibling && (REGISTRY_BUILD || !attempt.stock);
     if (attempt.phase === "reserving" && !enteringPaying) {
-      if (paidSibling) {
-        release(next, "never-started");
-      } else {
-        // Claim before a hold, including a start that resumed this appended attempt.
+      if (paidSibling) release(next, "never-started", nowFn());
+      else if (!REGISTRY_BUILD) {
         if (!await claimedForDrive(e, cartId, attempt)) continue;
-        if (!REGISTRY_BUILD && attempt.stock) {
+        if (attempt.stock) {
           const provider = await e.resolveInventory(attempt.stock.binding);
           if (!provider) return attempt;
           let result;
@@ -491,8 +425,7 @@ async function drive(
           const ticketIds = reserveTicketIds(result, attempt.stock.requirements.length);
           if (ticketIds === "unknown") return attempt;
           if (ticketIds === "rejected") {
-            next.phase = "released";
-            next.paymentReleaseReason = "never-started";
+            next.phase = "released"; next.paymentReleaseReason = "never-started"; next.endedAt = Math.floor(nowFn());
           } else {
             if (ticketIds) next.ticketIds = ticketIds;
             next.phase = "paying";
@@ -500,6 +433,7 @@ async function drive(
         } else next.phase = "paying";
       }
     } else if (attempt.phase === "releasing") {
+      if (pendingExternalReleases(attempt).length > 0) return attempt;
       if (!REGISTRY_BUILD && attempt.stock) {
         const provider = await e.resolveInventory(attempt.stock.binding);
         if (!provider) return attempt;
@@ -507,78 +441,64 @@ async function drive(
         try { result = await provider.release(structuredClone(attempt.stock)); } catch { return attempt; }
         if (result !== "released") return attempt;
       }
-      next.phase = "released";
+      next.phase = "released"; next.endedAt = Math.floor(nowFn());
+    } else if (supersededBy) {
+      if (!isZero) return finishPaid(e, cartId, stored, supersededBy, settling);
+      release(next, "never-started", nowFn());
     } else {
-      // A sibling attempt already paid (a late payment can revive an earlier one):
-      // never initiate another payment or complete a $0 retry; retain non-zero
-      // paying retries until Payments authoritatively fences creation or confirms expiry.
-      if (supersededBy) {
-        if (!isZero) return finishPaid(e, cartId, stored, supersededBy, settling);
-        release(next, "never-started");
-      } else {
-        if (enteringPaying) next.phase = "paying";
-        // Resuming an appended attempt opens a payment session only after the same claim.
-        if ((create || enteringPaying) && e.paymentAssociations && !alreadyClaimed) {
-          if (!await claimedForDrive(e, cartId, attempt)) continue;
-          if (!attempt.session && (await e.store.read(cartId))?.version !== stored.version) continue;
+      if (enteringPaying) next.phase = "paying";
+      if ((create || enteringPaying) && e.paymentAssociations && !alreadyClaimed) {
+        if (!await claimedForDrive(e, cartId, attempt)) continue;
+        if (!attempt.session && (await e.store.read(cartId))?.version !== stored.version) continue;
+      }
+      if (isZero) completeOrder(e, next, attempt, attemptId);
+      else {
+        let outcome: PaymentOutcome | undefined;
+        if ((!attempt.payment.pricing || e.pricing?.paymentPricingSchema === CHECKOUT_PRICING_SCHEMA) &&
+            (attempt.paymentMode ?? "test") === (e.paymentMode ?? "test")) {
+          try {
+            const payments = await e.resolvePayments(attempt.payment.bindingRef);
+            if (payments && (!attempt.payment.pricing || payments.pricingSchema === CHECKOUT_PRICING_SCHEMA)) {
+              outcome = await (create && attempt.phase !== "cancelling" ? payments.ensureSession(structuredClone(attempt.payment)) : payments.lookup(structuredClone(attempt.payment)));
+            }
+          } catch { outcome = undefined; }
         }
-        if (isZero) {
-          completeOrder(e, next, attempt, attemptId);
+        if (outcome) validateOutcome(outcome, attempt);
+        if (outcome && attempt.phase === "released" && outcome.outcome !== "paid") return attempt;
+        if (!outcome || outcome.outcome === "unknown") {
+          if (!enteringPaying) return attempt;
+          paymentsFailed = true;
+        } else if (outcome.outcome === "not-created") {
+          next.fenced = true; release(next, attempt.cancelReq ? "cancelled-unpaid" : "not-created", nowFn());
         } else {
-          let outcome: PaymentOutcome | undefined;
-          // Current host support is not an authoritative provider creation fence.
-          // Started in the other mode: wait until the store is back in it, so a test payment never becomes a live order or the reverse.
-          if ((!attempt.payment.pricing || e.pricing?.paymentPricingSchema === CHECKOUT_PRICING_SCHEMA) &&
-              (attempt.paymentMode ?? "test") === (e.paymentMode ?? "test")) {
-            try {
-              const payments = await e.resolvePayments(attempt.payment.bindingRef);
-              if (payments && (!attempt.payment.pricing || payments.pricingSchema === CHECKOUT_PRICING_SCHEMA)) {
-                outcome = await (create ? payments.ensureSession(structuredClone(attempt.payment)) : payments.lookup(structuredClone(attempt.payment)));
-              }
-            } catch { outcome = undefined; }
-          }
-          if (outcome) validateOutcome(outcome, attempt);
-          if (outcome && attempt.phase === "released" && outcome.outcome !== "paid") return attempt;
-          if (!outcome || outcome.outcome === "unknown") {
-            if (!enteringPaying) return attempt;
-            paymentsFailed = true;
-          } else if (outcome.outcome === "not-created") {
-            release(next, "not-created");
-          } else {
-            next.session = outcome.session;
-            if (outcome.outcome === "paid") completeOrder(e, next, attempt, attemptId, outcome.paymentId);
-            else if (outcome.outcome === "expired-unpaid") release(next, "expired-unpaid");
+          next.session = outcome.session;
+          if (instrument && outcome.outcome === "open" && !attempt.session) next.instrument = instrument;
+          if (outcome.outcome === "paid") completeOrder(e, next, attempt, attemptId, outcome.paymentId);
+          else if (outcome.outcome === "expired-unpaid") {
+            next.fenced = true; release(next, attempt.cancelReq ? "cancelled-unpaid" : "expired-unpaid", nowFn());
           }
         }
       }
     }
-    // Confirming an unchanged attempt (the same open session) writes nothing,
-    // so it does not consume the cart's version.
-    const unchanged = next.phase === attempt.phase &&
-      next.paymentReleaseReason === attempt.paymentReleaseReason &&
-      ((next.session === undefined && attempt.session === undefined) ||
-        (!!next.session && !!attempt.session && samePaymentSession(next.session, attempt.session))) &&
-      JSON.stringify(next.order) === JSON.stringify(attempt.order) &&
-      JSON.stringify(next.ticketIds) === JSON.stringify(attempt.ticketIds) &&
-      JSON.stringify(next.contactSnapshot) === JSON.stringify(attempt.contactSnapshot);
-    if (unchanged) {
+    const snap = (a: CheckoutAttempt) => JSON.stringify([a.phase, a.paymentReleaseReason, a.fenced, a.instrument, a.session, a.order, !REGISTRY_BUILD && a.ticketIds, a.contactSnapshot]);
+    if (snap(next) === snap(attempt)) {
       // Only skip the write while the read version is still current; a write
       // that landed meanwhile (a payment confirmation, say) is re-read above.
       const latest = await e.store.read(cartId);
       if (!latest || latest.version !== stored.version) continue;
-      if (attempt.phase === "paying" && attempt.session &&
-          (e.now ?? (() => Date.now() / 1000))() >= attempt.session.expiresAt) return { ...attempt, session: undefined };
+      if (attempt.phase === "paying" && attempt.session && nowFn() >= attempt.session.expiresAt) return { ...attempt, session: undefined };
       return attempt;
     }
     const attempts = [...stored.record.attempts];
     attempts[index] = next;
     // The order and the note that Orders has yet to hear of it are one write, as in financial.ts.
-    const record: CheckoutRecord = { ...stored.record, attempts,
+    const endedNow = endedRemind(stored.record, next, attempt.phase === "released");
+    const record: CheckoutRecord = { ...stored.record, ...endedNow, attempts,
       ...next.order && e.paidOrders && { outboxKey: stored.record.outboxKey ?? `${utcTimestamp()} ${cartId}` } };
     if (await e.store.compareAndSet(cartId, stored.version, record)) {
       if (next.phase === "paying" && next.session) {
         // A local clock can suppress an old redirect but never authorize release.
-        if ((e.now ?? epochSeconds)() >= next.session.expiresAt) return { ...next, session: undefined };
+        if (nowFn() >= next.session.expiresAt) return { ...next, session: undefined };
         return next;
       }
       if (paymentsFailed) return next;

@@ -31,16 +31,14 @@ export async function handOffPaidOrder(e: CheckoutExecution, attempt: CheckoutAt
  * record, a repeated order id or a repeated cursor.
  */
 export async function listPaidOrders(carts: Pick<StorageCollection<CheckoutRecord>, "query">): Promise<PaidOrder[]> {
-  const orders: PaidOrder[] = [];
-  const ids = new Set<string>();
-  await scanAll(carts, item => {
-    if (!Array.isArray(item.data.attempts)) throw new Error("Invalid aggregate");
-    if (!item.data.outboxKey) for (const attempt of item.data.attempts) {
-      const order = attempt.order;
-      if (!order) continue;
-      if (attempt.phase !== "paid" || order.attemptId !== attempt.attemptId || !order.orderId || !order.receiptId || ids.has(order.orderId)) throw new Error("Invalid order");
-      ids.add(order.orderId);
-      orders.push(paidOrderOf(order));
+  const orders: PaidOrder[] = [], ids = new Set<string>();
+  await scanAll(carts, ({ data }) => {
+    if (!Array.isArray(data.attempts)) throw new Error("Invalid aggregate");
+    if (!data.outboxKey) for (const a of data.attempts) {
+      const o = a.order;
+      if (!o) continue;
+      if (a.phase !== "paid" || o.attemptId !== a.attemptId || !o.orderId || !o.receiptId || ids.has(o.orderId)) throw new Error("Invalid order");
+      ids.add(o.orderId); orders.push(paidOrderOf(o));
     }
   });
   return orders;

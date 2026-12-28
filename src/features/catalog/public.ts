@@ -85,9 +85,7 @@ export interface PublicCatalogResponse {
   readonly offCatalog?: true;
 }
 
-function assertItemId(itemId: string): void {
-  if (typeof itemId !== "string" || !itemId || itemId.length > 1024) unavailable();
-}
+const badText = (v: unknown) => typeof v !== "string" || !v || v.length > 1024;
 
 async function projectPublicCatalogProduct(
   mediaStorage: CatalogMediaStorage,
@@ -97,73 +95,42 @@ async function projectPublicCatalogProduct(
   placeholder: Awaited<ReturnType<typeof loadStorefrontPlaceholderImage>>["image"],
   eligibility: Pick<ProductFeedEligibilityStorage, "get"> | undefined,
 ): Promise<PublicCatalogProduct | null> {
-  if (
-    item.recordKind !== "catalog-item" ||
-    [item.itemId, item.name, item.sku].some(
-      (value) => typeof value !== "string" || !value || value.length > 1024,
-    )
-  ) {
-    unavailable();
-  }
+  if (item.recordKind !== "catalog-item" || [item.itemId, item.name, item.sku].some(badText)) unavailable();
   if (offShop(item)) return null;
   const variant = await resolveCatalogVariantMember(storage.catalog, item.itemId);
-  if (variant === null) return null;
+  if (!variant) return null;
   const availability = await resolveStorefrontAvailability(storage, { catalogItemId: item.itemId });
   const price = await resolveCatalogItemPrice(storage.prices, item.itemId, storage.catalog);
   const media = await loadCatalogItemMedia(mediaStorage, item.itemId);
-  const image =
-    (media.image && (await images.project(media.image, item.name))) ||
-    (placeholder && (await images.project(placeholder, item.name, true))) ||
-    null;
+  const image = (media.image && await images.project(media.image, item.name)) || (placeholder && await images.project(placeholder, item.name, true)) || null;
   const gallery: PublicCatalogImage[] = [];
   for (const entry of media.gallery) {
     const projected = await images.project(entry, item.name);
     if (projected) gallery.push(projected);
   }
-  const feedChannels = eligibility
-    ? await loadProductFeedEligibility(eligibility, item.itemId, storage.catalog)
-    : undefined;
-  const product = (
-    id: string, priceFields: Pick<PublicCatalogProduct, "price" | "onSale">, availability: PublicCatalogProduct["availability"],
-  ): PublicCatalogProduct => ({
-    id, name: item.name, sku: item.sku, ...priceFields, availability, image, gallery,
-    ...optionalIds(item), ...(feedChannels ? { feedChannels } : {}),
+  const feedChannels = eligibility ? await loadProductFeedEligibility(eligibility, item.itemId, storage.catalog) : undefined;
+  const product = (id: string, priceFields: Pick<PublicCatalogProduct, "price" | "onSale">, avail: PublicCatalogProduct["availability"]): PublicCatalogProduct => ({
+    id, name: item.name, sku: item.sku, ...priceFields, availability: avail, image, gallery, ...optionalIds(item), ...feedChannels && { feedChannels },
   });
   if (variant.product) {
-    const members = [];
-    for (const member of variant.product.members) {
-      const memberItem = await resolveCatalogVariantMember(storage.catalog, member.catalogItemId);
-      if (!memberItem?.member || memberItem.product?.productId !== variant.product.productId) continue;
-      const memberPrice = await resolveCatalogItemPrice(storage.prices, member.catalogItemId, storage.catalog);
-      if (!memberPrice.listable || !memberPrice.customerPays) continue;
-      const memberAvailability = await resolveStorefrontAvailability(storage, {
-        catalogItemId: member.catalogItemId,
-      });
-      if (!memberAvailability.listable) continue;
-      if (typeof memberItem.item.sku !== "string" || !memberItem.item.sku || memberItem.item.sku.length > 1024) unavailable();
-      members.push({
-        catalogItemId: member.catalogItemId,
-        sku: memberItem.item.sku,
-        selections: variantSelections(variant.product, member),
-        price: memberPrice.customerPays ?? null,
-        ...onSale(memberPrice),
-        availability: shown(memberAvailability),
-        fulfillment: member.fulfillment,
-      });
+    const vp = variant.product, members = [];
+    for (const member of vp.members) {
+      const mi = await resolveCatalogVariantMember(storage.catalog, member.catalogItemId);
+      if (!mi?.member || mi.product?.productId !== vp.productId) continue;
+      const mp = await resolveCatalogItemPrice(storage.prices, member.catalogItemId, storage.catalog);
+      if (!mp.listable || !mp.customerPays) continue;
+      const ma = await resolveStorefrontAvailability(storage, { catalogItemId: member.catalogItemId });
+      if (!ma.listable) continue;
+      if (badText(mi.item.sku)) unavailable();
+      members.push({ catalogItemId: member.catalogItemId, sku: mi.item.sku, selections: variantSelections(vp, member),
+        price: mp.customerPays ?? null, ...onSale(mp), availability: shown(ma), fulfillment: member.fulfillment });
     }
     if (!members.length) return null;
     return {
-      ...product(variant.product.productId,
-        !variant.product.options.length && price.customerPays ? { price: price.customerPays, ...onSale(price) } : {}, {
-          ...shown(availability), sellable: !variant.product.options.length && availability.sellable,
-          listable: members.some((member) => member.availability.listable),
-        }),
-      variants: {
-        schema: variant.product.schema,
-        productId: variant.product.productId,
-        options: variant.product.options,
-        members,
-      },
+      ...product(vp.productId, !vp.options.length && price.customerPays ? { price: price.customerPays, ...onSale(price) } : {}, {
+        ...shown(availability), sellable: !vp.options.length && availability.sellable, listable: members.some(m => m.availability.listable),
+      }),
+      variants: { schema: vp.schema, productId: vp.productId, options: vp.options, members },
     };
   }
   if (!price.listable || !price.customerPays || !availability.listable) return null;
@@ -251,7 +218,7 @@ export async function readPublicCatalogItem(
   itemId: string,
   page?: boolean,
 ): Promise<PublicCatalogProduct | null> {
-  assertItemId(itemId);
+  if (badText(itemId)) unavailable();
   if (page) {
     const sold = await ctx.storage.product_pages!.get("p:" + itemId) as { catalogItemId?: unknown } | null;
     const product = typeof sold?.catalogItemId === "string" ? await readPublicCatalogItem(ctx, sold.catalogItemId) : null;

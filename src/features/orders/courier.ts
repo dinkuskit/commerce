@@ -3,7 +3,7 @@ import { ORDERS_COLLECTION, billingOf, orderFacts, type OrderRecord, type Orders
 import { cut, lineOptions } from "../../shared/line-text.js";
 import { jsonBytes } from "../../shared/record.js";
 import { readMany } from "../../shared/read-many.js";
-import { refuse } from "../../shared/refuse.js";
+import { refuseRoute } from "../../shared/refuse.js";
 import type { Money } from "../catalog/kernel/index.js";
 import type { AddonUse, CheckoutRecord } from "../checkout/kernel/index.js";
 
@@ -121,43 +121,27 @@ type CatalogSkuCollection = {
   getMany?(ids: string[]): Promise<Map<string, { sku?: unknown }>>;
 };
 
-function selectPaidPage(items: readonly { id: string; data: OrderRecord }[], maxSkuIds = MAX_SKU_IDS_PER_PAGE): {
-  selected: readonly { id: string; data: OrderRecord }[];
-  skuIds: readonly string[];
-  deferred: boolean;
-} {
-  const selected: { id: string; data: OrderRecord }[] = [];
-  const seen = new Set<string>();
+const skuOf = (row?: { sku?: unknown } | null) => typeof row?.sku === "string" && row.sku.trim() ? row.sku : null;
+
+function selectPaidPage(items: readonly { id: string; data: OrderRecord }[], maxSkuIds = MAX_SKU_IDS_PER_PAGE) {
+  const selected: { id: string; data: OrderRecord }[] = [], seen = new Set<string>();
   for (const entry of items) {
-    const lineIds = entry.data.paidOrder.lines.slice(0, MAX_OUTBOX_LINES).map(line => line.catalogItemId);
-    const added = new Set<string>();
-    for (const id of lineIds) if (!seen.has(id)) added.add(id);
-    if (selected.length > 0 && seen.size + added.size > maxSkuIds) {
-      return { selected, skuIds: [...seen], deferred: true };
-    }
-    for (const id of added) seen.add(id);
+    const added = new Set(entry.data.paidOrder.lines.slice(0, MAX_OUTBOX_LINES).map(l => l.catalogItemId).filter(id => !seen.has(id)));
+    if (selected.length && seen.size + added.size > maxSkuIds) return { selected, skuIds: [...seen], deferred: true };
+    added.forEach(id => seen.add(id));
     selected.push(entry);
   }
   return { selected, skuIds: [...seen], deferred: false };
 }
 
 async function loadLineSkus(ctx: PluginContext, ids: readonly string[]): Promise<Map<string, string | null>> {
-  const skus = new Map<string, string | null>();
-  const catalog = ctx.storage.catalog_items as CatalogSkuCollection | undefined;
+  const skus = new Map<string, string | null>(), catalog = ctx.storage.catalog_items as CatalogSkuCollection | undefined;
   if (!catalog || !ids.length) return skus;
   if (typeof catalog.getMany === "function") {
     const found = await readMany(batch => catalog.getMany!(batch), ids);
-    for (const id of ids) {
-      const sku = found.get(id)?.sku;
-      skus.set(id, typeof sku === "string" && sku.trim() ? sku : null);
-    }
-    return skus;
-  }
-  if (typeof catalog.get === "function") {
-    for (const id of ids) {
-      const row = await catalog.get(id);
-      skus.set(id, typeof row?.sku === "string" && row.sku.trim() ? row.sku : null);
-    }
+    for (const id of ids) skus.set(id, skuOf(found.get(id)));
+  } else if (typeof catalog.get === "function") {
+    for (const id of ids) skus.set(id, skuOf(await catalog.get(id)));
   }
   return skus;
 }
@@ -175,25 +159,28 @@ function fit<T extends { data: { lines: unknown[] | null; moreLines?: number } }
   return item;
 }
 
+const orderBase = (record: OrderRecord) => {
+  const order = record.paidOrder, { email, shipTo, number, test } = orderFacts(record);
+  return { order, shipTo, base: { orderId: order.orderId, number, test, email, name: (shipTo ?? billingOf(record))?.name ?? null } };
+};
+const prodId = (order: OrderRecord["paidOrder"], id: string) =>
+  order.variantSelections?.find(v => v.catalogItemId === id)?.productId ?? id;
+
 function shipped(record: OrderRecord): CourierOutboxItem<CourierOrderShippedData> {
-  const order = record.paidOrder, at = record.completed!.at, { email, shipTo, number, test } = orderFacts(record);
+  const { order, base } = orderBase(record), at = record.completed!.at;
   return fit({ id: `${order.orderId}:shipped`, at, data: {
-    orderId: order.orderId, number, test, shippedAt: at, email, name: (shipTo ?? billingOf(record))?.name ?? null,
-    carrier: record.completed!.carrier ?? null, tracking: record.completed!.tracking ?? null,
-    // A size or colour is reviewed as its product, under the id the product page shows.
-    lines: order.lines.map(line => ({ productId: order.variantSelections?.find(v => v.catalogItemId === line.catalogItemId)?.productId ?? line.catalogItemId, productName: cut(line.name), quantity: line.quantity })),
+    ...base, shippedAt: at, carrier: record.completed!.carrier ?? null, tracking: record.completed!.tracking ?? null,
+    lines: order.lines.map(l => ({ productId: prodId(order, l.catalogItemId), productName: cut(l.name), quantity: l.quantity })),
   } as CourierOrderShippedData });
 }
 
 function paid(record: OrderRecord, skus: ReadonlyMap<string, string | null>): CourierOutboxItem<CourierOrderPaidData> {
-  const order = record.paidOrder, pricing = order.pricing, { email, shipTo, number, test } = orderFacts(record);
+  const { order, shipTo, base } = orderBase(record), pricing = order.pricing;
   return fit({ id: `${order.orderId}:paid`, at: record.paidKey!.split(" ")[0]!, data: {
-    orderId: order.orderId, number, test, email, name: (shipTo ?? billingOf(record))?.name ?? null, shipTo,
-    lines: order.lines.map(line => ({
-      catalogItemId: line.catalogItemId,
-      productId: order.variantSelections?.find(v => v.catalogItemId === line.catalogItemId)?.productId ?? line.catalogItemId,
-      sku: skus.get(line.catalogItemId) ?? null,
-      name: cut(line.name), options: cut(lineOptions(order, line.catalogItemId)), quantity: line.quantity, unitPrice: line.unitPrice,
+    ...base, shipTo,
+    lines: order.lines.map(l => ({
+      catalogItemId: l.catalogItemId, productId: prodId(order, l.catalogItemId),
+      sku: skus.get(l.catalogItemId) ?? null, name: cut(l.name), options: cut(lineOptions(order, l.catalogItemId)), quantity: l.quantity, unitPrice: l.unitPrice,
     })),
     subtotal: pricing?.merchandiseSubtotal ?? null, discount: +(pricing?.couponDiscount.minor ?? 0) ? pricing!.couponDiscount : null,
     shipping: pricing?.shipping.charge ?? null, tax: pricing?.tax ?? null, total: order.total, addons: order.addons ?? [], attributes: order.attributes ?? null,
@@ -202,10 +189,10 @@ function paid(record: OrderRecord, skus: ReadonlyMap<string, string | null>): Co
 
 /** One item per new total, so a second refund is news again and a repeat is not. `refunded` is everything given back so far. */
 function refunded(record: OrderRecord): CourierOutboxItem<CourierOrderRefundedData> {
-  const order = record.paidOrder, { email, shipTo, number, test } = orderFacts(record), minor = String(record.finance!.refunded);
+  const { order, base } = orderBase(record), minor = String(record.finance!.refunded);
   return fit({ id: `${order.orderId}:refunded:${minor}`, at: record.refundedKey!.split(" ")[0]!, data: {
-    orderId: order.orderId, number, test, email, name: (shipTo ?? billingOf(record))?.name ?? null, refunded: { ...order.total, minor }, total: order.total,
-    lines: order.lines.map(line => ({ catalogItemId: line.catalogItemId, name: cut(line.name), options: cut(lineOptions(order, line.catalogItemId)), quantity: line.quantity })),
+    ...base, refunded: { ...order.total, minor }, total: order.total,
+    lines: order.lines.map(l => ({ catalogItemId: l.catalogItemId, name: cut(l.name), options: cut(lineOptions(order, l.catalogItemId)), quantity: l.quantity })),
   } as CourierOrderRefundedData });
 }
 
@@ -222,11 +209,11 @@ function left(id: string, record: CheckoutRecord): CourierOutboxItem<CourierCart
 
 /** `POST courier/outbox`: a topic's news after the courier's bookmark, oldest first. */
 export async function courierOutbox(route: { input: unknown; user?: unknown }, ctx: PluginContext) {
-  if (route.user) throw refuse("COURIER_ONLY", "Only the store's courier may use this door.", 403);
+  if (route.user) refuseRoute("COURIER_ONLY", "Only the store's courier may use this door.", 403);
   const input = route.input as Record<string, unknown> | null;
-  if (input?.courier !== 1 || input.op !== "since") throw refuse("BAD_COURIER_REQUEST", "This is not a courier request.", 400);
+  if (input?.courier !== 1 || input.op !== "since") refuseRoute("BAD_COURIER_REQUEST", "This is not a courier request.", 400);
   const topic = input.topic as string, key = Object.hasOwn(KEYS, topic) ? KEYS[topic] : undefined;
-  if (!key) throw refuse("UNKNOWN_TOPIC", "Commerce sends order.shipped, order.paid, order.refunded and cart.left.", 404);
+  if (!key) refuseRoute("UNKNOWN_TOPIC", "Commerce sends order.shipped, order.paid, order.refunded and cart.left.", 404);
   const after = typeof input.after === "string" ? input.after : null;
   const limit = Number.isInteger(input.limit) ? Math.min(Math.max(input.limit as number, 1), 100) : 50;
   const query = { where: { [key]: { gt: after ?? "", lt: new Date(Date.now() - SETTLED_MS).toISOString() } }, orderBy: { [key]: "asc" }, limit };
@@ -234,11 +221,9 @@ export async function courierOutbox(route: { input: unknown; user?: unknown }, c
     .query(query as never) as { items: { id: string; data: OrderRecord & CheckoutRecord }[]; hasMore: boolean };
   if (key === "paidKey") {
     const catalog = ctx.storage.catalog_items as CatalogSkuCollection | undefined;
-    const maxSkuIds = !catalog || typeof catalog.getMany === "function" ? MAX_SKU_IDS_PER_PAGE : MAX_SKU_IDS_WITHOUT_GET_MANY;
-    const { selected, skuIds, deferred } = selectPaidPage(page.items, maxSkuIds);
+    const { selected, skuIds, deferred } = selectPaidPage(page.items, !catalog || typeof catalog.getMany === "function" ? MAX_SKU_IDS_PER_PAGE : MAX_SKU_IDS_WITHOUT_GET_MANY);
     const skus = await loadLineSkus(ctx, skuIds);
-    const items = selected.map(({ data }) => paid(data, skus));
-    return { courier: 1, items, next: selected.at(-1)?.data.paidKey ?? after, more: page.hasMore || deferred };
+    return { courier: 1, items: selected.map(({ data }) => paid(data, skus)), next: selected.at(-1)?.data.paidKey ?? after, more: page.hasMore || deferred };
   }
   const items = page.items.map(({ id, data }) => key === "leftKey" ? left(id, data) : key === "refundedKey" ? refunded(data) : shipped(data));
   return { courier: 1, items, next: page.items.at(-1)?.data[key] ?? after, more: page.hasMore };

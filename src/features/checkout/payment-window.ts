@@ -1,3 +1,4 @@
+import { isRecord, sortedKeys } from "../../shared/record.js";
 import {
   CURRENT_PAYMENT_WINDOW,
   CURRENT_PAYMENT_WINDOW_MAX_SECONDS,
@@ -11,30 +12,15 @@ import {
   type PaymentWindowBounds,
 } from "./types.js";
 
-function hasOwn(value: object, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(value, key);
-}
+const isExactCurrentWindow = (v: unknown): v is CurrentPaymentRequest["paymentWindow"] =>
+  isRecord(v) && sortedKeys(v) === "maxSeconds,minSeconds" &&
+  v.minSeconds === CURRENT_PAYMENT_WINDOW_MIN_SECONDS && v.maxSeconds === CURRENT_PAYMENT_WINDOW_MAX_SECONDS;
 
-function isExactCurrentWindow(value: unknown): value is CurrentPaymentRequest["paymentWindow"] {
-  if (!value || typeof value !== "object") return false;
-  const keys = Object.keys(value).sort();
-  if (keys.join() !== "maxSeconds,minSeconds") return false;
-  const window = value as { minSeconds: unknown; maxSeconds: unknown };
-  return (
-    window.minSeconds === CURRENT_PAYMENT_WINDOW_MIN_SECONDS &&
-    window.maxSeconds === CURRENT_PAYMENT_WINDOW_MAX_SECONDS
-  );
-}
+export const isCurrentPaymentRequest = (r: PaymentRequest): r is CurrentPaymentRequest =>
+  Object.hasOwn(r, "paymentWindow") && !Object.hasOwn(r, "paymentWindowSeconds");
 
-export function isCurrentPaymentRequest(request: PaymentRequest): request is CurrentPaymentRequest {
-  return hasOwn(request, "paymentWindow") && !hasOwn(request, "paymentWindowSeconds");
-}
-
-export function isLegacyExact1800PaymentRequest(
-  request: PaymentRequest,
-): request is LegacyExact1800PaymentRequest {
-  return hasOwn(request, "paymentWindowSeconds") && !hasOwn(request, "paymentWindow");
-}
+export const isLegacyExact1800PaymentRequest = (r: PaymentRequest): r is LegacyExact1800PaymentRequest =>
+  Object.hasOwn(r, "paymentWindowSeconds") && !Object.hasOwn(r, "paymentWindow");
 
 export function createCurrentPaymentRequest(
   input: Omit<CurrentPaymentRequest, "paymentWindow" | "paymentMethods">,

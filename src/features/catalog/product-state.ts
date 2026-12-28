@@ -79,27 +79,20 @@ export async function saveProductData<T>(catalog: CatalogWriter, id: string,
   const stored = current.variantProductId ? await catalog.getVersioned(current.variantProductId) : selected;
   const root = structuredClone(item(stored?.value, current.variantProductId ?? id));
   checkRoot(root, !!current.variantProductId, id);
-  if (expectedRevision !== undefined && expectedRevision !== "catalog:" + stored!.revision)
-    catalogFail("COMMAND_CONFLICT", PRODUCT_MOVED);
+  if (expectedRevision !== undefined && expectedRevision !== "catalog:" + stored!.revision) catalogFail("COMMAND_CONFLICT", PRODUCT_MOVED);
   current = catalogItemState(current, root);
-  const original = JSON.stringify(root);
-  const before = productData(root), data = structuredClone(before);
+  const original = JSON.stringify(root), before = productData(root), data = structuredClone(before);
   const result = await edit(data, current, root);
   if (JSON.stringify(data) === JSON.stringify(before) && JSON.stringify(root) === original) return result;
   const next = { ...root, catalogData: data };
   productData(next);
-  if (jsonBytes(next) > 1024 * 1024)
-    invalidCatalogInput("Product is too large to save");
+  if (jsonBytes(next) > 1024 * 1024) invalidCatalogInput("Product is too large to save");
   let applied;
   try { applied = await catalog.compareAndSet(root.itemId, stored!.revision, next); }
   catch {
-    // A transport error is not proof of a refused write. Reconcile once, without replaying it.
-    try {
-      if (JSON.stringify((await catalog.getVersioned(root.itemId))?.value) === JSON.stringify(next)) return result;
-    } catch { /* The UI must offer a read, not encourage a second write. */ }
+    try { if (JSON.stringify((await catalog.getVersioned(root.itemId))?.value) === JSON.stringify(next)) return result; } catch { /* fallback */ }
     catalogFail("SAVE_OUTCOME_UNKNOWN", "Save outcome unknown. Reload the product before saving again.");
   }
-  if (!applied.applied)
-    catalogFail("COMMAND_CONFLICT", PRODUCT_MOVED);
+  if (!applied.applied) catalogFail("COMMAND_CONFLICT", PRODUCT_MOVED);
   return result;
 }

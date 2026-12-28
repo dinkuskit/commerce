@@ -1,9 +1,9 @@
 import type { EmailBeforeSendEvent, EmailMessage, PluginContext, StorageCollection } from "emdash";
 import { isRecord, sortedKeys } from "../../shared/record.js";
-import { refuse } from "../../shared/refuse.js";
+import { refuseRoute as door } from "../../shared/refuse.js";
 import { mintGuestCapability } from "./capability.js";
 import { cartLines, stopKey } from "./guest.js";
-import { currentAttempt } from "./orchestrate.js";
+import { currentAttempt, paidOf } from "./orchestrate.js";
 import { canonicalizeHttpOrigin } from "./site-scope.js";
 import type { CheckoutRecord, GuestCapabilityRecord } from "./types.js";
 
@@ -28,9 +28,14 @@ export async function remindCarts(ctx: PluginContext, now: number): Promise<void
     const record = found?.value;
     if (!found || !record?.remindAt || +record.remindAt > now) continue;
     const { remindAt: _, ...rest } = record;
-    const attempt = currentAttempt(record.attempts);
-    if (attempt?.phase !== "released" && attempt?.phase !== "paid") {
-      await carts.compareAndSet(id, found.revision, { ...record, remindAt: String(now + 3600) });
+    const attempt = currentAttempt(record.attempts, record.paymentWinner);
+    if (paidOf(record)) {
+      await carts.compareAndSet(id, found.revision, rest);
+      continue;
+    }
+    const hasEnd = typeof attempt?.endedAt === "number";
+    if (!attempt || attempt.phase !== "released" || hasEnd && now < attempt.endedAt! + 36_000) {
+      await carts.compareAndSet(id, found.revision, { ...record, remindAt: String(!attempt || attempt.phase !== "released" ? now + 3600 : attempt.endedAt! + 36_000) });
       continue;
     }
     const email = attempt.contactSnapshot?.contact.email, hash = email && await stopKey(email);
@@ -53,7 +58,6 @@ const ENT: Record<string, string> = {
   equals: "=", sol: "/", quest: "?", num: "#", colon: ":", tab: "\t", newline: "\n", period: ".", percnt: "%",
 };
 const ATTR_RE = /([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s<>]+)))?/g;
-const RAW_SKIP = /^(?:script|style|template)$/i;
 
 const decodeHtml = (s: string) => s.replace(
   /&(?:([a-z]+);|#(\d+);?|#x([0-9a-f]+);?)/gi,
@@ -70,10 +74,6 @@ const stripUrl = (s: string) => {
   while (b > a && s.charCodeAt(b - 1) <= 32) b--;
   return s.slice(a, b).replace(/[\t\r\n]/g, "");
 };
-
-function door(code: string, words: string, status: number): never {
-  throw refuse(code, words, status);
-}
 
 /**
  * The last check before a cart reminder is sent (commerce-abandoned-cart-email-20261122,
@@ -99,10 +99,10 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
   const check = (raw: string, attr: boolean) => {
     if (attr) raw = stripUrl(raw);
     else {
-      const O = "([{\"'‘’‚“”„«»‹›";
+      const Q = "\"'‘’‚“”„«»‹›", O = "([{" + Q, C = ")]}" + Q + ".,;:!?";
       let a = 0, e = raw.length;
       while (a < e && O.includes(raw[a]!)) a++;
-      while (e > a && (")]}\"'‘’‚“”„«»‹›.,;:!?").includes(raw[e - 1]!)) e--;
+      while (e > a && C.includes(raw[e - 1]!)) e--;
       raw = raw.slice(a, e);
       if (!raw.includes("cart")) return;
       const okPrefix = (p: number) => p > 0 && ("=" + O).includes(raw[p - 1]!) && !/^[a-z][a-z0-9+.-]*:./i.test(raw.slice(0, p - 1));
@@ -143,27 +143,23 @@ export async function refuseStoppedCartEmail({ message }: EmailBeforeSendEvent, 
       if (j >= n) break;
       const head = html.slice(lt + 1, j), tm = /^([a-z0-9-]+)/i.exec(head), tag = tm?.[1]?.toLowerCase() ?? "";
       i = j + 1;
-      if (tag && RAW_SKIP.test(tag)) {
+      if (!tag) continue;
+      if (tag === "script" || tag === "style" || tag === "template") {
         const closeRe = new RegExp(`</${tag}[\\s/>]`, "gi");
         closeRe.lastIndex = i;
         const m = closeRe.exec(html);
         i = m ? (html.indexOf(">", m.index) + 1 || n) : n;
         continue;
       }
-      if (!tag) continue;
       const seen = new Set<string>();
       for (const a of head.slice(tm![0].length).matchAll(ATTR_RE)) {
-        const name = a[1]!.toLowerCase();
+        const name = a[1]!.toLowerCase(), val = a[2] ?? a[3] ?? a[4];
         if (seen.has(name)) continue;
         seen.add(name);
-        const val = a[2] ?? a[3] ?? a[4];
         if (val === undefined) continue;
-        const isLink =
-          (name === "href" && (tag === "a" || tag === "area"))
-          || (name === "action" && tag === "form")
-          || (name === "formaction" && (tag === "button" || tag === "input"))
-          || (name === "src" && /^(?:img|iframe|input|embed|frame)$/.test(tag));
-        if (isLink) check(decodeHtml(val), true);
+        if (name === "href" && (tag === "a" || tag === "area") || name === "action" && tag === "form" ||
+            name === "formaction" && (tag === "button" || tag === "input") ||
+            name === "src" && "img,iframe,input,embed,frame".split(",").includes(tag)) check(decodeHtml(val), true);
       }
     }
   }

@@ -3,7 +3,7 @@ import { utcTimestamp } from "../../shared/clock.js";
 import { cut, lineOptions, oneLine } from "../../shared/line-text.js";
 import { readMany } from "../../shared/read-many.js";
 import { isRecord, sortedKeys } from "../../shared/record.js";
-import { refuse } from "../../shared/refuse.js";
+import { refuseRoute } from "../../shared/refuse.js";
 import { checkOrder, completeOrder, orderFacts, shipKeyOf, ORDERS_COLLECTION, type OrderRecord, type OrdersCollection } from "./store.js";
 
 /**
@@ -60,24 +60,23 @@ async function waiting(orders: Orders): Promise<OrderRecord[]> {
 async function pending(orders: Orders, items: ShipItemLookup) {
   const ids = new Set<string>();
   const due = (await waiting(orders)).map(record => ({ record, lines: record.paidOrder.lines.map(line => ({ line,
-    paid: record.paidOrder.variantSelections?.find(choice => choice.catalogItemId === line.catalogItemId)?.fulfillment })).filter(({ paid }) => paid !== "digital") })).filter(({ lines }, index) => {
+    paid: record.paidOrder.variantSelections?.find(c => c.catalogItemId === line.catalogItemId)?.fulfillment })).filter(({ paid }) => paid !== "digital") })).filter(({ lines }, i) => {
     const all = new Set([...ids, ...lines.map(({ line }) => line.catalogItemId)]);
-    if (index && all.size > LOOKED_UP) return false;
+    if (i && all.size > LOOKED_UP) return false;
     all.forEach(id => ids.add(id));
     return true;
   });
-  const catalog = ids.size ? await items([...ids]) : new Map<string, ShipItemFacts | null>();
+  const catalog = ids.size ? await items([...ids]) : new Map<string, ShipItemFacts | null>(), clean = (s?: string) => oneLine(s) || undefined;
   return due.map(({ record, lines }) => {
     const facts = orderFacts(record), { completed } = facts;
     return {
       schema: SHIP_ORDER_SCHEMA, ...facts, email: null,
-      shipTo: Object.fromEntries(Object.entries(facts.shipTo!).map(([field, text]) => [field, oneLine(text) || undefined])),
-      completed: completed && { ...completed, carrier: oneLine(completed.carrier) || undefined, tracking: oneLine(completed.tracking) || undefined },
+      shipTo: Object.fromEntries(Object.entries(facts.shipTo!).map(([k, t]) => [k, clean(t)])),
+      completed: completed && { ...completed, carrier: clean(completed.carrier), tracking: clean(completed.tracking) },
       lines: lines.flatMap(({ line: { catalogItemId, name, quantity, unitPrice }, paid }) => {
         const item = catalog.get(catalogItemId), options = cut(lineOptions(record.paidOrder, catalogItemId));
-        // Digital items are never sent; every line says it is physical so a reader need not assume it.
         return !paid && item?.physical === false ? [] : [{ catalogItemId, name: oneLine(name), quantity, unitPrice, fulfillment: "physical",
-          ...(options ? { options } : {}), ...(item?.weightOz ? { weightOz: item.weightOz } : {}) }];
+          ...options && { options }, ...item?.weightOz && { weightOz: item.weightOz } }];
       }),
     };
   });
@@ -121,11 +120,11 @@ async function settle(orders: Orders, labels: unknown[], took: unknown[]): Promi
 
 /** `POST fulfillment`, for the store's own code only. */
 export async function fulfillment(route: { input: unknown; user?: unknown }, ctx: PluginContext, items: ShipItemLookup) {
-  if (route.user) throw refuse("STORE_ONLY", "Only the store's own code may use this door.", 403);
+  if (route.user) refuseRoute("STORE_ONLY", "Only the store's own code may use this door.", 403);
   const input = isRecord(route.input) ? route.input : {}, orders = ctx.storage[ORDERS_COLLECTION] as Orders, { op, labels = [], taken = [] } = input;
   if (op === "pending" && sortedKeys(input) === "op") return { orders: await pending(orders, items) };
   if (op === "settle" && /^(labels,)?op(,taken)?$/.test(sortedKeys(input)) && Array.isArray(labels) && Array.isArray(taken) && labels.length <= 100 && taken.length <= 100) {
     return { done: await settle(orders, labels, taken) };
   }
-  throw refuse("BAD_FULFILLMENT", "Send { op: \"pending\" } or { op: \"settle\", labels, taken }.", 400);
+  refuseRoute("BAD_FULFILLMENT", "Send { op: \"pending\" } or { op: \"settle\", labels, taken }.", 400);
 }

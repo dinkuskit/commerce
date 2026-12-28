@@ -401,3 +401,27 @@ test('a blank SKU with a refused first price keeps the generated SKU, so fixing 
   assert.deepEqual(fixed.toast, { type: 'success', message: 'Product saved' });
   assert.deepEqual([(await product(store, id)).regular, (await product(store, id)).sku], ['9.00', made.sku]);
 });
+
+test('adding a second option admits values named only in existing-member assignments', async () => {
+  const { ctx, store } = shop();
+  savePage(ctx, 'Hoodie');
+  await commerceAdmin({ input: { type: 'form_submit', action_id: 'sell:11111111-aaaa-bbbb-cccc-bbbbbbbbbbbb', values: { regular: '30', sale: '', sku: 'HOODIE', stockStatus: 'in-stock', physical: true } } }, ctx);
+  const id = await pageProduct(store.pages, 'page-1');
+  const addFirst = forms(await commerceAdmin({ input: { type: 'panel_load' } }, ctx)).find((f) => f.submit.label === 'Add options');
+  const firstAdded = await commerceAdmin({ input: { type: 'form_submit', action_id: addFirst.submit.action_id, values: { optionLabel: 'Size', values: 'Small, Large' } } }, ctx);
+  assert.notEqual(firstAdded.toast?.type, 'error', JSON.stringify(firstAdded.toast));
+  const hoodie = await product(store, id);
+  const [m1, m2] = hoodie.variantProduct.members;
+  const addSecond = forms(firstAdded).find((f) => f.submit.action_id.startsWith('variant:["option"'));
+  const secondAdded = await commerceAdmin({
+    input: {
+      type: 'form_submit',
+      action_id: addSecond.submit.action_id,
+      values: { optionLabel: 'Color', values: 'Sand, Ink', ['member:' + m1.catalogItemId]: 'Sand', ['member:' + m2.catalogItemId]: 'Green' },
+    },
+  }, ctx);
+  assert.notEqual(secondAdded.toast?.type, 'error', JSON.stringify(secondAdded.toast));
+  const updated = await product(store, id);
+  const color = updated.variantProduct.options.find((o) => o.label === 'Color');
+  assert.deepEqual(color.values.map((v) => v.label), ['Sand', 'Ink', 'Green']);
+});

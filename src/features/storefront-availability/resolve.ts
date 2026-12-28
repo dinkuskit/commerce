@@ -42,112 +42,41 @@ type ManagedCatalogItemRecord = Omit<CatalogItemRecord, "stockManagement"> & {
 };
 
 function normalizeInput(value: unknown): ResolveManagedStorefrontAvailabilityInput {
-  if (!isRecord(value)) {
-    invalidAvailabilityInput("request body must be an object");
-  }
-  const input = value as Record<string, unknown>;
-  if (
-    Object.keys(input).length !== 1 ||
-    typeof input.catalogItemId !== "string" ||
-    input.catalogItemId.trim().length === 0
-  ) {
+  if (!isRecord(value)) invalidAvailabilityInput("request body must be an object");
+  if (Object.keys(value).length !== 1 || typeof value.catalogItemId !== "string" || !value.catalogItemId.trim())
     invalidAvailabilityInput("request body has an invalid field");
-  }
-  return { catalogItemId: input.catalogItemId.trim() };
+  return { catalogItemId: value.catalogItemId.trim() };
 }
 
-function availabilityResult(
-  catalogItemId: string,
-  status: StorefrontAvailabilityResult["status"],
-  sellable: boolean,
-  displayQuantity?: ExactQuantity,
-  listable = true,
-): StorefrontAvailabilityResult {
-  return {
-    schema: STOREFRONT_AVAILABILITY_RESULT_SCHEMA,
-    catalogItemId,
-    status,
-    sellable,
-    ...(displayQuantity ? { displayQuantity } : {}),
-    listable,
-  };
-}
+const availabilityResult = (catalogItemId: string, status: StorefrontAvailabilityResult["status"], sellable: boolean, displayQuantity?: ExactQuantity, listable = true): StorefrontAvailabilityResult =>
+  ({ schema: STOREFRONT_AVAILABILITY_RESULT_SCHEMA, catalogItemId, status, sellable, ...displayQuantity && { displayQuantity }, listable });
 
-function unavailable(
-  catalogItemId: string,
-  listable = true,
-): StorefrontAvailabilityResult {
-  return availabilityResult(catalogItemId, "availability-unavailable", false, undefined, listable);
-}
+const unavailable = (catalogItemId: string, listable = true) => availabilityResult(catalogItemId, "availability-unavailable", false, undefined, listable);
 
-async function hideOutOfStockEnabled(
-  storage: StorefrontAvailabilityStorage,
-): Promise<boolean> {
-  if (!storage.listing) return false;
-  return (await loadOutOfStockListing(storage.listing)).hideOutOfStock;
-}
-
-async function applyOutOfStockListing(
-  storage: StorefrontAvailabilityStorage,
-  result: StorefrontAvailabilityResult,
-): Promise<StorefrontAvailabilityResult> {
+async function applyOutOfStockListing(storage: StorefrontAvailabilityStorage, result: StorefrontAvailabilityResult): Promise<StorefrontAvailabilityResult> {
   if (result.status !== "out-of-stock" || !result.listable) return result;
-  try {
-    if (!await hideOutOfStockEnabled(storage)) return result;
-  } catch {
-    // An unreadable listing setting hides the item.
-  }
+  try { if (!storage.listing || !(await loadOutOfStockListing(storage.listing)).hideOutOfStock) return result; } catch { /* hide on error */ }
   return { ...result, listable: false };
 }
 
-function normalizeCatalogItem(
-  stored: CatalogStorageRecord | null,
-  catalogItemId: string,
-): CatalogItemRecord | null {
-  if (stored === null || stored.recordKind !== "catalog-item") return null;
-  if (stored.itemId !== catalogItemId) return null;
-  return {
-    ...stored,
-    creationIntent: stored.creationIntent ?? { manageStock: false },
-    stockManagement: normalizeStoredStockManagement(stored.stockManagement),
-  };
-}
+const normalizeCatalogItem = (stored: CatalogStorageRecord | null, catalogItemId: string): CatalogItemRecord | null =>
+  stored?.recordKind === "catalog-item" && stored.itemId === catalogItemId
+    ? { ...stored, creationIntent: stored.creationIntent ?? { manageStock: false }, stockManagement: normalizeStoredStockManagement(stored.stockManagement) } : null;
 
-/** A Draft product, or a choice of one, is off the shop and refused at checkout. Only the product record holds the state. */
 async function inDraft(storage: StorefrontAvailabilityStorage, item: CatalogItemRecord): Promise<boolean> {
   if (offShop(item) || !item.variantProductId) return offShop(item);
-  try {
-    const parent = await storage.catalog.get(item.variantProductId);
-    return parent?.recordKind !== "catalog-item" || offShop(parent);
-  } catch {
-    return true;
-  }
+  try { const p = await storage.catalog.get(item.variantProductId); return p?.recordKind !== "catalog-item" || offShop(p); } catch { return true; }
 }
 
-function isManagedCatalogItem(
-  item: CatalogItemRecord,
-): item is ManagedCatalogItemRecord {
-  return item.stockManagement.mode === "managed";
-}
+const isManagedCatalogItem = (item: CatalogItemRecord): item is ManagedCatalogItemRecord => item.stockManagement.mode === "managed";
 
-async function loadCatalogItemForAvailability(
-  storage: StorefrontAvailabilityStorage["catalog"],
-  catalogItemId: string,
-): Promise<CatalogItemRecord | null> {
+async function loadCatalogItemForAvailability(storage: StorefrontAvailabilityStorage["catalog"], catalogItemId: string): Promise<CatalogItemRecord | null> {
   let stored: CatalogStorageRecord | null;
   try {
     stored = await storage.get(catalogItemId);
-    if (stored?.recordKind === "catalog-item" && stored.variantProductId)
-      stored = (await catalogRoot(storage, catalogItemId)).current;
-  } catch {
-    return null;
-  }
-  if (stored === null || stored.recordKind !== "catalog-item") {
-    throw new StorefrontAvailabilityError(
-      "CATALOG_ITEM_NOT_FOUND",
-      "catalog item was not found",
-    );
-  }
+    if (stored?.recordKind === "catalog-item" && stored.variantProductId) stored = (await catalogRoot(storage, catalogItemId)).current;
+  } catch { return null; }
+  if (stored?.recordKind !== "catalog-item") throw new StorefrontAvailabilityError("CATALOG_ITEM_NOT_FOUND", "catalog item was not found");
   return normalizeCatalogItem(stored, catalogItemId);
 }
 
@@ -373,7 +302,7 @@ export async function resolveStorefrontAvailability(
     // No Registry store has an Inventory binding, so a managed item there is
     // unavailable, exactly as resolveManagedItem answers without one.
     if (REGISTRY_BUILD) return unavailable(item.itemId);
-    return applyOutOfStockListing(
+    else return applyOutOfStockListing(
       storage,
       await resolveManagedItem(storage, item, execution),
     );

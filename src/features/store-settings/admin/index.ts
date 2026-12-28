@@ -48,60 +48,49 @@ export function merchantStoreSettingsInteraction(input: unknown): boolean {
 }
 
 function response(settings: MerchantStoreSettings, revision: string | null, notice?: { title: string; variant: "default" | "error" }, draft?: Record<string, unknown>): BlockResponse {
-  const values = draft ?? valuesFor(settings);
-  const blocks: Block[] = [
+  const v = draft ?? valuesFor(settings);
+  return { blocks: [
     header("Merchant store settings"),
     note("Checkout refuses a physical delivery outside your shipping destinations."),
     note(settings.storeCountry === null ? "Choose your store country first; blank destinations then default to it." : "A blank list means no enabled destinations."),
-  ];
-  if (notice) blocks.push({ type: "banner", title: notice.title, variant: notice.variant });
-  blocks.push(formBlock(`${BLOCK_PREFIX}${revision ?? "null"}`, [
-      { type: "text_input", action_id: "storeCountry", label: "Store country (ISO alpha-2 code)", placeholder: "e.g. CA", initial_value: String(values.storeCountry ?? "") },
-      { type: "text_input", action_id: "shippingCountries", label: "Allowed physical shipping destinations (comma-separated codes)", initial_value: String(values.shippingCountries ?? "") },
-      { type: "toggle", action_id: "requirePhoneNumber", label: "Require a phone number", description: "Require customers to include a phone number at checkout.", initial_value: values.requirePhoneNumber === true },
-  ], { label: "Save merchant settings", action_id: ACTION }));
-  return { blocks };
+    ...notice ? [{ type: "banner" as const, title: notice.title, variant: notice.variant }] : [],
+    formBlock(`${BLOCK_PREFIX}${revision ?? "null"}`, [
+      { type: "text_input", action_id: "storeCountry", label: "Store country (ISO alpha-2 code)", placeholder: "e.g. CA", initial_value: String(v.storeCountry ?? "") },
+      { type: "text_input", action_id: "shippingCountries", label: "Allowed physical shipping destinations (comma-separated codes)", initial_value: String(v.shippingCountries ?? "") },
+      { type: "toggle", action_id: "requirePhoneNumber", label: "Require a phone number", description: "Require customers to include a phone number at checkout.", initial_value: v.requirePhoneNumber === true },
+    ], { label: "Save merchant settings", action_id: ACTION }),
+  ] };
 }
 
 export async function merchantStoreSettingsBlocks(route: SandboxedRouteContext, ctx: PluginContext): Promise<BlockResponse> {
-  if (!merchantStoreSettingsAuthorized(route)) {
-    throw new StoreSettingsError("UNAUTHORIZED", "Merchant store settings require an authenticated editor admin");
-  }
+  if (!merchantStoreSettingsAuthorized(route)) throw new StoreSettingsError("UNAUTHORIZED", "Merchant store settings require an authenticated editor admin");
   const input = object(route.input);
   if (input.type === "page_load" || input.action_id === "merchant-store-settings") {
     const loaded = await loadMerchantStoreSettings(ctx.settings);
     return response(loaded.settings, loaded.revision);
   }
   if (input.type !== "form_submit" || input.action_id !== ACTION) invalidStoreSettings("unknown merchant settings interaction");
-  const draft = object(input.values);
-  const revision = revisionFrom(input);
+  const draft = object(input.values), revision = revisionFrom(input);
+  const errNotice = (e: StoreSettingsError) => ({ title: e.message, variant: "error" as const });
   let current;
   try { current = await loadMerchantStoreSettings(ctx.settings); }
   catch (error) {
     if (!(error instanceof StoreSettingsError)) throw error;
-    return response(DEFAULT_SETTINGS, revision, { title: error.message, variant: "error" }, draft);
+    return response(DEFAULT_SETTINGS, revision, errNotice(error), draft);
   }
   try {
-    // Country becomes required after setup. A form drawn before that change
-    // needs conflict recovery, not validation against the newer settings.
     assertCurrentMerchantStoreSettings(current.revision === revision);
-    const countryValue = text(draft.storeCountry, "storeCountry").trim();
-    if (!countryValue && current.settings.storeCountry !== null) {
-      invalidStoreSettings("Store country is required");
-    }
+    const countryValue = text(draft.storeCountry, "storeCountry").trim(), first = current.settings.storeCountry === null;
+    if (!countryValue && !first) invalidStoreSettings("Store country is required");
     const shipping = list(draft.shippingCountries, "shippingCountries");
-    const first = current.settings.storeCountry === null;
-    const raw = {
-      ...(countryValue ? { storeCountry: countryValue } : {}),
-      ...(!first || shipping.length ? { shippingCountries: shipping } : {}),
-      requirePhoneNumber: draft.requirePhoneNumber,
-      expectedRevision: revision,
-    };
-    const saved = await saveMerchantStoreSettings(ctx.settings, raw);
+    const saved = await saveMerchantStoreSettings(ctx.settings, {
+      ...countryValue && { storeCountry: countryValue }, ...(!first || shipping.length) && { shippingCountries: shipping },
+      requirePhoneNumber: draft.requirePhoneNumber, expectedRevision: revision,
+    });
     return response(saved.settings, saved.revision, { title: "Merchant settings saved", variant: "default" });
   } catch (error) {
     if (!(error instanceof StoreSettingsError)) throw error;
-    const failed = response(current.settings, revision, { title: error.message, variant: "error" }, draft);
+    const failed = response(current.settings, revision, errNotice(error), draft);
     if (error.code === "CONFLICT") failed.blocks.push(actionsBlock({ type: "button", label: "Reload saved settings", action_id: "merchant-store-settings" }));
     return failed;
   }

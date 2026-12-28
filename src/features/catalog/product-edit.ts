@@ -23,22 +23,16 @@ const moved = () => catalogFail("COMMAND_CONFLICT", PRODUCT_MOVED);
 export async function editProduct(catalog: Catalog, catalogItemId: unknown,
   edit: (item: CatalogItemRecord) => CatalogItemRecord | null | Promise<CatalogItemRecord | null>, variants = false, fence?: ProductFence): Promise<boolean> {
   if (typeof catalogItemId !== "string" || !catalogItemId || catalogItemId.length > 1024) invalidCatalogInput("invalid catalogItemId");
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const stored = await catalog.getVersioned(catalogItemId);
-    const current = stored?.value as CatalogItemRecord | undefined;
-    // A variant's own record is edited only where the edit is its own fact, such as its SKU.
-    if (!stored || current?.recordKind !== "catalog-item" || current.itemId !== catalogItemId || (current.variantProductId && !variants))
+  for (let i = 0; i < 4; i++) {
+    const stored = await catalog.getVersioned(catalogItemId), current = stored?.value as CatalogItemRecord | undefined;
+    if (!stored || current?.recordKind !== "catalog-item" || current.itemId !== catalogItemId || current.variantProductId && !variants)
       catalogFail("CATALOG_ITEM_NOT_FOUND", "Product not found.");
-    // A variant's SKU lives on its own record, but the form read the product's revision: that is the fence.
     const root = fence && current.variantProductId ? await catalog.getVersioned(current.variantProductId) : stored;
     if (fence && fence.revision !== "catalog:" + root?.revision) moved();
     const next = await edit(current);
     if (!next) return false;
     const written = await catalog.compareAndSet(catalogItemId, stored.revision, next);
-    if (written.applied) {
-      if (fence && root === stored) fence.revision = "catalog:" + written.revision;
-      return true;
-    }
+    if (written.applied) { if (fence && root === stored) fence.revision = "catalog:" + written.revision; return true; }
     if (fence) moved();
   }
   keptChanging();

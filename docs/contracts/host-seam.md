@@ -12,11 +12,14 @@ a package in that repository, not on npm. Another host can follow this contract
 instead.
 
 ```text
-once     Commerce  checkout/host          <- the payment account the store uses
+once     Commerce  checkout/host          <- the payment account + optional capabilities
          host                              writes host_proof_key into Commerce and Payments
 checkout Commerce  checkout/addons/start  -> lock: the frozen payment request
          Payments                          opens a session for exactly that lock
-         Commerce  checkout/session       <- the session, or that it ended unpaid
+         Commerce  checkout/session       <- the session, hold/in-flight/checkpoint, or unpaid end
+cancel   Commerce  checkout/cancel        -> CAS cancelling + generation lease + lock
+         Payments                          cancels / verifies terminal unpaid state
+         Commerce  checkout/session       <- expired-unpaid / not-created / release-checkpoint
 paid     Payments                          signs a financial event (D10)
          Commerce  checkout/financial-event  <- the event: the only step that marks an order paid
 minute   Commerce  fulfillment            <-> Ship's own plugin (commerce-handoffs.md)
@@ -25,7 +28,7 @@ minute   Commerce  fulfillment            <-> Ship's own plugin (commerce-handof
 ## Who may call
 
 `checkout/host`, `checkout/session`, `checkout/financial-event`,
-`checkout/addons/start` and `fulfillment` are private (`public: false`, `plugins:manage`), take POST only, and refuse every
+`checkout/addons/start`, `checkout/cancel` and `fulfillment` are private (`public: false`, `plugins:manage`), take POST only, and refuse every
 call that carries a signed-in person, an Administrator or an API token included,
 with `STORE_ONLY`. Over HTTP EmDash lets only a signed-in person reach a private
 route, so a call with nobody is the store's own code.
@@ -43,17 +46,22 @@ string into both plugins' encrypted `host_proof_key` setting:
 { "activeKid": "v1", "keys": { "v1": "<64 lowercase hex characters>" } }
 ```
 
-`POST checkout/host` then names the account:
+`POST checkout/host` then names the account and optional host capabilities:
 
 ```json
-{ "contract": 1, "provider": "stripe", "mode": "test", "merchantAccountId": "…", "storeId": "…" }
+{
+  "contract": 1, "provider": "stripe", "mode": "test", "merchantAccountId": "…", "storeId": "…",
+  "capabilities": { "paymentsCancel": true, "pinnedHolds": true, "boundForms": true, "acceptUi": true }
+}
 ```
 
 | Answer | Meaning |
 | --- | --- |
-| `{ contract: 1, ready: true, kid }` | Saved, or unchanged. Compare `kid` with the one Payments holds. |
+| `{ contract: 1, ready: true, kid, capabilities? }` | Saved, or unchanged. Compare `kid` with the one Payments holds. `capabilities` is echoed when supplied; omitting it keeps legacy mode (supersede disabled). |
 | `{ contract: 1, ready: false }` | Commerce has no usable `host_proof_key`, or the caller speaks another contract version. Nothing was saved. |
-| `BAD_HOST_BINDING` | A field is missing, unknown or malformed. `provider` is `stripe` or `authorize_net`, `mode` is `test` or `live`, and `merchantAccountId` holds no colon or space. |
+| `BAD_HOST_BINDING` | A field is missing, unknown or malformed. `provider` is `stripe` or `authorize_net`, `mode` is `test` or `live`, `merchantAccountId` holds no colon or space, and optional `capabilities` carries four booleans (`paymentsCancel`, `pinnedHolds`, `boundForms`, `acceptUi`). |
+
+Supersede (`checkout/cancel` and `cancel_checkout` in `permittedActions`) activates only when `paymentsCancel && pinnedHolds && boundForms` are all `true`. Rolling capabilities back disables new cancels while keeping fences, pinned holds, signed financial events, and in-progress recovery drains intact.
 
 It is safe to repeat and writes only a change. Without both the key and an
 account, `checkout/guest/readiness` answers `unavailable` and starting checkout
@@ -63,8 +71,17 @@ Readiness names the account's `mode` when it is ready.
 ## Locking: `checkout/addons/start`
 
 It takes what it always took (the shopper's cart key and origin, `contact`,
-`addons`, `reviewToken`; add-ons are optional) and, for a checkout waiting for
-payment, also answers:
+`addons`, `reviewToken`; add-ons are optional) plus optional bound fields when
+`capabilities.boundForms` is enabled or supplied:
+
+- `expectedAttemptId` (`null` for new start, active `attemptId` for Continue),
+  `expectedCartVersion`, `idempotencyKey`, and `displayedTotal` (USD minor units,
+  required on Continue).
+- `instrument` (`"stripe" | "accept_ui" | "accept_hosted"`), `couponDeadlineAt`
+  (fixed Unix-second coupon lineage deadline; refuses `< 2160s` remaining with
+  `409 COUPON_WINDOW_TOO_SHORT`), and `pinnedHolds` (`{ couponRef?, stockRef? }`).
+
+For a checkout waiting for payment, it also answers:
 
 ```ts
 lock: {
@@ -84,6 +101,21 @@ lock: {
 - `payment` never carries the shopper's email, phone or addresses.
 - The public routes never answer a lock.
 
+## Cancelling and recovering: `checkout/cancel`
+
+Explicit shopper-initiated cancel or stale-operation recovery (private,
+store-only, same guest capability & origin headers as `checkout/addons/start`):
+
+```json
+{ "expectedAttemptId": "…", "expectedCartVersion": "…", "idempotencyKey": "…", "op": "begin" }
+```
+
+- Refuses combined cancel+edit payloads with `409 CHECKOUT_FROZEN`.
+- Refuses legacy `Accept Hosted` sessions before `earliestVerificationAt`
+  (`max(expiresAt, createdAt + 900) + 300`) **without mutating state** (`409 PAYMENT_HELD`).
+- CAS-transitions `paying -> cancelling` with `{ key, generation, leaseAt }`
+  (or bumps `generation` when `op: "recover"`) and returns `{ ok: true, capabilityId, checkout, cancel, lock }`.
+
 ## Attaching the session: `checkout/session`
 
 ```json
@@ -93,12 +125,16 @@ lock: {
 
 | `outcome` | Send it when | Effect |
 | --- | --- | --- |
-| `open` | Payments opened the session | The shopper's `redirectUrl` is set. The session lasts 1,800 to 1,860 seconds. |
-| `expired-unpaid` (with that `session`) | Payments confirmed it ended and took no money | The cart is free again. |
-| `not-created` (no `session`) | Payments guarantees no session exists for this lock **and none ever will** | The cart is free again. |
+| `open` (optional `instrument`) | Payments opened the session | The shopper's `redirectUrl` is set. The session lasts 1,800 to 1,860 seconds. |
+| `expired-unpaid` (with that `session`, optional `generation`) | Payments confirmed it ended and took no money | Moves to `releasing` (if pinned holds remain) or `released`. |
+| `not-created` (no `session`, optional `generation`) | Payments guarantees no session exists for this lock **and none ever will** | Moves to `releasing` (if pinned holds remain) or `released`. |
+| `held` (`earliestVerificationAt?`, `reason?`, `generation?`) | Processor placed payment on hold (e.g. fraud review) | CAS-reverts `cancelling -> paying`, clears cancel lease, and blocks cancel until verification. |
+| `in_flight` (`generation?`) | Direct card submission is in flight | Marks attempt `inFlight` (`lifecyclePhase: "in_flight"`) so cancel/edit stay blocked until reconciled. |
+| `abort-preparing` (`generation?`) | Preparing step failed before provider issuance | Sets durable issuance ban and releases the attempt. |
+| `release-checkpoint` (`checkpoint: "coupon" | "stock"`, required `generation`) | Pinned external hold released | Records checkpoint (`coupon` before `stock`); transitions `releasing -> released` once all pinned holds clear. |
 
-The answer is `{ orderId, phase, redirectUrl }`. Send the shopper on only when
-`redirectUrl` is not null.
+The answer is `{ orderId, phase, redirectUrl, pendingReleases?, earliestVerificationAt?, held?, inFlight? }`. Send the shopper on only when
+`redirectUrl` is not null. Stale `generation` values are rejected with `409 SESSION_REFUSED`.
 
 - **Nothing sent here can mark an order paid.** `paid` is not an outcome it takes,
   the amount and attempt come from Commerce's own record, and an order with

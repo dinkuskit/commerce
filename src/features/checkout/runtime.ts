@@ -73,50 +73,26 @@ export function bindGuestCheckoutRuntime(
     topLevelSiteUrl?: string;
     checkoutSiteUrl?: string;
     host?: GuestCheckoutHostOptions;
-    /** Entry-bound Orders receiver for the paid-order handoff. */
     paidOrders?: PaidOrderReceiver;
   } = {},
 ): GuestCheckoutRuntime {
-  const constructorSiteUrl = options.constructorSiteUrl ?? options.host?.siteUrl;
-  const runtimeSiteUrl = options.runtimeSiteUrl ?? options.siteUrl;
-  const topLevelSiteUrl = options.topLevelSiteUrl ?? options.host?.topLevelSiteUrl;
-  const checkoutSiteUrl = options.checkoutSiteUrl ?? options.host?.checkoutSiteUrl;
-  const resolved = resolveTrustedSiteOrigin({
-    constructorSiteUrl,
-    topLevelSiteUrl,
-    checkoutSiteUrl,
-    runtimeSiteUrl,
-  });
+  const host = options.host ?? {};
+  const constructorSiteUrl = options.constructorSiteUrl ?? host.siteUrl, runtimeSiteUrl = options.runtimeSiteUrl ?? options.siteUrl;
+  const topLevelSiteUrl = options.topLevelSiteUrl ?? host.topLevelSiteUrl, checkoutSiteUrl = options.checkoutSiteUrl ?? host.checkoutSiteUrl;
+  const resolved = resolveTrustedSiteOrigin({ constructorSiteUrl, topLevelSiteUrl, checkoutSiteUrl, runtimeSiteUrl });
+  const get = (k: keyof GuestCheckoutStorageNames) => names[k] ? storage[names[k]!] : undefined;
   return {
-    carts: storage[names.carts] as Pick<StorageCollection<CheckoutRecord>, "compareAndSet" | "getVersioned">,
-    capabilities: storage[names.capabilities] as Pick<
-      StorageCollection<GuestCapabilityRecord>,
-      "compareAndSet" | "get" | "getVersioned"
-    >,
+    carts: get("carts") as Pick<StorageCollection<CheckoutRecord>, "compareAndSet" | "getVersioned">,
+    capabilities: get("capabilities") as Pick<StorageCollection<GuestCapabilityRecord>, "compareAndSet" | "get" | "getVersioned">,
     catalog: {
-      catalog: storage[names.catalogItems] as Pick<StorageCollection<CatalogStorageRecord>, "get">,
-      prices: storage[names.prices] as CatalogPriceStorage,
-      backorderPolicies: storage[names.backorderPolicies] as CatalogBackorderPolicyStorage,
-      configurations: storage[names.configurations] as StoreInventoryConfigurationStorage,
-      settings: storage[names.settings] as StorefrontAvailabilitySettingsStorage,
-      listing: names.listing
-        ? storage[names.listing] as StorefrontOutOfStockListingStorage
-        : undefined,
-      manualAvailability: storage[names.manualAvailability] as CatalogManualAvailabilityStorage,
+      catalog: get("catalogItems") as Pick<StorageCollection<CatalogStorageRecord>, "get">,
+      prices: get("prices") as CatalogPriceStorage, backorderPolicies: get("backorderPolicies") as CatalogBackorderPolicyStorage,
+      configurations: get("configurations") as StoreInventoryConfigurationStorage, settings: get("settings") as StorefrontAvailabilitySettingsStorage,
+      listing: get("listing") as StorefrontOutOfStockListingStorage | undefined, manualAvailability: get("manualAvailability") as CatalogManualAvailabilityStorage,
     },
-    siteUrl: resolved.ok ? resolved.origin : undefined,
-    constructorSiteUrl,
-    runtimeSiteUrl,
-    topLevelSiteUrl,
-    checkoutSiteUrl,
-    host: options.host ?? {},
-    ...(options.paidOrders ? { paidOrders: options.paidOrders } : {}),
-    ...(options.host?.pricing ? { pricing: options.host.pricing } : {}),
-    ...(names.paymentAssociations && storage[names.paymentAssociations]
-      ? { paymentAssociations: createCheckoutPaymentAssociationPort(
-        storage[names.paymentAssociations] as StorageCollection<CheckoutPaymentAssociation>,
-      ) }
-      : {}),
+    siteUrl: resolved.ok ? resolved.origin : undefined, constructorSiteUrl, runtimeSiteUrl, topLevelSiteUrl, checkoutSiteUrl, host,
+    ...options.paidOrders && { paidOrders: options.paidOrders }, ...host.pricing && { pricing: host.pricing },
+    ...get("paymentAssociations") ? { paymentAssociations: createCheckoutPaymentAssociationPort(get("paymentAssociations") as StorageCollection<CheckoutPaymentAssociation>) } : {},
   };
 }
 

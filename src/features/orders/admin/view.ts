@@ -33,8 +33,9 @@ function payment({ paidOrder: order, finance }: OrderRecord): string {
   return normalizeMoney(order.total).minor === '0' ? 'Nothing to pay' : 'Payment not recorded';
 }
 // Keep repeated Block Kit wire keys in one place: this view ships in the backend.
+const btn = (label: string, action_id: string, extra?: Record<string, unknown>) => ({ type: 'button' as const, label, action_id, ...extra });
 function action(label: string, action_id: string): Block {
-  return actionsBlock({ type: 'button', label, action_id });
+  return actionsBlock(btn(label, action_id) as never);
 }
 function unavailable(title: string, description: string): Block {
   return bannerBlock('error', title, description);
@@ -113,29 +114,28 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string): B
     { type: 'divider' },
     done
       ? { type: 'section', text: ['Shipped ' + when(done.at), done.carrier, done.tracking].filter(Boolean).join(' · '),
-        accessory: { type: 'button', label: 'Move back to Processing', action_id: 'orders.reopen:' + version,
-          confirm: { title: 'Move back to Processing?', text: 'Its carrier, tracking number and completion time are cleared.', confirm: 'Move back', deny: 'Cancel' } } }
+        accessory: btn('Move back to Processing', 'orders.reopen:' + version, {
+          confirm: { title: 'Move back to Processing?', text: 'Its carrier, tracking number and completion time are cleared.', confirm: 'Move back', deny: 'Cancel' } }) }
       : { type: 'section', text: count + (count === 1 ? ' item' : ' items') +
           (stopped(record) ? ' · Payment ' + payment(record).toLowerCase() : ' ready to ship'),
-        accessory: { type: 'button', label: 'Complete order', action_id: 'orders.finish:' + id, style: 'primary' } });
+        accessory: btn('Complete order', 'orders.finish:' + id, { style: 'primary' }) });
     // Pack asks Inventory to pack the tickets reserve minted; it never marks the order packed here.
     // Reserve mints tickets only through an Inventory provider, which the Registry build never has.
     if (!REGISTRY_BUILD && order.ticketIds?.length) blocks.push(action('Pack', 'orders.pack:' + id));
-    blocks.push({ type: 'table', page_action_id: 'orders.items', columns: [
-      { key: 'item', label: 'Item' }, { key: 'options', label: 'Options' }, { key: 'price', label: 'Price' }, { key: 'quantity', label: 'Qty' }, { key: 'total', label: 'Total' }],
-    rows: order.lines.map(line => ({ item: line.name, price: amount(line.unitPrice), quantity: '× ' + line.quantity,
-      options: lineOptions(order, line.catalogItemId),
-      total: amount(BigInt(normalizeMoney(line.unitPrice).minor) * BigInt(line.quantity)) })) } as Block,
-    { type: 'table', page_action_id: 'orders.items', columns: [{ key: 'name', label: payment(record) }, { key: 'value', label: 'Amount' }],
-      rows: [...(pricing ? [['Items subtotal', amount(pricing.merchandiseSubtotal)],
-        ...(+pricing.couponDiscount.minor ? [[('Discount ' + codes(0).join(', ')).trim(), '−' + amount(pricing.couponDiscount)]] : []),
-        // Tax's notes follow the row: "Sales tax · by ZIP, check address" or "· rate typed by owner" (dinkuskit/tax ledger
-        // address-fallback-flag-order, owner-typed-rate-uncovered-states). A taxed order shows the row even at $0.
-        ['Shipping', amount(pricing.shipping.charge)], ...(pricing.tax ? [[['Sales tax', ...codes(1)].join(' · ').replace(/-/g, ' '), amount(pricing.tax)]] : [])] : []), ['Order total', amount(order.total)], ...(record.finance?.refunded ? [['Refunded', '−' + amount(BigInt(record.finance.refunded))]] : [])].map(([name, value]) => ({ name, value })) } as Block,
+    const cols = (pairs: [string, string][]) => pairs.map(([key, label]) => ({ key, label }));
+    blocks.push({ type: 'table', page_action_id: 'orders.items', columns: cols([['item', 'Item'], ['options', 'Options'], ['price', 'Price'], ['quantity', 'Qty'], ['total', 'Total']]),
+      rows: order.lines.map(l => ({ item: l.name, price: amount(l.unitPrice), quantity: '× ' + l.quantity,
+        options: lineOptions(order, l.catalogItemId), total: amount(BigInt(normalizeMoney(l.unitPrice).minor) * BigInt(l.quantity)) })) } as Block,
+    { type: 'table', page_action_id: 'orders.items', columns: cols([['name', payment(record)], ['value', 'Amount']]),
+      rows: [...pricing ? [['Items subtotal', amount(pricing.merchandiseSubtotal)],
+        ...+pricing.couponDiscount.minor ? [[('Discount ' + codes(0).join(', ')).trim(), '−' + amount(pricing.couponDiscount)]] : [],
+        ['Shipping', amount(pricing.shipping.charge)], ...pricing.tax ? [[['Sales tax', ...codes(1)].join(' · ').replace(/-/g, ' '), amount(pricing.tax)]] : []] : [],
+        ['Order total', amount(order.total)], ...record.finance?.refunded ? [['Refunded', '−' + amount(BigInt(record.finance.refunded))]] : []].map(([name, value]) => ({ name, value })) } as Block,
     { type: 'accordion', label: 'Order record', blocks: [
-      text('Order ID: ' + order.orderId), text('Version: ' + (record.revision ?? 1)), text('Receipt: ' + order.receiptId),
-      text('Checkout attempt: ' + order.attemptId), text('Provider payment: ' + (order.paymentId ?? notRecorded)),
-      ...order.lines.map(line => text(line.name + ': ' + line.catalogItemId))] } as Block);
+      ['Order ID', order.orderId], ['Version', record.revision ?? 1], ['Receipt', order.receiptId],
+      ['Checkout attempt', order.attemptId], ['Provider payment', order.paymentId ?? notRecorded],
+      ...order.lines.map(l => [l.name, l.catalogItemId]),
+    ].map(([k, v]) => text(k + ': ' + v)) } as Block);
     return { blocks };
   } catch {
     return { blocks: [header('Orders'), back, unavailable('Orders unavailable', 'Recorded amounts could not be displayed safely.')] };

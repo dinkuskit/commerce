@@ -49,30 +49,18 @@ function admitInput(input: unknown): { number: number; emailKey: string } {
   return { number: +digits, emailKey };
 }
 
-const limited = (row: { value: GuessRecord } | null, now: number) =>
-  row !== null && row.value.tries >= ORDER_LOOKUP_TRIES && now < row.value.expiresAt;
-
-/**
- * Claims one try against a box before any order is read, so a burst of lookups at the same moment gets no more
- * than 5 reads; a used-up box is refused, and a claim that cannot be kept fails closed.
- */
-async function claimTry(guesses: Guesses, id: string, now: number): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+async function adjustTry(guesses: Guesses, id: string, delta: 1 | -1, now = 0): Promise<void> {
+  for (let i = 0; i < 3; i++) {
     const row = await guesses.getVersioned(id);
-    if (limited(row, now)) refuse("LOOKUP_LIMITED");
-    const tries = row && now < row.value.expiresAt ? row.value.tries + 1 : 1;
-    if ((await guesses.compareAndSet(id, row?.revision ?? null, { tries, expiresAt: now + ORDER_LOOKUP_WAIT_SECONDS })).applied) return;
+    if (delta > 0) {
+      if (row && row.value.tries >= ORDER_LOOKUP_TRIES && now < row.value.expiresAt) refuse("LOOKUP_LIMITED");
+      const tries = row && now < row.value.expiresAt ? row.value.tries + 1 : 1;
+      if ((await guesses.compareAndSet(id, row?.revision ?? null, { tries, expiresAt: now + ORDER_LOOKUP_WAIT_SECONDS })).applied) return;
+    } else {
+      if (!row || row.value.tries < 1 || (await guesses.compareAndSet(id, row.revision, { ...row.value, tries: row.value.tries - 1 })).applied) return;
+    }
   }
-  refuse("UNAVAILABLE");
-}
-
-/** Gives a claimed try back: the guess was right, or the lookup stopped before reading an order. */
-async function returnTry(guesses: Guesses, id: string): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const row = await guesses.getVersioned(id);
-    if (!row || row.value.tries < 1) return;
-    if ((await guesses.compareAndSet(id, row.revision, { ...row.value, tries: row.value.tries - 1 })).applied) return;
-  }
+  if (delta > 0) refuse("UNAVAILABLE");
 }
 
 /** One order for its number and checkout email, from a same-origin write on the store's own server page. */
@@ -84,21 +72,15 @@ export async function lookUpOrder(route: { input: unknown; request: { url: strin
     const guesses = ctx.storage[ORDER_LOOKUP_GUESSES_COLLECTION] as Guesses | undefined;
     if (!site.ok || !orders || !guesses) refuse("UNAVAILABLE");
     admitSameOriginWrite({ requestUrl: route.request.url, headers: route.request.headers, siteOrigin: (site as { origin: string }).origin }, () => refuse("ORIGIN_DENIED"));
-    const { number, emailKey } = admitInput(route.input);
-    // Neither box is kept as typed: an email is kept only as its hash.
-    const ids = [`email:${await sha256Hex(emailKey)}`, `number:${number}`];
-    // Each box's try is claimed first and stays counted when the guess is wrong.
-    const claimed: string[] = [];
+    const { number, emailKey } = admitInput(route.input), ids = [`email:${await sha256Hex(emailKey)}`, `number:${number}`], claimed: string[] = [];
+    const undo = async () => { for (const id of claimed) await adjustTry(guesses!, id, -1).catch(() => {}); };
     let record;
     try {
-      for (const id of ids) { await claimTry(guesses!, id, now); claimed.push(id); }
+      for (const id of ids) { await adjustTry(guesses!, id, 1, now); claimed.push(id); }
       record = await findOrderByNumberAndEmail(orders!, number, emailKey);
-    } catch (error) {
-      for (const id of claimed) await returnTry(guesses!, id).catch(() => undefined);
-      throw error;
-    }
+    } catch (error) { await undo(); throw error; }
     if (!record) refuse("ORDER_NOT_FOUND");
-    for (const id of claimed) await returnTry(guesses!, id).catch(() => undefined);
+    await undo();
     return { ok: true, order: projectShopperOrder(record!) };
   } catch (error) {
     const code = error instanceof Refused ? error.code : "UNAVAILABLE";

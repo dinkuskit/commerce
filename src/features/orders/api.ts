@@ -56,47 +56,39 @@ function invalid(): never {
  * a stale change does nothing.
  */
 export async function ordersApi(route: SandboxedRouteContext, ctx: PluginContext): Promise<unknown> {
-  // EmDash already requires content:edit_any, and the admin scope for API tokens; this is the Orders page's own check.
   const role = route.user?.role;
   if (typeof role !== "number" || role < 40) throw new Error("Orders require an Editor or Administrator");
   const input = route.input;
   if (!isRecord(input)) invalid();
-  const allowed = { list: "action,status,offset,cursor,order", show: "action,orderId", complete: "action,orderId,version,carrier,tracking", reopen: "action,orderId,version", address: "action,orderId,version,address" }[typeof input.action == "string" ? input.action : ""];
-  // Only the action's own name: ["complete"] or "toString" would pick a key set and then fall through to reopen.
-  if (typeof allowed != "string" || Object.keys(input).some(key => !allowed.split(",").includes(key))) invalid();
+  const act = typeof input.action === "string" ? input.action : "";
+  const allowed = { list: "status,offset,cursor,order", show: "orderId", complete: "orderId,version,carrier,tracking", reopen: "orderId,version", address: "orderId,version,address" }[act];
+  if (typeof allowed !== "string" || Object.keys(input).some(k => k !== "action" && !allowed.split(",").includes(k))) invalid();
   const collection = ctx.storage[ORDERS_COLLECTION] as OrdersCollection;
-  if (input.action === "list") {
+  if (act === "list") {
     const { status, offset, cursor, order } = input;
     if ((status !== undefined && status !== "processing" && status !== "completed") ||
         (order !== undefined && order !== "newest" && order !== "oldest") ||
-        (offset !== undefined && cursor !== undefined) ||
-        (offset !== undefined && (!Number.isSafeInteger(offset) || (offset as number) < 0))) invalid();
-    const dir: OrdersOrder = order === "newest" ? "newest" : "oldest";
-    const sqlOrder = dir === "newest" ? "desc" : "asc";
+        (offset !== undefined && (cursor !== undefined || !Number.isSafeInteger(offset) || (offset as number) < 0))) invalid();
+    const dir: OrdersOrder = order === "newest" ? "newest" : "oldest", sqlOrder = dir === "newest" ? "desc" : "asc";
     const where = status && { shippedKey: status === "completed" ? { gt: "" } : null };
     if (offset !== undefined) {
-      const start = offset as number;
-      const { orders, total } = await pageOrders(collection, start, where, PAGE, sqlOrder);
-      return { orders: orders.map(apiOrder), total, ...(start + PAGE < total ? { next: start + PAGE } : {}) };
+      const start = offset as number, { orders, total } = await pageOrders(collection, start, where, PAGE, sqlOrder);
+      return { orders: orders.map(apiOrder), total, ...start + PAGE < total && { next: start + PAGE } };
     }
     const after = cursor === undefined ? undefined : decodeCursor(cursor, dir) ?? invalid();
-    // "newest" is the Orders page's own read (descending); anything else keeps the oldest-first read.
     const { orders, total, hasMore } = await cursorPageOrders(collection, where, PAGE, sqlOrder, after);
     const last = hasMore ? orders.at(-1) : undefined;
     const nextCursor = last ? encodeCursor(dir, last.paidKey ? "p" : "l", last.paidKey || last.paidOrder.orderId) : undefined;
-    return { orders: orders.map(apiOrder), total, ...(nextCursor ? { ...(after ? {} : { next: PAGE }), nextCursor } : {}) };
+    return { orders: orders.map(apiOrder), total, ...nextCursor && { ...!after && { next: PAGE }, nextCursor } };
   }
   const id = input.orderId, version = input.version as number;
   if (typeof id !== "string" || !id || id.length > 1024) invalid();
-  if (input.action === "show") {
-    const kept = await collection.get(id);
-    return { order: kept ? apiOrder(kept) : null };
-  }
+  if (act === "show") { const kept = await collection.get(id); return { order: kept ? apiOrder(kept) : null }; }
   if (!Number.isSafeInteger(version) || version < 1) invalid();
   if (!await collection.get(id)) return { result: "not_found" };
-  const result = input.action === "complete"
+  const result = act === "complete"
     ? await completeOrder(collection, id, version, input, utcTimestamp())
-    : input.action === "address"
+    : act === "address"
       ? await correctDelivery(collection, id, version, input.address, (await loadCheckoutContactRequirements(ctx.settings)).shippingCountries)
       : await reopenOrder(collection, id, version);
   return { result, order: apiOrder((await collection.get(id))!) };
