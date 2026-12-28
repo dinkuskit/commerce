@@ -26,7 +26,7 @@ export function ordersInteraction(input: unknown): boolean {
 // What each owner change reports once saved, or when the order moved on since the owner opened it.
 const OUTCOMES: Record<string, [string, string, string, string]> = {
   save: ['Address saved', 'Orders uses the corrected address from now on.', 'Address not saved', 'Check the address and try again.'],
-  complete: ['Order completed', 'The order shows Completed. Store emails, when installed, sends the shipping email.', 'Order not completed', 'Check the order and try again.'],
+  complete: ['Order completed', 'Store emails can send a confirmation. Share tracking corrections directly.', 'Order not completed', 'Check the order and try again.'],
   reopen: ['Moved back to Processing', 'You can correct the address or complete the order again.', 'Order not changed', 'Check the order and try again.'],
 };
 

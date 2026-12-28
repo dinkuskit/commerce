@@ -293,8 +293,9 @@ and are marked **TEST**; do not use them for real fulfillment or postage.
 - Without Ship, use **Complete order** to record shipment by hand. Carrier and
   tracking number are optional, at most 64 characters each. Commerce records the
   completion time and shows the order as Completed; this does not buy a label.
-  Commerce sends no email itself: with the Store emails plugin installed, the
-  shopper gets its shipping confirmation, with the carrier and tracking number.
+  Commerce sends no email itself. With shipping confirmations on and a sender
+  set up, Store emails can send the carrier and tracking number to the shopper.
+  For a test order the email goes to the store's first Administrator instead.
   Shoppers can also see the status, carrier and tracking number on the order
   lookup page when the storefront provides it.
 - When money goes back, the order shows **Partially refunded**, **Refunded** or
@@ -308,6 +309,10 @@ and are marked **TEST**; do not use them for real fulfillment or postage.
   to Processing** and confirm. This clears the completion time, carrier and
   tracking number, but keeps any corrected delivery address. It does not cancel
   a shipping label. Correct the order and complete it again as appropriate.
+  Share corrected tracking directly with the shopper. Store emails can update
+  a shipping confirmation that is still waiting to be sent. If it already
+  went out, Store emails won't send another while it still has the record
+  of the first one.
 
 If an order changed after you opened its form, the stale save changes nothing.
 Open the order again and check its current details before retrying.
@@ -324,7 +329,7 @@ EmDash plugins cannot call each other, so Commerce hands news to the store's oth
 | `cart.left` | A cart was noted as left (see [Abandoned carts](#abandoned-carts)) | Store emails, for the abandoned cart email | `<cart id>:left` |
 
 - `order.paid` carries the order number, the checkout email, the name and delivery address, each item's `catalogItemId`, resolved `productId`, `sku` (or `null` when absent), name, chosen options (such as "Size: M"), quantity and price, the subtotal, discount, shipping and total, and `addons`: each add-on whose answer priced the order, with its reference and the codes the shopper used, so the Coupons plugin can count each use. It also carries `attributes`: the cart's attributes as checkout start froze them, or `null` when the cart had none. A plugin that credits an account or grants access reads them here, once the order is stored as paid, and uses the item id to do it only once. An order paid before the version of Commerce that added it is not news, so upgrading sends no confirmations for old orders.
-- `order.shipped` carries the order number, the time it was marked Completed, the checkout email, the name on the delivery address (or the billing address), the carrier and tracking number when the owner gave them, and each product's catalog ID, name and quantity. Moving an order back to Processing and completing it again sends the same id again, which a receiving plugin already has. An order Completed before the version of Commerce that added this is not news.
+- `order.shipped` carries the order number, the time it was marked Completed, the checkout email, the name on the delivery address (or the billing address), the carrier and tracking number when the owner gave them, and each product's catalog ID, name and quantity. Moving an order back to Processing and completing it again reuses the same id with the new completion time. An order Completed before the version of Commerce that added this is not news.
 - `order.refunded` carries the order number, the checkout email, the name, `refunded` (everything given back so far, not only the last refund), the order total, and each item's catalog ID, name, options and quantity. It does not say which items came back. Two refunds in quick succession can arrive as one item with their total. A dispute is not a refund.
 - `cart.left` carries the checkout email, whether the shopper ticked the box, the cart link and its stop link, and the items when the cart still holds what went to checkout. All of these come from the checkout the cart was noted for. A later checkout of the same cart under another email changes neither the address in the news nor the address its stop link stops.
 - An item of any topic lists at most 50 items, and drops items from the end while the whole item is over 7,500 bytes, so it stays under the courier's 8 KB; `moreLines` counts the ones left out.

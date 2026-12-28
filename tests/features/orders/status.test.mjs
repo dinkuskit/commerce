@@ -121,6 +121,17 @@ test('the owner completes an order from its page and moves it back to Processing
   assert.equal((await listOrders(orders))[0].revision, 3);
 });
 
+test('completing again shows corrected tracking without promising a second shipping email', async () => {
+  const { orders, ctx } = await kept();
+  await completeOrder(orders, 'o1', 1, { tracking: 'T1' }, AT);
+  await reopenOrder(orders, 'o1', 2);
+  const corrected = await ordersBlocks(route({ type: 'form_submit', action_id: 'orders.complete:3:o1', values: { tracking: 'T2' } }), ctx, services);
+  const notice = corrected.blocks.find(block => block.title === 'Order completed');
+  assert.match(notice.description, /Store emails can send/);
+  assert.match(notice.description, /Share tracking corrections directly/);
+  assert.match(JSON.stringify(corrected), /Shipped [^"]+ · T2"/);
+});
+
 test('status changes come only as the expected interaction type', async () => {
   const { orders, ctx } = await kept();
   for (const input of [{ type: 'block_action', action_id: 'orders.complete:1:o1' }, { type: 'form_submit', action_id: 'orders.reopen:1:o1', values: {} },
