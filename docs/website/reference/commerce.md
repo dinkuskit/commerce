@@ -283,10 +283,10 @@ and are marked **TEST**; do not use them for real fulfillment or postage.
   destinations. This changes where the order goes, not its frozen checkout or
   billing address.
 - With Ship, the store hands Ship each paid order within a few minutes, and you buy
-  the label on Ship's own page. A label completes the order here only if the order
-  has not changed since: after **Correct address**, buy a new label for the new
-  address. Each physical item's variant choices (such as Size: M) go with the
-  order, so two sizes of one product show apart when you pack there. For lines
+  the label on Ship's own page. A label completes a Processing order only if it
+  matches the current order version. After **Correct address**, buy a new label
+  for the new address. Each physical item's variant choices (such as Size: M) go
+  with the order, so two sizes of one product show apart when you pack there. For lines
   with a saved variant choice, later catalog edits do not change whether the
   paid item goes in the box. Ship still gets the current catalog weight, when set.
   Orders Ship already has are not resent until the order changes.
@@ -309,8 +309,14 @@ and are marked **TEST**; do not use them for real fulfillment or postage.
   tracking number, but keeps any corrected delivery address. It does not cancel
   a shipping label. Correct the order and complete it again as appropriate.
 
-If an order changed after you opened its form, the stale save changes nothing.
-Open the order again and check its current details before retrying.
+Correcting the address, completing the order or moving it back to Processing
+changes the order version. If you opened a form before one of these changes,
+Commerce won't save it. Open the order again and check the details before retrying.
+
+A refund, void or dispute does **not** change the order version. Even after a
+full refund, submitting **Complete order** or receiving a label from Ship can
+still mark the order as shipped. If you left the form open, choose
+**Back to order** and check the payment before you ship.
 
 ## News for other plugins
 
