@@ -83,6 +83,7 @@ if (inspectOnly) {
 const { report, manifest } = await inspectRegistryTarball(tarballPath, {
   extractDir,
   plugin: expectedIdentity?.plugin ?? null,
+  manifestPlugin: expectedIdentity?.manifestPlugin ?? null,
   release: expectedIdentity?.release ?? null,
   baselineBytes: baseline.bytes,
   baselineName: baseline.name,

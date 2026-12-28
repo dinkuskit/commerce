@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { effectiveSelector } from "./beta-release.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const repositoryRoot = join(here, "..");
@@ -493,10 +494,11 @@ export async function inspectRegistryTarball(tarballPath, options = {}) {
     }
     const manifestPlugin = typeof manifest?.id === "string" && manifest.id.trim() ? manifest.id.trim() : null;
     const manifestRelease = typeof manifest?.version === "string" && manifest.version.trim() ? manifest.version.trim() : null;
+    const expectedManifestPlugin = options.manifestPlugin ?? options.plugin ?? null;
     const identityErrors = [];
-    if (options.plugin !== undefined && options.plugin !== null && manifestPlugin !== options.plugin) {
+    if (expectedManifestPlugin !== null && manifestPlugin !== expectedManifestPlugin) {
       identityErrors.push(
-        `Registry bundle manifest.json id "${manifestPlugin ?? ""}" does not match expected plugin "${options.plugin}"`,
+        `Registry bundle manifest.json id "${manifestPlugin ?? ""}" does not match expected plugin "${expectedManifestPlugin}"`,
       );
     }
     if (options.release !== undefined && options.release !== null && manifestRelease !== options.release) {
@@ -507,7 +509,7 @@ export async function inspectRegistryTarball(tarballPath, options = {}) {
     const evaluated = evaluateRegistryBundle({
       entries,
       primaryArtifact: options.primaryArtifact ?? "backend.js",
-      plugin: manifestPlugin,
+      plugin: options.plugin ?? manifestPlugin,
       release: manifestRelease,
       baselineBytes: options.baselineBytes ?? null,
       baselineName: options.baselineName ?? null,
@@ -640,9 +642,18 @@ export async function readPackagePluginIdentity(root = process.cwd()) {
   if (manifest.version !== undefined && manifest.version !== pkg.version) {
     throw new Error(`emdash-plugin.jsonc version "${manifest.version}" does not match package.json version "${pkg.version}"`);
   }
+  const manifestPlugin = manifest.slug.trim();
+  const release = pkg.version.trim();
+  const selector = effectiveSelector(`${manifestPlugin}@${release}`);
+  if (!selector) {
+    throw new Error(`Invalid package plugin identity "${manifestPlugin}@${release}"`);
+  }
+  const plugin = selector.slice(0, selector.lastIndexOf("@"));
   return {
-    plugin: manifest.slug.trim(),
-    release: pkg.version.trim(),
+    plugin,
+    manifestPlugin,
+    release,
+    selector,
     manifest,
     pkg,
     manifestSource,
@@ -688,9 +699,9 @@ export async function inspectExtractedRegistryArtifact({
   }
 
   const identityErrors = [];
-  if (packagedManifest?.id !== identity.plugin) {
+  if (packagedManifest?.id !== identity.manifestPlugin) {
     identityErrors.push(
-      `Packaged manifest.json id "${packagedManifest?.id ?? ""}" does not match emdash-plugin.jsonc slug "${identity.plugin}"`,
+      `Packaged manifest.json id "${packagedManifest?.id ?? ""}" does not match emdash-plugin.jsonc slug "${identity.manifestPlugin}"`,
     );
   }
   if (packagedManifest?.version !== identity.release) {

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { buildPlugin } from "@emdash-cms/plugin-cli";
 
+import { BETA_SLUG_SUFFIX, effectiveSelector } from "../scripts/beta-release.mjs";
+import { stageRegistryListing } from "../scripts/stage-registry-listing.mjs";
 import {
   BASELINE_BYTES_ENV,
   EMERGENCY_RESERVE_BYTES,
@@ -483,87 +485,147 @@ test("check-registry-bundle CLI exercises synthetic packaged tarballs with real-
   assert.match(tooManyRes.stderr, /contains 21 files, exceeds EmDash Registry maximum of 20/);
 });
 
-async function stageIsolatedBuildFixture(t) {
+const SYNTHETIC_WITHIN_TARGET_BYTES = 120_000;
+const SYNTHETIC_RESERVE_BYTES = 124_000;
+
+function syntheticPluginSource(pad) {
+  return [
+    `const m = ["Manage stock is coming soon and cannot be turned on.", "on-backorder", "checkout/addons/start", "Invalid add-on answer", "${pad}"];`,
+    "const h = () => ({ m });",
+    "export default {",
+    "  routes: {",
+    '    admin: { public: false, permission: "plugins:manage", handler: h },',
+    '    "product-panel": { public: false, permission: "plugins:manage", handler: h },',
+    '    "product-media-panel": { public: false, permission: "plugins:manage", handler: h },',
+    '    health: { public: true, methods: ["GET"], handler: h },',
+    "  },",
+    "};",
+    "",
+  ].join("\n");
+}
+
+let cachedSyntheticBaseBytes = null;
+
+async function stageSyntheticBuildFixture(t, { version, targetBytes, padChar = "x", firstChar = padChar }) {
+  const pkg = JSON.parse(await readFile(join(repositoryRoot, "package.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(repositoryRoot, "emdash-plugin.jsonc"), "utf8"));
+  const effectiveVersion = version ?? pkg.version.split("-")[0];
+  const selector = effectiveSelector(`${manifest.slug}@${effectiveVersion}`);
+  assert.ok(selector, `expected valid selector for ${manifest.slug}@${effectiveVersion}`);
+  const effectivePlugin = selector.slice(0, selector.lastIndexOf("@"));
+
   const dir = await mkdtemp(join(tmpdir(), "commerce-workflow-fixture-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  await copyFile(join(repositoryRoot, "package.json"), join(dir, "package.json"));
-  await copyFile(join(repositoryRoot, "emdash-plugin.jsonc"), join(dir, "emdash-plugin.jsonc"));
-  await cp(join(repositoryRoot, ".tmp/sandbox-source"), join(dir, ".tmp/sandbox-source"), { recursive: true });
-  await cp(join(repositoryRoot, "dist/sandbox"), join(dir, "dist/sandbox"), { recursive: true });
-  return dir;
+  const stageDir = join(dir, ".tmp/sandbox-source");
+  await mkdir(join(stageDir, "src"), { recursive: true });
+  await mkdir(join(stageDir, "bundled"), { recursive: true });
+
+  const pkgSource = `${JSON.stringify({ ...pkg, version: effectiveVersion }, null, 2)}\n`;
+  const manifestData = manifest.version !== undefined ? { ...manifest, version: effectiveVersion } : manifest;
+  const manifestSource = `${JSON.stringify(manifestData, null, 2)}\n`;
+  for (const base of [dir, stageDir]) {
+    await writeFile(join(base, "package.json"), pkgSource);
+    await writeFile(join(base, "emdash-plugin.jsonc"), manifestSource);
+  }
+  await stageRegistryListing(repositoryRoot, stageDir);
+
+  const buildExact = async (bytes, fillChar = "x", leadChar = fillChar) => {
+    if (cachedSyntheticBaseBytes === null) {
+      const zeroSrc = syntheticPluginSource("");
+      await writeFile(join(stageDir, "src/plugin.ts"), zeroSrc);
+      await buildPlugin({ dir: stageDir, outDir: join(dir, "dist/sandbox") });
+      cachedSyntheticBaseBytes = (await readFile(join(dir, "dist/sandbox/plugin.mjs"))).byteLength;
+    }
+    const padLen = bytes - cachedSyntheticBaseBytes;
+    assert.ok(padLen >= 0, `targetBytes ${bytes} must be >= synthetic base ${cachedSyntheticBaseBytes}`);
+    const pad = padLen === 0 ? "" : `${leadChar}${fillChar.repeat(padLen - 1)}`;
+    const source = syntheticPluginSource(pad);
+    await writeFile(join(stageDir, "src/plugin.ts"), source);
+    await writeFile(join(stageDir, "bundled/plugin.js"), source);
+    await buildPlugin({ dir: stageDir, outDir: join(dir, "dist/sandbox") });
+    const builtBuf = await readFile(join(dir, "dist/sandbox/plugin.mjs"));
+    assert.equal(builtBuf.byteLength, bytes, `expected exact synthetic backend size ${bytes}, got ${builtBuf.byteLength}`);
+    return { buffer: builtBuf, bytes: builtBuf.byteLength, sha256: sha256Hex(builtBuf) };
+  };
+
+  const built = await buildExact(targetBytes, padChar, firstChar);
+  return {
+    dir,
+    selector,
+    plugin: effectivePlugin,
+    manifestSlug: manifest.slug,
+    release: effectiveVersion,
+    ...built,
+    rebuild: buildExact,
+  };
 }
 
 test("default CI registry-bundle check emits numeric signed delta against the named first-pilot baseline, both margins, and artifact bytes without extra flags", async t => {
   const pkg = JSON.parse(await readFile(join(repositoryRoot, "package.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(repositoryRoot, "emdash-plugin.jsonc"), "utf8"));
+  const stableVersion = pkg.version.split("-")[0];
   assert.match(pkg.scripts["build:sandbox"], /&& node scripts\/check-registry-bundle\.mjs$/);
 
-  const dir = await stageIsolatedBuildFixture(t);
-  const defaultRun = runCheckBundleCli([], { cwd: dir });
-  assert.equal(defaultRun.status, 0, defaultRun.stderr);
-  assert.match(defaultRun.stdout, /registry_bundle=pass status=within-target/);
-  assert.match(defaultRun.stdout, new RegExp(`plugin=dinkus-commerce release=${pkg.version.replaceAll(".", "\\.")} artifact=backend\\.js`));
-  assert.match(defaultRun.stdout, /worker_artifact=dist\/sandbox\/plugin\.mjs worker_bytes=\d+/);
-  assert.match(defaultRun.stdout, /backend_bytes=\d+/);
-  assert.match(defaultRun.stdout, /baseline_name=commerce-pilot-cb3e632b baseline_bytes=122879 delta_bytes=[+-]\d+/);
-  assert.match(defaultRun.stdout, /internal_budget_bytes=122880 internal_budget_remaining_bytes=\d+/);
-  assert.match(defaultRun.stdout, /registry_ceiling_bytes=131072 registry_capacity_remaining_bytes=\d+/);
-  assert.match(defaultRun.stdout, /exception_applied=false/);
+  const releaseShapes = [
+    { kind: "stable", version: stableVersion, slug: manifest.slug },
+    { kind: "beta", version: `${stableVersion}-beta.0`, slug: `${manifest.slug}${BETA_SLUG_SUFFIX}` },
+  ];
 
-  // Explicit override via flag or env replaces the default first-pilot baseline
-  const flagOverride = runCheckBundleCli(["--baseline-bytes", "120000"], { cwd: dir });
-  assert.equal(flagOverride.status, 0, flagOverride.stderr);
-  assert.match(flagOverride.stdout, /baseline_name=override baseline_bytes=120000 delta_bytes=\+\d+/);
+  // Deterministic within-target synthetic prebundle (120,000 B) independent of actual checkout bytes or active approvals.
+  for (const shape of releaseShapes) {
+    const fixture = await stageSyntheticBuildFixture(t, {
+      version: shape.version,
+      targetBytes: SYNTHETIC_WITHIN_TARGET_BYTES,
+    });
+    assert.equal(fixture.plugin, shape.slug);
+    const defaultRun = runCheckBundleCli([], { cwd: fixture.dir });
+    assert.equal(defaultRun.status, 0, `${shape.kind}: ${defaultRun.stderr}`);
+    assert.match(defaultRun.stdout, /registry_bundle=pass status=within-target/);
+    assert.match(
+      defaultRun.stdout,
+      new RegExp(`plugin=${shape.slug} release=${shape.version.replaceAll(".", "\\.")} artifact=backend\\.js`),
+    );
+    assert.match(defaultRun.stdout, /worker_artifact=dist\/sandbox\/plugin\.mjs worker_bytes=120000/);
+    assert.match(defaultRun.stdout, /backend_bytes=120000/);
+    assert.match(defaultRun.stdout, /baseline_name=commerce-pilot-cb3e632b baseline_bytes=122879 delta_bytes=-2879/);
+    assert.match(defaultRun.stdout, /internal_budget_bytes=122880 internal_budget_remaining_bytes=2880/);
+    assert.match(defaultRun.stdout, /registry_ceiling_bytes=131072 registry_capacity_remaining_bytes=11072/);
+    assert.match(defaultRun.stdout, /exception_applied=false/);
 
-  const envOverride = runCheckBundleCli([], { cwd: dir, env: { [BASELINE_BYTES_ENV]: "125000" } });
-  assert.equal(envOverride.status, 0, envOverride.stderr);
-  assert.match(envOverride.stdout, /baseline_name=override baseline_bytes=125000 delta_bytes=-\d+/);
+    // Explicit override via flag or env replaces the default first-pilot baseline
+    const flagOverride = runCheckBundleCli(["--baseline-bytes", "119000"], { cwd: fixture.dir });
+    assert.equal(flagOverride.status, 0, flagOverride.stderr);
+    assert.match(flagOverride.stdout, /baseline_name=override baseline_bytes=119000 delta_bytes=\+1000/);
+
+    const envOverride = runCheckBundleCli([], { cwd: fixture.dir, env: { [BASELINE_BYTES_ENV]: "125000" } });
+    assert.equal(envOverride.status, 0, envOverride.stderr);
+    assert.match(envOverride.stdout, /baseline_name=override baseline_bytes=125000 delta_bytes=-5000/);
+  }
 });
 
-test("single optional exact-artifact approval reaches normal build, release preparation, registry-build verification, and checkout benchmark while rejecting missing, expired, mismatched, and same-size mutated artifacts", async t => {
+test("single optional exact-artifact approval reaches normal build, release preparation, registry-build verification, and checkout benchmark for stable and beta packages while rejecting missing, wrong-selector, expired, mismatched, same-size mutated, and over-ceiling artifacts", async t => {
   const pkg = JSON.parse(await readFile(join(repositoryRoot, "package.json"), "utf8"));
   const manifest = JSON.parse(await readFile(join(repositoryRoot, "emdash-plugin.jsonc"), "utf8"));
-  const dir = await stageIsolatedBuildFixture(t);
-  const stagedPluginPath = join(dir, ".tmp/sandbox-source/src/plugin.ts");
-  const originalSource = await readFile(stagedPluginPath, "utf8");
+  const stableVersion = pkg.version.split("-")[0];
+  const betaSlug = `${manifest.slug}${BETA_SLUG_SUFFIX}`;
+  const releaseShapes = [
+    {
+      kind: "stable",
+      version: stableVersion,
+      expectedPlugin: manifest.slug,
+      wrongPlugin: betaSlug,
+      wrongSelector: `${betaSlug}@${stableVersion}`,
+    },
+    {
+      kind: "beta",
+      version: `${stableVersion}-beta.0`,
+      expectedPlugin: betaSlug,
+      wrongPlugin: manifest.slug,
+      wrongSelector: `${manifest.slug}@${stableVersion}-beta.0`,
+    },
+  ];
 
-  // Build synthetic padded backend inside the 8 KiB emergency reserve (122,880 B < bytes <= 131,072 B).
-  await writeFile(stagedPluginPath, `${originalSource}\nglobalThis.__commerceSyntheticPad = "${"x".repeat(2_000)}";\n`);
-  await buildPlugin({ dir: join(dir, ".tmp/sandbox-source"), outDir: join(dir, "dist/sandbox") });
-  const paddedBufA = await readFile(join(dir, "dist/sandbox/plugin.mjs"));
-  const paddedShaA = sha256Hex(paddedBufA);
-  assert.ok(
-    paddedBufA.byteLength > INTERNAL_TARGET_BYTES && paddedBufA.byteLength <= REGISTRY_FILE_CEILING_BYTES,
-    `expected synthetic padded backend in reserve range, got ${paddedBufA.byteLength}`,
-  );
-
-  const validApprovalPath = join(dir, "valid-approval.json");
-  await writeFile(
-    validApprovalPath,
-    JSON.stringify(makeSyntheticException(paddedBufA.byteLength, paddedShaA, {
-      plugin: manifest.slug,
-      release: pkg.version,
-    })),
-  );
-  const expiredApprovalPath = join(dir, "expired-approval.json");
-  await writeFile(
-    expiredApprovalPath,
-    JSON.stringify(makeSyntheticException(paddedBufA.byteLength, paddedShaA, {
-      plugin: manifest.slug,
-      release: pkg.version,
-      recoveryBy: isoDateOffset(-1),
-    })),
-  );
-  const wrongReleaseApprovalPath = join(dir, "wrong-release-approval.json");
-  await writeFile(
-    wrongReleaseApprovalPath,
-    JSON.stringify(makeSyntheticException(paddedBufA.byteLength, paddedShaA, {
-      plugin: manifest.slug,
-      release: "0.0.1",
-    })),
-  );
-
-  const selector = `${manifest.slug}@${pkg.version}`;
-  const runRegistryBuildTests = (env = {}) => {
+  const runRegistryBuildTests = (cwd, env = {}) => {
     const runEnv = { ...process.env, ...env };
     delete runEnv.NODE_TEST_CONTEXT;
     if (!(RESERVE_EXCEPTION_ENV in env)) delete runEnv[RESERVE_EXCEPTION_ENV];
@@ -572,7 +634,7 @@ test("single optional exact-artifact approval reaches normal build, release prep
       const stdout = execFileSync(
         process.execPath,
         ["--test", join(repositoryRoot, "tests/registry-build.test.mjs")],
-        { cwd: dir, env: runEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+        { cwd, env: runEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
       );
       return { status: 0, stdout, stderr: "" };
     } catch (error) {
@@ -584,110 +646,242 @@ test("single optional exact-artifact approval reaches normal build, release prep
     }
   };
 
-  // 1. Normal build check (scripts/check-registry-bundle.mjs): fails without approval, expired, or wrong release; passes with valid approval
-  assert.equal(runCheckBundleCli([], { cwd: dir }).status, 1);
-  const buildExpired = runCheckBundleCli([], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: expiredApprovalPath } });
-  assert.equal(buildExpired.status, 1);
-  assert.match(buildExpired.stderr, /expired on/);
-  const buildWrongRelease = runCheckBundleCli([], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: wrongReleaseApprovalPath } });
-  assert.equal(buildWrongRelease.status, 1);
-  assert.match(buildWrongRelease.stderr, /release "0\.0\.1" does not match/);
+  for (const shape of releaseShapes) {
+    // A. Default within-target synthetic build (120,000 B) passes all four consumers without any approval
+    const defaultFixture = await stageSyntheticBuildFixture(t, {
+      version: shape.version,
+      targetBytes: SYNTHETIC_WITHIN_TARGET_BYTES,
+    });
+    assert.equal(defaultFixture.selector, `${shape.expectedPlugin}@${shape.version}`);
+    assert.equal(defaultFixture.plugin, shape.expectedPlugin);
 
-  const buildApproved = runCheckBundleCli([], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath } });
-  assert.equal(buildApproved.status, 0, buildApproved.stderr);
-  assert.match(buildApproved.stdout, /registry_bundle=pass status=approved-reserve-exception/);
-  assert.match(buildApproved.stdout, /exception_applied=true/);
-  assert.match(buildApproved.stdout, /baseline_name=commerce-pilot-cb3e632b baseline_bytes=122879 delta_bytes=\+\d+/);
+    const defaultBuild = runCheckBundleCli([], { cwd: defaultFixture.dir });
+    assert.equal(defaultBuild.status, 0, `${shape.kind} default build: ${defaultBuild.stderr}`);
+    assert.match(defaultBuild.stdout, /registry_bundle=pass status=within-target/);
+    assert.match(defaultBuild.stdout, /exception_applied=false/);
 
-  // 2. Release preparation (scripts/prepare-emdash-release.mjs) with the same single approval input
-  assert.equal(runNodeScript("scripts/prepare-emdash-release.mjs", [selector], { cwd: dir }).status, 1);
-  assert.equal(
-    runNodeScript("scripts/prepare-emdash-release.mjs", [selector], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: expiredApprovalPath } }).status,
-    1,
-  );
-  const releaseApproved = runNodeScript("scripts/prepare-emdash-release.mjs", [selector], {
-    cwd: dir,
-    env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath },
-  });
-  assert.equal(releaseApproved.status, 0, releaseApproved.stderr);
-  assert.match(releaseApproved.stdout, /status=approved-reserve-exception/);
-  assert.match(releaseApproved.stdout, /exception_applied=true/);
+    const defaultRelease = runNodeScript("scripts/prepare-emdash-release.mjs", [defaultFixture.selector], { cwd: defaultFixture.dir });
+    assert.equal(defaultRelease.status, 0, `${shape.kind} default release: ${defaultRelease.stderr}`);
+    assert.match(defaultRelease.stdout, /status=within-target/);
+    assert.match(defaultRelease.stdout, /exception_applied=false/);
 
-  // 3. Registry-build verification suite (tests/registry-build.test.mjs) with the same single approval input
-  assert.equal(runRegistryBuildTests().status, 1);
-  assert.equal(runRegistryBuildTests({ [RESERVE_EXCEPTION_ENV]: expiredApprovalPath }).status, 1);
-  assert.equal(runRegistryBuildTests({ [RESERVE_EXCEPTION_ENV]: wrongReleaseApprovalPath }).status, 1);
-  const regTestsApproved = runRegistryBuildTests({ [RESERVE_EXCEPTION_ENV]: validApprovalPath });
-  assert.equal(regTestsApproved.status, 0, `${regTestsApproved.stdout}\n${regTestsApproved.stderr}`);
+    const defaultRegTests = runRegistryBuildTests(defaultFixture.dir);
+    assert.equal(defaultRegTests.status, 0, `${shape.kind} default registry-build: ${defaultRegTests.stdout}\n${defaultRegTests.stderr}`);
 
-  // 4. Checkout benchmark (default + --verify) with the same single approval input
-  assert.equal(runNodeScript("scripts/bench-checkout-experience.mjs", ["--verify"], { cwd: dir }).status, 1);
-  assert.equal(
-    runNodeScript("scripts/bench-checkout-experience.mjs", ["--verify"], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: expiredApprovalPath } }).status,
-    1,
-  );
-  const benchVerifyApproved = runNodeScript("scripts/bench-checkout-experience.mjs", ["--verify"], {
-    cwd: dir,
-    env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath },
-  });
-  assert.equal(benchVerifyApproved.status, 0, benchVerifyApproved.stderr);
-  assert.match(benchVerifyApproved.stdout, /BENCH_VERIFY=PASS status=approved-reserve-exception/);
-  assert.match(benchVerifyApproved.stdout, /baseline_name=commerce-pilot-cb3e632b baseline_backend_bytes=122879 delta_backend_bytes=\+\d+/);
-  assert.match(benchVerifyApproved.stdout, /exception_applied=true/);
+    const defaultBench = runNodeScript("scripts/bench-checkout-experience.mjs", ["--verify"], { cwd: defaultFixture.dir });
+    assert.equal(defaultBench.status, 0, `${shape.kind} default bench: ${defaultBench.stderr}`);
+    assert.match(defaultBench.stdout, /BENCH_VERIFY=PASS status=within-target/);
+    assert.match(defaultBench.stdout, /backend_bytes=120000/);
+    assert.match(defaultBench.stdout, /exception_applied=false/);
 
-  const benchMetricApproved = runNodeScript("scripts/bench-checkout-experience.mjs", [], {
-    cwd: dir,
-    env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath },
-  });
-  assert.equal(benchMetricApproved.status, 0, benchMetricApproved.stderr);
-  assert.match(benchMetricApproved.stdout, /METRIC status=approved-reserve-exception/);
-  assert.match(benchMetricApproved.stdout, /METRIC baseline_name=commerce-pilot-cb3e632b/);
-  assert.match(benchMetricApproved.stdout, /METRIC delta_backend_bytes=\+\d+/);
-  assert.match(benchMetricApproved.stdout, /METRIC exception_applied=true/);
+    // B. Valid exact 124,000-byte synthetic reserve build scoped to resulting identity
+    const fixture = await stageSyntheticBuildFixture(t, {
+      version: shape.version,
+      targetBytes: SYNTHETIC_RESERVE_BYTES,
+    });
+    const { dir, selector } = fixture;
+    assert.equal(fixture.bytes, 124_000);
+    assert.equal(fixture.plugin, shape.expectedPlugin);
 
-  // 5. Identity tampering in extracted manifest.json is rejected even with valid approval
-  const extractedManifestPath = join(dir, ".tmp/registry-bundle/extracted/manifest.json");
-  const extractedManifestRaw = await readFile(extractedManifestPath, "utf8");
-  const tamperedManifest = { ...JSON.parse(extractedManifestRaw), id: "other-plugin" };
-  await writeFile(extractedManifestPath, JSON.stringify(tamperedManifest));
-  const tamperedBench = runNodeScript("scripts/bench-checkout-experience.mjs", ["--verify"], {
-    cwd: dir,
-    env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath },
-  });
-  assert.equal(tamperedBench.status, 1);
-  assert.match(tamperedBench.stderr, /does not match emdash-plugin\.jsonc slug/);
-  await writeFile(extractedManifestPath, extractedManifestRaw);
+    const validApprovalPath = join(dir, "valid-approval.json");
+    await writeFile(
+      validApprovalPath,
+      JSON.stringify(makeSyntheticException(fixture.bytes, fixture.sha256, {
+        plugin: fixture.plugin,
+        release: fixture.release,
+      })),
+    );
+    const expiredApprovalPath = join(dir, "expired-approval.json");
+    await writeFile(
+      expiredApprovalPath,
+      JSON.stringify(makeSyntheticException(fixture.bytes, fixture.sha256, {
+        plugin: fixture.plugin,
+        release: fixture.release,
+        recoveryBy: isoDateOffset(-1),
+      })),
+    );
+    const wrongPluginApprovalPath = join(dir, "wrong-plugin-approval.json");
+    await writeFile(
+      wrongPluginApprovalPath,
+      JSON.stringify(makeSyntheticException(fixture.bytes, fixture.sha256, {
+        plugin: shape.wrongPlugin,
+        release: fixture.release,
+      })),
+    );
+    const wrongReleaseApprovalPath = join(dir, "wrong-release-approval.json");
+    await writeFile(
+      wrongReleaseApprovalPath,
+      JSON.stringify(makeSyntheticException(fixture.bytes, fixture.sha256, {
+        plugin: fixture.plugin,
+        release: "0.0.1",
+      })),
+    );
 
-  // 6. Changed bytes at the EXACT SAME SIZE invalidates the old approval across ALL FOUR consumers
-  await writeFile(stagedPluginPath, `${originalSource}\nglobalThis.__commerceSyntheticPad = "y${"x".repeat(1_999)}";\n`);
-  await buildPlugin({ dir: join(dir, ".tmp/sandbox-source"), outDir: join(dir, "dist/sandbox") });
-  const paddedBufB = await readFile(join(dir, "dist/sandbox/plugin.mjs"));
-  const paddedShaB = sha256Hex(paddedBufB);
-  assert.equal(paddedBufB.byteLength, paddedBufA.byteLength, "mutated build must preserve exact byte size");
-  assert.notEqual(paddedShaB, paddedShaA, "mutated build must change SHA-256");
+    // 1. Normal build check (scripts/check-registry-bundle.mjs)
+    assert.equal(runCheckBundleCli([], { cwd: dir }).status, 1);
+    const buildExpired = runCheckBundleCli([], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: expiredApprovalPath } });
+    assert.equal(buildExpired.status, 1);
+    assert.match(buildExpired.stderr, /expired on/);
+    const buildWrongPlugin = runCheckBundleCli([], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: wrongPluginApprovalPath } });
+    assert.equal(buildWrongPlugin.status, 1);
+    assert.match(buildWrongPlugin.stderr, new RegExp(`plugin "${shape.wrongPlugin}" does not match "${shape.expectedPlugin}"`));
+    const buildWrongRelease = runCheckBundleCli([], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: wrongReleaseApprovalPath } });
+    assert.equal(buildWrongRelease.status, 1);
+    assert.match(buildWrongRelease.stderr, /release "0\.0\.1" does not match/);
 
-  // Build check rejects old approval
-  const mutatedBuild = runCheckBundleCli([], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath } });
-  assert.equal(mutatedBuild.status, 1);
-  assert.match(mutatedBuild.stderr, /fresh review required/);
+    const buildApproved = runCheckBundleCli([], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath } });
+    assert.equal(buildApproved.status, 0, `${shape.kind} buildApproved: ${buildApproved.stderr}`);
+    assert.match(buildApproved.stdout, /registry_bundle=pass status=approved-reserve-exception/);
+    assert.match(
+      buildApproved.stdout,
+      new RegExp(`plugin=${shape.expectedPlugin} release=${shape.version.replaceAll(".", "\\.")} artifact=backend\\.js`),
+    );
+    assert.match(buildApproved.stdout, /backend_bytes=124000/);
+    assert.match(buildApproved.stdout, /baseline_name=commerce-pilot-cb3e632b baseline_bytes=122879 delta_bytes=\+1121/);
+    assert.match(buildApproved.stdout, /internal_budget_bytes=122880 internal_budget_remaining_bytes=-1120/);
+    assert.match(buildApproved.stdout, /registry_ceiling_bytes=131072 registry_capacity_remaining_bytes=7072/);
+    assert.match(buildApproved.stdout, /exception_applied=true/);
 
-  // Release preparation rejects old approval
-  const mutatedRelease = runNodeScript("scripts/prepare-emdash-release.mjs", [selector], {
-    cwd: dir,
-    env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath },
-  });
-  assert.equal(mutatedRelease.status, 1);
-  assert.match(mutatedRelease.stderr, /fresh review required/);
+    // 2. Release preparation (scripts/prepare-emdash-release.mjs) with the same single approval input
+    const wrongSelectorRes = runNodeScript("scripts/prepare-emdash-release.mjs", [shape.wrongSelector], {
+      cwd: dir,
+      env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath },
+    });
+    assert.equal(wrongSelectorRes.status, 1);
+    assert.match(wrongSelectorRes.stderr, /Release selector must match/);
 
-  // Even if extracted backend.js is updated to the mutated same-size bytes, both registry-build tests and benchmark reject the old approval
-  await writeFile(join(dir, ".tmp/registry-bundle/extracted/backend.js"), paddedBufB);
-  const mutatedBench = runNodeScript("scripts/bench-checkout-experience.mjs", ["--verify"], {
-    cwd: dir,
-    env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath },
-  });
-  assert.equal(mutatedBench.status, 1);
-  assert.match(mutatedBench.stderr, /fresh review required/);
-  assert.equal(runRegistryBuildTests({ [RESERVE_EXCEPTION_ENV]: validApprovalPath }).status, 1);
+    assert.equal(runNodeScript("scripts/prepare-emdash-release.mjs", [selector], { cwd: dir }).status, 1);
+    assert.equal(
+      runNodeScript("scripts/prepare-emdash-release.mjs", [selector], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: expiredApprovalPath } }).status,
+      1,
+    );
+    assert.equal(
+      runNodeScript("scripts/prepare-emdash-release.mjs", [selector], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: wrongPluginApprovalPath } }).status,
+      1,
+    );
+    assert.equal(
+      runNodeScript("scripts/prepare-emdash-release.mjs", [selector], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: wrongReleaseApprovalPath } }).status,
+      1,
+    );
+
+    const releaseApproved = runNodeScript("scripts/prepare-emdash-release.mjs", [selector], {
+      cwd: dir,
+      env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath },
+    });
+    assert.equal(releaseApproved.status, 0, `${shape.kind} releaseApproved: ${releaseApproved.stderr}`);
+    assert.match(releaseApproved.stdout, /status=approved-reserve-exception/);
+    assert.match(releaseApproved.stdout, new RegExp(`plugin=${shape.expectedPlugin}`));
+    assert.match(releaseApproved.stdout, /backend_bytes=124000/);
+    assert.match(releaseApproved.stdout, /exception_applied=true/);
+
+    const archivePath = join(dir, ".emdash-release", `${shape.expectedPlugin}-${shape.version}.tar.gz`);
+    const preparedManifest = JSON.parse(execFileSync("tar", ["-xOf", archivePath, "manifest.json"], { encoding: "utf8" }));
+    const preparedBackend = execFileSync("tar", ["-xOf", archivePath, "backend.js"]);
+    assert.equal(preparedManifest.id, shape.expectedPlugin);
+    assert.equal(preparedManifest.version, shape.version);
+    assert.equal(preparedBackend.byteLength, 124_000);
+    assert.equal(sha256Hex(preparedBackend), fixture.sha256);
+
+    // 3. Registry-build verification suite (tests/registry-build.test.mjs) with the same single approval input
+    assert.equal(runRegistryBuildTests(dir).status, 1);
+    assert.equal(runRegistryBuildTests(dir, { [RESERVE_EXCEPTION_ENV]: expiredApprovalPath }).status, 1);
+    assert.equal(runRegistryBuildTests(dir, { [RESERVE_EXCEPTION_ENV]: wrongPluginApprovalPath }).status, 1);
+    assert.equal(runRegistryBuildTests(dir, { [RESERVE_EXCEPTION_ENV]: wrongReleaseApprovalPath }).status, 1);
+    const regTestsApproved = runRegistryBuildTests(dir, { [RESERVE_EXCEPTION_ENV]: validApprovalPath });
+    assert.equal(regTestsApproved.status, 0, `${shape.kind} registry-build: ${regTestsApproved.stdout}\n${regTestsApproved.stderr}`);
+
+    // 4. Checkout benchmark (default + --verify) with the same single approval input
+    assert.equal(runNodeScript("scripts/bench-checkout-experience.mjs", ["--verify"], { cwd: dir }).status, 1);
+    assert.equal(
+      runNodeScript("scripts/bench-checkout-experience.mjs", ["--verify"], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: expiredApprovalPath } }).status,
+      1,
+    );
+    assert.equal(
+      runNodeScript("scripts/bench-checkout-experience.mjs", ["--verify"], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: wrongPluginApprovalPath } }).status,
+      1,
+    );
+    const benchVerifyApproved = runNodeScript("scripts/bench-checkout-experience.mjs", ["--verify"], {
+      cwd: dir,
+      env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath },
+    });
+    assert.equal(benchVerifyApproved.status, 0, `${shape.kind} benchVerify: ${benchVerifyApproved.stderr}`);
+    assert.match(benchVerifyApproved.stdout, /BENCH_VERIFY=PASS status=approved-reserve-exception/);
+    assert.match(benchVerifyApproved.stdout, /backend_bytes=124000/);
+    assert.match(benchVerifyApproved.stdout, /baseline_name=commerce-pilot-cb3e632b baseline_backend_bytes=122879 delta_backend_bytes=\+1121/);
+    assert.match(benchVerifyApproved.stdout, /internal_budget_bytes=122880 internal_budget_remaining_bytes=-1120/);
+    assert.match(benchVerifyApproved.stdout, /registry_ceiling_bytes=131072 registry_capacity_remaining_bytes=7072/);
+    assert.match(benchVerifyApproved.stdout, /exception_applied=true/);
+
+    const benchMetricApproved = runNodeScript("scripts/bench-checkout-experience.mjs", [], {
+      cwd: dir,
+      env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath },
+    });
+    assert.equal(benchMetricApproved.status, 0, `${shape.kind} benchMetric: ${benchMetricApproved.stderr}`);
+    assert.match(benchMetricApproved.stdout, /METRIC status=approved-reserve-exception/);
+    assert.match(benchMetricApproved.stdout, /METRIC backend_bytes=124000/);
+    assert.match(benchMetricApproved.stdout, /METRIC baseline_name=commerce-pilot-cb3e632b/);
+    assert.match(benchMetricApproved.stdout, /METRIC delta_backend_bytes=\+1121/);
+    assert.match(benchMetricApproved.stdout, /METRIC exception_applied=true/);
+
+    // 5. Identity tampering in extracted manifest.json is rejected even with valid approval
+    const extractedManifestPath = join(dir, ".tmp/registry-bundle/extracted/manifest.json");
+    const extractedManifestRaw = await readFile(extractedManifestPath, "utf8");
+    const tamperedManifest = { ...JSON.parse(extractedManifestRaw), id: "other-plugin" };
+    await writeFile(extractedManifestPath, JSON.stringify(tamperedManifest));
+    const tamperedBench = runNodeScript("scripts/bench-checkout-experience.mjs", ["--verify"], {
+      cwd: dir,
+      env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath },
+    });
+    assert.equal(tamperedBench.status, 1);
+    assert.match(tamperedBench.stderr, /does not match emdash-plugin\.jsonc slug/);
+    await writeFile(extractedManifestPath, extractedManifestRaw);
+
+    // 6. Changed bytes at the EXACT SAME SIZE (124,000 B) invalidates the old approval across ALL FOUR consumers
+    const mutated = await fixture.rebuild(SYNTHETIC_RESERVE_BYTES, "x", "y");
+    assert.equal(mutated.bytes, fixture.bytes, "mutated build must preserve exact 124000 byte size");
+    assert.notEqual(mutated.sha256, fixture.sha256, "mutated build must change SHA-256");
+
+    const mutatedBuild = runCheckBundleCli([], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath } });
+    assert.equal(mutatedBuild.status, 1);
+    assert.match(mutatedBuild.stderr, /fresh review required/);
+
+    const mutatedRelease = runNodeScript("scripts/prepare-emdash-release.mjs", [selector], {
+      cwd: dir,
+      env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath },
+    });
+    assert.equal(mutatedRelease.status, 1);
+    assert.match(mutatedRelease.stderr, /fresh review required/);
+
+    await writeFile(join(dir, ".tmp/registry-bundle/extracted/backend.js"), mutated.buffer);
+    const mutatedBench = runNodeScript("scripts/bench-checkout-experience.mjs", ["--verify"], {
+      cwd: dir,
+      env: { [RESERVE_EXCEPTION_ENV]: validApprovalPath },
+    });
+    assert.equal(mutatedBench.status, 1);
+    assert.match(mutatedBench.stderr, /fresh review required/);
+    assert.equal(runRegistryBuildTests(dir, { [RESERVE_EXCEPTION_ENV]: validApprovalPath }).status, 1);
+
+    // 7. Hard upstream cap (131,073 B) fails in build check and release preparation even with a matching SHA-256 approval
+    const overCeiling = await fixture.rebuild(REGISTRY_FILE_CEILING_BYTES + 1, "z");
+    const overCeilingApprovalPath = join(dir, "over-ceiling-approval.json");
+    await writeFile(
+      overCeilingApprovalPath,
+      JSON.stringify(makeSyntheticException(overCeiling.bytes, overCeiling.sha256, {
+        plugin: fixture.plugin,
+        release: fixture.release,
+        emergencyCapacityRemainingBytes: 0,
+      })),
+    );
+    const overCeilingBuild = runCheckBundleCli([], { cwd: dir, env: { [RESERVE_EXCEPTION_ENV]: overCeilingApprovalPath } });
+    assert.equal(overCeilingBuild.status, 1);
+    assert.match(overCeilingBuild.stderr, /131073|131,?072|128\s*KiB|exceeds/i);
+    const overCeilingRelease = runNodeScript("scripts/prepare-emdash-release.mjs", [selector], {
+      cwd: dir,
+      env: { [RESERVE_EXCEPTION_ENV]: overCeilingApprovalPath },
+    });
+    assert.equal(overCeilingRelease.status, 1);
+    assert.match(overCeilingRelease.stderr, /131073|131,?072|128\s*KiB|exceeds/i);
+  }
 });
 
 const requiredPublicFiles = [

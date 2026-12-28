@@ -30,6 +30,25 @@ const releases = [
   { kind: 'beta', version: `${stableVersion}-beta.0`, slug: `${manifest.slug}${BETA_SLUG_SUFFIX}` },
 ];
 
+const SYNTHETIC_WITHIN_TARGET_BYTES = 120_000;
+const SYNTHETIC_RESERVE_BYTES = 124_000;
+
+function syntheticPluginSource(pad) {
+  return [
+    `const m = ["Manage stock is coming soon and cannot be turned on.", "on-backorder", "checkout/addons/start", "Invalid add-on answer", "${pad}"];`,
+    'const h = () => ({ m });',
+    'export default {',
+    '  routes: {',
+    '    admin: { public: false, permission: "plugins:manage", handler: h },',
+    '    "product-panel": { public: false, permission: "plugins:manage", handler: h },',
+    '    "product-media-panel": { public: false, permission: "plugins:manage", handler: h },',
+    '    health: { public: true, methods: ["GET"], handler: h },',
+    '  },',
+    '};',
+    '',
+  ].join('\n');
+}
+
 function isoDateOffset(days) {
   return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 }
@@ -52,51 +71,80 @@ function makeSyntheticException({ plugin, release, bytes, sha256, overrides = {}
   };
 }
 
-async function measureStagedBackend(stagedDir) {
+let cachedSyntheticBaseBytes = null;
+
+async function buildSyntheticPrebundle(stagedDir, targetBytes, fillChar = 'x', leadChar = fillChar) {
   const probeDir = await mkdtemp(join(tmpdir(), 'commerce-release-probe-'));
   try {
+    if (cachedSyntheticBaseBytes === null) {
+      await writeFile(join(stagedDir, 'src/plugin.ts'), syntheticPluginSource(''));
+      await buildPlugin({ dir: stagedDir, outDir: probeDir });
+      cachedSyntheticBaseBytes = (await readFile(join(probeDir, 'plugin.mjs'))).byteLength;
+    }
+    const padLen = targetBytes - cachedSyntheticBaseBytes;
+    assert.ok(padLen >= 0, `targetBytes ${targetBytes} must be >= synthetic base ${cachedSyntheticBaseBytes}`);
+    const pad = padLen === 0 ? '' : `${leadChar}${fillChar.repeat(padLen - 1)}`;
+    await writeFile(join(stagedDir, 'src/plugin.ts'), syntheticPluginSource(pad));
     await buildPlugin({ dir: stagedDir, outDir: probeDir });
-    const bytesBuf = await readFile(join(probeDir, 'plugin.mjs'));
+    const backend = await readFile(join(probeDir, 'plugin.mjs'));
+    const shippedManifest = JSON.parse(await readFile(join(probeDir, 'manifest.json'), 'utf8'));
+    assert.equal(backend.byteLength, targetBytes, `expected exact synthetic backend size ${targetBytes}, got ${backend.byteLength}`);
     return {
-      bytes: bytesBuf.byteLength,
-      sha256: createHash('sha256').update(bytesBuf).digest('hex'),
+      backend,
+      shippedManifest,
+      bytes: backend.byteLength,
+      sha256: createHash('sha256').update(backend).digest('hex'),
     };
   } finally {
     await rm(probeDir, { recursive: true, force: true });
   }
 }
 
-async function fixture(t, version = currentVersion) {
+async function fixture(t, version = currentVersion, { targetBytes = SYNTHETIC_WITHIN_TARGET_BYTES, useActualPrebundle = false } = {}) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'commerce-release-test-')));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  await mkdir(join(directory, '.tmp/sandbox-source/src'), { recursive: true });
+  const stagedDir = join(directory, '.tmp/sandbox-source');
+  await mkdir(join(stagedDir, 'src'), { recursive: true });
   await mkdir(join(directory, 'src'));
   // Raw source must never be selected by the release preparation path.
   await writeFile(join(directory, 'src/plugin.ts'), 'throw new Error("raw source selected");\n');
   for (const name of ['package.json', 'emdash-plugin.jsonc']) {
-    if (name === 'emdash-plugin.jsonc' || version === currentVersion) {
+    if (version === currentVersion) {
       await copyFile(join(root, name), join(directory, name));
-      await copyFile(join(root, '.tmp/sandbox-source', name), join(directory, '.tmp/sandbox-source', name));
+      await copyFile(join(root, name), join(stagedDir, name));
     } else {
-      const value = JSON.parse(await readFile(join(root, '.tmp/sandbox-source', name), 'utf8'));
-      value.version = version;
+      const value = JSON.parse(await readFile(join(root, name), 'utf8'));
+      if (name === 'package.json' || value.version !== undefined) {
+        value.version = version;
+      }
       const source = `${JSON.stringify(value, null, 2)}\n`;
       await writeFile(join(directory, name), source);
-      await writeFile(join(directory, '.tmp/sandbox-source', name), source);
+      await writeFile(join(stagedDir, name), source);
     }
   }
-  await copyFile(join(root, '.tmp/sandbox-source/src/plugin.ts'), join(directory, '.tmp/sandbox-source/src/plugin.ts'));
-  await stageRegistryListing(join(root, '.tmp/sandbox-source'), join(directory, '.tmp/sandbox-source'));
+  await stageRegistryListing(root, stagedDir);
+  let built = null;
+  if (useActualPrebundle) {
+    await copyFile(join(root, '.tmp/sandbox-source/src/plugin.ts'), join(stagedDir, 'src/plugin.ts'));
+  } else {
+    built = await buildSyntheticPrebundle(stagedDir, targetBytes);
+  }
   const output = join(directory, 'github-output');
   // The slug the release flow hands the helper: the beta listing for a prerelease.
   const selector = effectiveSelector(`${manifest.slug}@${version}`);
   return {
     directory,
+    stagedDir,
     output,
     selector,
-    run(value = selector, { extraArgs = [], env = {} } = {}) {
+    built,
+    rebuild: (nextBytes, fillChar = 'x', leadChar = fillChar) =>
+      buildSyntheticPrebundle(stagedDir, nextBytes, fillChar, leadChar),
+    run(value = selector, { extraArgs = [], env = {}, inheritApproval = useActualPrebundle } = {}) {
       const runEnv = { ...process.env, GITHUB_OUTPUT: output, ...env };
-      if (!(RESERVE_EXCEPTION_ENV in env)) delete runEnv[RESERVE_EXCEPTION_ENV];
+      if (!inheritApproval && !(RESERVE_EXCEPTION_ENV in env)) {
+        delete runEnv[RESERVE_EXCEPTION_ENV];
+      }
       return execFileSync(process.execPath, [script, value, ...extraArgs], {
         cwd: directory,
         env: runEnv,
@@ -108,15 +156,16 @@ async function fixture(t, version = currentVersion) {
 }
 
 for (const release of releases) {
-  test(`release preparation uses official CLI on the prebundle and preserves attestation outputs (${release.kind})`, async t => {
-    const f = await fixture(t, release.version);
+  test(`release preparation uses official CLI on a deterministic within-target prebundle and preserves attestation outputs (${release.kind})`, async t => {
+    const f = await fixture(t, release.version, { targetBytes: SYNTHETIC_WITHIN_TARGET_BYTES });
     assert.equal(f.selector, `${release.slug}@${release.version}`);
     const output = f.run();
     assert.match(output, /status=within-target/);
-    assert.match(output, /artifact=backend\.js/);
-    assert.match(output, /baseline_name=commerce-pilot-cb3e632b baseline_bytes=122879 delta_bytes=[+-]\d+/);
-    assert.match(output, /internal_budget_remaining_bytes=\d+/);
-    assert.match(output, /registry_capacity_remaining_bytes=\d+/);
+    assert.match(output, new RegExp(`plugin=${release.slug} release=${release.version.replaceAll('.', '\\.')} artifact=backend\\.js`));
+    assert.match(output, /backend_bytes=120000/);
+    assert.match(output, /baseline_name=commerce-pilot-cb3e632b baseline_bytes=122879 delta_bytes=-2879/);
+    assert.match(output, /internal_budget_bytes=122880 internal_budget_remaining_bytes=2880/);
+    assert.match(output, /registry_ceiling_bytes=131072 registry_capacity_remaining_bytes=11072/);
     assert.match(output, /exception_applied=false/);
     const fields = Object.fromEntries((await readFile(f.output, 'utf8')).trim().split('\n').map(line => {
       const at = line.indexOf('=');
@@ -132,11 +181,10 @@ for (const release of releases) {
     assert.equal(mediaManifest.version, release.version);
     assert.deepEqual(mediaManifest.release.artifacts, manifest.release.artifacts);
     const backend = execFileSync('tar', ['-xOf', fields['bundle-file'], 'backend.js']);
-    assert.deepEqual(backend, await readFile(join(root, 'dist/sandbox/plugin.mjs')));
+    assert.deepEqual(backend, f.built.backend);
     const bundledManifest = JSON.parse(execFileSync('tar', ['-xOf', fields['bundle-file'], 'manifest.json'], { encoding: 'utf8' }));
-    const shipped = JSON.parse(await readFile(join(root, 'dist/sandbox/manifest.json'), 'utf8'));
     // Only identity fields may differ from the audited prebundle manifest.
-    assert.deepEqual(bundledManifest, { ...shipped, id: release.slug, version: release.version });
+    assert.deepEqual(bundledManifest, { ...f.built.shippedManifest, id: release.slug, version: release.version });
   });
 
   test(`release preparation refuses stale prebundle metadata before emitting outputs (${release.kind})`, async t => {
@@ -146,6 +194,29 @@ for (const release of releases) {
     await assert.rejects(readFile(f.output), { code: 'ENOENT' });
   });
 }
+
+test('release preparation packs the current checkout prebundle identically to dist/sandbox without clearing active approvals', async t => {
+  const f = await fixture(t, currentVersion, { useActualPrebundle: true });
+  const currentSelector = effectiveSelector(`${manifest.slug}@${currentVersion}`);
+  assert.equal(f.selector, currentSelector);
+  const currentSlug = currentSelector.slice(0, currentSelector.lastIndexOf('@'));
+  const output = f.run();
+  const fields = Object.fromEntries((await readFile(f.output, 'utf8')).trim().split('\n').map(line => {
+    const at = line.indexOf('=');
+    return [line.slice(0, at), line.slice(at + 1)];
+  }));
+  assert.equal(fields['package-slug'], currentSlug);
+  assert.equal(fields.version, currentVersion);
+  const backend = execFileSync('tar', ['-xOf', fields['bundle-file'], 'backend.js']);
+  const shippedBackend = await readFile(join(root, 'dist/sandbox/plugin.mjs'));
+  assert.deepEqual(backend, shippedBackend);
+  const expectedStatus = backend.byteLength > INTERNAL_TARGET_BYTES ? 'approved-reserve-exception' : 'within-target';
+  assert.match(output, new RegExp(`status=${expectedStatus}`));
+  assert.match(output, new RegExp(`exception_applied=${backend.byteLength > INTERNAL_TARGET_BYTES}`));
+  const bundledManifest = JSON.parse(execFileSync('tar', ['-xOf', fields['bundle-file'], 'manifest.json'], { encoding: 'utf8' }));
+  const shipped = JSON.parse(await readFile(join(root, 'dist/sandbox/manifest.json'), 'utf8'));
+  assert.deepEqual(bundledManifest, { ...shipped, id: currentSlug, version: currentVersion });
+});
 
 test('release preparation refuses a selector that does not match the package', async t => {
   const f = await fixture(t);
@@ -172,121 +243,160 @@ test('release preparation refuses a prerelease under the stable slug and a stabl
   await assert.rejects(readFile(release.output), { code: 'ENOENT' });
 });
 
-test('release preparation enforces scoped reserve approvals across missing, valid, expired, mismatched, same-size mutated, and over-ceiling cases', async t => {
-  const [stable, beta] = releases;
-  const f = await fixture(t, stable.version);
-  const pluginPath = join(f.directory, '.tmp/sandbox-source/src/plugin.ts');
-  const original = await readFile(pluginPath, 'utf8');
-  // Append non-tree-shaken synthetic padding so the packaged backend.js sits in (122,880 B, 131,072 B].
-  const paddingA = `globalThis.__commerceSyntheticPad = "${'x'.repeat(2_000)}";\n`;
-  await writeFile(pluginPath, `${original}\n${paddingA}`);
-  const measuredA = await measureStagedBackend(join(f.directory, '.tmp/sandbox-source'));
-  assert.ok(
-    measuredA.bytes > INTERNAL_TARGET_BYTES && measuredA.bytes <= REGISTRY_FILE_CEILING_BYTES,
-    `expected padded backend in reserve range, got ${measuredA.bytes}`,
-  );
+for (const release of releases) {
+  const other = releases.find(candidate => candidate.kind !== release.kind);
+  test(`release preparation enforces scoped reserve approvals and hard caps across missing, wrong-selector, valid, expired, mismatched, same-size mutated, boundary, and over-ceiling cases (${release.kind})`, async t => {
+    const f = await fixture(t, release.version, { targetBytes: SYNTHETIC_RESERVE_BYTES });
+    const measuredA = f.built;
+    assert.equal(measuredA.bytes, 124_000);
+    assert.equal(f.selector, `${release.slug}@${release.version}`);
+    const wrongSelector = `${other.slug}@${release.version}`;
 
-  // 1. Missing approval fails before emitting outputs
-  assert.throws(() => f.run(), /exceeds internal target of 122880 bytes/);
-  await assert.rejects(readFile(f.output), { code: 'ENOENT' });
+    const validFile = join(f.directory, 'valid-exception.json');
+    await writeFile(
+      validFile,
+      JSON.stringify(makeSyntheticException({
+        plugin: release.slug,
+        release: release.version,
+        bytes: measuredA.bytes,
+        sha256: measuredA.sha256,
+      })),
+    );
 
-  // 2. Expired approval (real wall-clock time) fails before emitting outputs
-  const expiredFile = join(f.directory, 'expired-exception.json');
-  await writeFile(
-    expiredFile,
-    JSON.stringify(makeSyntheticException({
-      plugin: stable.slug,
-      release: stable.version,
-      bytes: measuredA.bytes,
-      sha256: measuredA.sha256,
-      overrides: { recoveryBy: isoDateOffset(-1) },
-    })),
-  );
-  assert.throws(() => f.run(f.selector, { env: { [RESERVE_EXCEPTION_ENV]: expiredFile } }), /expired on/);
-  await assert.rejects(readFile(f.output), { code: 'ENOENT' });
+    // 1. Missing approval fails before emitting outputs
+    assert.throws(() => f.run(), /exceeds internal target of 122880 bytes/);
+    await assert.rejects(readFile(f.output), { code: 'ENOENT' });
 
-  // 3. Mismatched plugin/release approval fails before emitting outputs
-  const wrongPluginFile = join(f.directory, 'wrong-plugin-exception.json');
-  await writeFile(
-    wrongPluginFile,
-    JSON.stringify(makeSyntheticException({
-      plugin: beta.slug,
-      release: stable.version,
-      bytes: measuredA.bytes,
-      sha256: measuredA.sha256,
-    })),
-  );
-  assert.throws(
-    () => f.run(f.selector, { env: { [RESERVE_EXCEPTION_ENV]: wrongPluginFile } }),
-    /plugin "dinkus-commerce-beta" does not match "dinkus-commerce"/,
-  );
-  await assert.rejects(readFile(f.output), { code: 'ENOENT' });
+    // 2. Wrong selector fails even when a valid approval is supplied
+    assert.throws(
+      () => f.run(wrongSelector, { env: { [RESERVE_EXCEPTION_ENV]: validFile } }),
+      /Release selector must match/,
+    );
+    await assert.rejects(readFile(f.output), { code: 'ENOENT' });
 
-  // 4. Valid unexpired exact-artifact approval succeeds via COMMERCE_RESERVE_EXCEPTION_FILE
-  const validFile = join(f.directory, 'valid-exception.json');
-  await writeFile(
-    validFile,
-    JSON.stringify(makeSyntheticException({
-      plugin: stable.slug,
-      release: stable.version,
-      bytes: measuredA.bytes,
-      sha256: measuredA.sha256,
-    })),
-  );
-  const envPass = f.run(f.selector, { env: { [RESERVE_EXCEPTION_ENV]: validFile } });
-  assert.match(envPass, /status=approved-reserve-exception/);
-  assert.match(envPass, /exception_applied=true/);
-  assert.match(envPass, new RegExp(`backend_bytes=${measuredA.bytes}`));
-  assert.match(envPass, new RegExp(`internal_budget_remaining_bytes=${INTERNAL_TARGET_BYTES - measuredA.bytes}`));
-  assert.match(envPass, new RegExp(`registry_capacity_remaining_bytes=${REGISTRY_FILE_CEILING_BYTES - measuredA.bytes}`));
-  assert.match(envPass, /baseline_name=commerce-pilot-cb3e632b baseline_bytes=122879 delta_bytes=\+\d+/);
-  assert.match(envPass, new RegExp(`backend_sha256=${measuredA.sha256}`));
-  const fields = Object.fromEntries((await readFile(f.output, 'utf8')).trim().split('\n').map(line => {
-    const at = line.indexOf('=');
-    return [line.slice(0, at), line.slice(at + 1)];
-  }));
-  const preparedBackend = execFileSync('tar', ['-xOf', fields['bundle-file'], 'backend.js']);
-  assert.equal(preparedBackend.byteLength, measuredA.bytes);
-  assert.equal(createHash('sha256').update(preparedBackend).digest('hex'), measuredA.sha256);
+    // 3. Expired approval (real wall-clock time) fails before emitting outputs
+    const expiredFile = join(f.directory, 'expired-exception.json');
+    await writeFile(
+      expiredFile,
+      JSON.stringify(makeSyntheticException({
+        plugin: release.slug,
+        release: release.version,
+        bytes: measuredA.bytes,
+        sha256: measuredA.sha256,
+        overrides: { recoveryBy: isoDateOffset(-1) },
+      })),
+    );
+    assert.throws(() => f.run(f.selector, { env: { [RESERVE_EXCEPTION_ENV]: expiredFile } }), /expired on/);
+    await assert.rejects(readFile(f.output), { code: 'ENOENT' });
 
-  // 5. Same valid approval also succeeds via explicit --exception flag
-  await rm(f.output, { force: true });
-  const cliPass = f.run(f.selector, { extraArgs: ['--exception', validFile] });
-  assert.match(cliPass, /status=approved-reserve-exception/);
-  assert.match(cliPass, /exception_applied=true/);
+    // 4. Mismatched plugin and mismatched release approvals fail before emitting outputs
+    const wrongPluginFile = join(f.directory, 'wrong-plugin-exception.json');
+    await writeFile(
+      wrongPluginFile,
+      JSON.stringify(makeSyntheticException({
+        plugin: other.slug,
+        release: release.version,
+        bytes: measuredA.bytes,
+        sha256: measuredA.sha256,
+      })),
+    );
+    assert.throws(
+      () => f.run(f.selector, { env: { [RESERVE_EXCEPTION_ENV]: wrongPluginFile } }),
+      new RegExp(`plugin "${other.slug}" does not match "${release.slug}"`),
+    );
+    await assert.rejects(readFile(f.output), { code: 'ENOENT' });
 
-  // 6. Changed bytes at the EXACT SAME SIZE invalidates the approval (fresh review required)
-  await rm(f.output, { force: true });
-  const paddingB = `globalThis.__commerceSyntheticPad = "y${'x'.repeat(1_999)}";\n`;
-  await writeFile(pluginPath, `${original}\n${paddingB}`);
-  const measuredB = await measureStagedBackend(join(f.directory, '.tmp/sandbox-source'));
-  assert.equal(measuredB.bytes, measuredA.bytes, 'mutated synthetic build must keep the exact same byte length');
-  assert.notEqual(measuredB.sha256, measuredA.sha256, 'mutated synthetic build must change SHA-256');
-  assert.throws(
-    () => f.run(f.selector, { env: { [RESERVE_EXCEPTION_ENV]: validFile } }),
-    /fresh review required/,
-  );
-  await assert.rejects(readFile(f.output), { code: 'ENOENT' });
+    const wrongReleaseFile = join(f.directory, 'wrong-release-exception.json');
+    await writeFile(
+      wrongReleaseFile,
+      JSON.stringify(makeSyntheticException({
+        plugin: release.slug,
+        release: '0.0.1',
+        bytes: measuredA.bytes,
+        sha256: measuredA.sha256,
+      })),
+    );
+    assert.throws(
+      () => f.run(f.selector, { env: { [RESERVE_EXCEPTION_ENV]: wrongReleaseFile } }),
+      /release "0\.0\.1" does not match/,
+    );
+    await assert.rejects(readFile(f.output), { code: 'ENOENT' });
 
-  // 7. Over upstream EmDash 131,072 B ceiling is rejected even with an approval matching its SHA-256
-  const paddingOverCeiling = `globalThis.__commerceSyntheticPad = "${'z'.repeat(9_000)}";\n`;
-  await writeFile(pluginPath, `${original}\n${paddingOverCeiling}`);
-  const measuredOver = await measureStagedBackend(join(f.directory, '.tmp/sandbox-source'));
-  assert.ok(measuredOver.bytes > REGISTRY_FILE_CEILING_BYTES, `expected > 131072 B, got ${measuredOver.bytes}`);
-  const overCeilingFile = join(f.directory, 'over-ceiling-exception.json');
-  await writeFile(
-    overCeilingFile,
-    JSON.stringify(makeSyntheticException({
-      plugin: stable.slug,
-      release: stable.version,
-      bytes: measuredOver.bytes,
-      sha256: measuredOver.sha256,
-      overrides: { emergencyCapacityRemainingBytes: 0 },
-    })),
-  );
-  assert.throws(
-    () => f.run(f.selector, { env: { [RESERVE_EXCEPTION_ENV]: overCeilingFile } }),
-    /131,?072|128\s*KiB|exceeds/i,
-  );
-  await assert.rejects(readFile(f.output), { code: 'ENOENT' });
-});
+    // 5. Valid unexpired exact-artifact approval succeeds via COMMERCE_RESERVE_EXCEPTION_FILE
+    const envPass = f.run(f.selector, { env: { [RESERVE_EXCEPTION_ENV]: validFile } });
+    assert.match(envPass, /status=approved-reserve-exception/);
+    assert.match(envPass, new RegExp(`plugin=${release.slug} release=${release.version.replaceAll('.', '\\.')} artifact=backend\\.js`));
+    assert.match(envPass, /exception_applied=true/);
+    assert.match(envPass, /backend_bytes=124000/);
+    assert.match(envPass, /internal_budget_remaining_bytes=-1120/);
+    assert.match(envPass, /registry_capacity_remaining_bytes=7072/);
+    assert.match(envPass, /baseline_name=commerce-pilot-cb3e632b baseline_bytes=122879 delta_bytes=\+1121/);
+    assert.match(envPass, new RegExp(`backend_sha256=${measuredA.sha256}`));
+    const fields = Object.fromEntries((await readFile(f.output, 'utf8')).trim().split('\n').map(line => {
+      const at = line.indexOf('=');
+      return [line.slice(0, at), line.slice(at + 1)];
+    }));
+    const preparedBackend = execFileSync('tar', ['-xOf', fields['bundle-file'], 'backend.js']);
+    const preparedManifest = JSON.parse(execFileSync('tar', ['-xOf', fields['bundle-file'], 'manifest.json'], { encoding: 'utf8' }));
+    assert.equal(preparedManifest.id, release.slug);
+    assert.equal(preparedManifest.version, release.version);
+    assert.equal(preparedBackend.byteLength, 124_000);
+    assert.equal(createHash('sha256').update(preparedBackend).digest('hex'), measuredA.sha256);
+
+    // 6. Same valid approval also succeeds via explicit --exception flag
+    await rm(f.output, { force: true });
+    const cliPass = f.run(f.selector, { extraArgs: ['--exception', validFile] });
+    assert.match(cliPass, /status=approved-reserve-exception/);
+    assert.match(cliPass, /exception_applied=true/);
+
+    // 7. Changed bytes at the EXACT SAME SIZE (124,000 B) invalidates the approval (fresh review required)
+    await rm(f.output, { force: true });
+    const measuredB = await f.rebuild(SYNTHETIC_RESERVE_BYTES, 'x', 'y');
+    assert.equal(measuredB.bytes, measuredA.bytes, 'mutated synthetic build must keep exact 124000 byte length');
+    assert.notEqual(measuredB.sha256, measuredA.sha256, 'mutated synthetic build must change SHA-256');
+    assert.throws(
+      () => f.run(f.selector, { env: { [RESERVE_EXCEPTION_ENV]: validFile } }),
+      /fresh review required/,
+    );
+    await assert.rejects(readFile(f.output), { code: 'ENOENT' });
+
+    // 8. Exact upstream EmDash boundary (131,072 B) fails without approval and passes with exact scoped approval
+    const measuredCeiling = await f.rebuild(REGISTRY_FILE_CEILING_BYTES, 'c');
+    assert.throws(() => f.run(), /exceeds internal target of 122880 bytes/);
+    const ceilingFile = join(f.directory, 'ceiling-exception.json');
+    await writeFile(
+      ceilingFile,
+      JSON.stringify(makeSyntheticException({
+        plugin: release.slug,
+        release: release.version,
+        bytes: measuredCeiling.bytes,
+        sha256: measuredCeiling.sha256,
+      })),
+    );
+    const ceilingPass = f.run(f.selector, { env: { [RESERVE_EXCEPTION_ENV]: ceilingFile } });
+    assert.match(ceilingPass, /status=approved-reserve-exception/);
+    assert.match(ceilingPass, /backend_bytes=131072/);
+    assert.match(ceilingPass, /registry_capacity_remaining_bytes=0/);
+
+    // 9. Hard upstream EmDash cap (131,073 B) is rejected even with an approval matching its SHA-256
+    await rm(f.output, { force: true });
+    const measuredOver = await f.rebuild(REGISTRY_FILE_CEILING_BYTES + 1, 'z');
+    assert.equal(measuredOver.bytes, REGISTRY_FILE_CEILING_BYTES + 1);
+    const overCeilingFile = join(f.directory, 'over-ceiling-exception.json');
+    await writeFile(
+      overCeilingFile,
+      JSON.stringify(makeSyntheticException({
+        plugin: release.slug,
+        release: release.version,
+        bytes: measuredOver.bytes,
+        sha256: measuredOver.sha256,
+        overrides: { emergencyCapacityRemainingBytes: 0 },
+      })),
+    );
+    assert.throws(
+      () => f.run(f.selector, { env: { [RESERVE_EXCEPTION_ENV]: overCeilingFile } }),
+      /131,?072|128\s*KiB|exceeds/i,
+    );
+    await assert.rejects(readFile(f.output), { code: 'ENOENT' });
+  });
+}
