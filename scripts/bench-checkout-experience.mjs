@@ -4,26 +4,38 @@
  * for @dinkuskit/commerce.
  *
  * Modes:
- *   node scripts/bench-checkout-experience.mjs            # Emit METRIC lines + summary JSON
- *   node scripts/bench-checkout-experience.mjs --verify   # Run differential & randomized-schedule checks
+ *   node scripts/bench-checkout-experience.mjs [--baseline-bytes <n>] [--exception <path>]          # Emit METRIC lines + summary JSON
+ *   node scripts/bench-checkout-experience.mjs --verify [--baseline-bytes <n>] [--exception <path>] # Run differential, post-#395 & randomized-schedule checks
  */
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
-import { statSync } from "node:fs";
-import { resolve } from "node:path";
 import {
   bindGuestCheckoutRuntime,
+  cancelGuestCheckout,
   cartGuestCheckout,
   GUEST_CAPABILITY_HEADER,
   prepareGuestCheckout,
   startGuestCheckout,
   NATIVE_GUEST_CHECKOUT_STORAGE,
 } from "../dist/features/checkout/index.js";
+import {
+  formatSignedDelta,
+  inspectExtractedRegistryArtifact,
+  parseSharedBundleFlags,
+} from "./repo-contract.mjs";
 
 const READ_MS = 4;
 const WRITE_MS = 8;
 const MAX_INFLIGHT_LIMIT = 6;
-const REGISTRY_CAP_BYTES = 131072;
+const WORKER_ARTIFACT = "dist/sandbox/plugin.mjs";
+const PACKAGED_BACKEND_ARTIFACT = ".tmp/registry-bundle/extracted/backend.js";
+const PACKAGED_MANIFEST_ARTIFACT = ".tmp/registry-bundle/extracted/manifest.json";
+const FULL_SUPERSEDE_CAPABILITIES = {
+  paymentsCancel: true,
+  pinnedHolds: true,
+  boundForms: true,
+  acceptUi: true,
+};
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -133,6 +145,25 @@ function makeInstrumentedCollection(name, clock, initialRecords = [], opts = {})
         return entry ? structuredClone(entry.value) : null;
       });
     },
+    async getMany(ids) {
+      const uniqueIds = [...new Set(ids)];
+      clock.recordRead(name, `getMany:${uniqueIds.join(",")}`);
+      return clock.schedule("read", () => {
+        if (
+          failOn.has(`${name}:*`) ||
+          failOn.has(`${name}:getMany`) ||
+          uniqueIds.some((id) => failOn.has(`${name}:${id}`))
+        ) {
+          throw new Error(`injected-batch-read-failure:${name}`);
+        }
+        const found = new Map();
+        for (const id of uniqueIds) {
+          const entry = map.get(id);
+          if (entry) found.set(id, structuredClone(entry.value));
+        }
+        return found;
+      });
+    },
     async getVersioned(id) {
       clock.recordRead(name, id);
       return clock.schedule("read", () => {
@@ -207,7 +238,7 @@ const CONTACT = {
   },
 };
 
-function buildWorld(lineCount, { jitterSeed = null, managed = false, withVariant = true, failOn = new Set(), failShipping = false, failContactReq = false, unpricedIndex = -1, draftIndex = -1, outOfStockIndex = -1 } = {}) {
+function buildWorld(lineCount, { jitterSeed = null, managed = false, withVariant = true, failOn = new Set(), failShipping = false, failContactReq = false, unpricedIndex = -1, draftIndex = -1, outOfStockIndex = -1, capabilities = null } = {}) {
   const clock = new VirtualClock(jitterSeed);
   const catalogItems = [];
   const prices = [];
@@ -307,6 +338,7 @@ function buildWorld(lineCount, { jitterSeed = null, managed = false, withVariant
   };
   const sessions = new Map();
   const holds = new Map();
+  let paymentLookups = 0;
 
   const payments = {
     pricingSchema: "dinkuskit.commerce.checkout-pricing/v1",
@@ -327,6 +359,7 @@ function buildWorld(lineCount, { jitterSeed = null, managed = false, withVariant
       return { outcome: "open", attemptId: req.attemptId, total: s.request.total, session: s.session };
     },
     async lookup(req) {
+      paymentLookups++;
       const s = sessions.get(req.attemptId);
       return s
         ? { outcome: "open", attemptId: req.attemptId, total: s.request.total, session: s.session }
@@ -359,6 +392,7 @@ function buildWorld(lineCount, { jitterSeed = null, managed = false, withVariant
     host: {
       paymentBindingRef: "stripe-bench-binding",
       paymentMode: "test",
+      ...(capabilities ? { capabilities } : {}),
       resolvePayments: async (ref) => (ref === "stripe-bench-binding" ? payments : null),
       resolveInventory: async () => inventory,
       resolveAvailabilityProvider: async () => {
@@ -437,7 +471,7 @@ function buildWorld(lineCount, { jitterSeed = null, managed = false, withVariant
     return [coupon, tax];
   }
 
-  return { clock, storage, runtime, cartLines, sessions, buildAddons, setFlags, failOn };
+  return { clock, storage, runtime, cartLines, sessions, buildAddons, setFlags, failOn, getPaymentLookups: () => paymentLookups };
 }
 
 async function runJourney(lineCount, withAddons, opts = {}) {
@@ -547,7 +581,18 @@ async function runVerification() {
     }
   }
 
-  // 3. Stale reviewToken rejection
+  // 3. Batched getMany failure falls back to single reads with identical pricing and reviewToken
+  {
+    const batched = await runJourney(5, false);
+    const fallback = await runJourney(5, false, {
+      failOn: new Set(["catalogItems:getMany", "catalogPrices:getMany", "catalogManualAvailability:getMany"]),
+    });
+    assert.equal(fallback.reviewToken, batched.reviewToken, "getMany fallback must keep reviewToken");
+    assert.equal(fallback.totalMinor, batched.totalMinor, "getMany fallback must keep totalMinor");
+    assert.deepEqual(fallback.pricing, batched.pricing, "getMany fallback must keep pricing");
+  }
+
+  // 4. Stale reviewToken rejection
   {
     const world = buildWorld(3);
     const prep = await prepareGuestCheckout(world.runtime, {});
@@ -559,7 +604,7 @@ async function runVerification() {
     assert.equal(bad.error.code, "REVIEWED_CART_MISMATCH");
   }
 
-  // 4. Warm-isolate price mutation isolation (zero cross-request cache bleed!)
+  // 5. Warm-isolate price mutation isolation (zero cross-request cache bleed!)
   {
     const world = buildWorld(3);
     const prep = await prepareGuestCheckout(world.runtime, {});
@@ -576,7 +621,7 @@ async function runVerification() {
     assert.notEqual(r2.reviewToken, r1.reviewToken, "price mutation must invalidate reviewToken (no module-scope cache bleed)");
   }
 
-  // 5. Racing concurrent starts -> 1 CAS winner, 1 session
+  // 6. Racing concurrent starts -> 1 CAS winner, 1 session
   {
     const world = buildWorld(5, { jitterSeed: 42 });
     const prep = await prepareGuestCheckout(world.runtime, {});
@@ -595,11 +640,154 @@ async function runVerification() {
     assert.equal(b.checkout.attemptId, c.checkout.attemptId);
   }
 
-  // 6. Registry bundle cap guard
-  const bundleSize = statSync(resolve("dist/sandbox/plugin.mjs")).size;
-  assert.ok(bundleSize <= REGISTRY_CAP_BYTES, `backend bundle ${bundleSize} > ${REGISTRY_CAP_BYTES}`);
-  console.log(`BENCH_VERIFY=PASS bundle_bytes=${bundleSize} headroom=${REGISTRY_CAP_BYTES - bundleSize}`);
+  // 7. Post-#395 readOnly cart read and host-gated unlocked checkout cancel/supersede
+  {
+    // Legacy host keeps cancel closed
+    const legacyWorld = buildWorld(2, { capabilities: null });
+    const legacyPrep = await prepareGuestCheckout(legacyWorld.runtime, {});
+    const legacyHeaders = { [GUEST_CAPABILITY_HEADER]: legacyPrep.capability.capability };
+    const legacySeeded = await cartGuestCheckout(legacyWorld.runtime, { version: null, lines: legacyWorld.cartLines }, legacyHeaders);
+    assert.equal(legacySeeded.ok, true);
+    const legacyStarted = await startGuestCheckout(
+      legacyWorld.runtime,
+      { contact: CONTACT, reviewToken: legacySeeded.reviewToken },
+      legacyHeaders,
+    );
+    assert.equal(legacyStarted.ok, true);
+    const writesBeforeRo = legacyWorld.clock.writes;
+    const lookupsBeforeRo = legacyWorld.getPaymentLookups();
+    const legacyReadOnly = await cartGuestCheckout(legacyWorld.runtime, { readOnly: true }, legacyHeaders);
+    assert.equal(legacyReadOnly.ok, true);
+    assert.equal(legacyWorld.clock.writes, writesBeforeRo, "readOnly cart read must perform zero writes");
+    assert.equal(legacyWorld.getPaymentLookups(), lookupsBeforeRo, "readOnly cart read must perform zero payment lookups");
+    assert.deepEqual(legacyReadOnly.checkout.permittedActions, ["continue_payment"]);
+    const legacyCancel = await cancelGuestCheckout(
+      legacyWorld.runtime,
+      {
+        expectedAttemptId: legacyStarted.checkout.attemptId,
+        expectedCartVersion: legacyReadOnly.cart.version,
+        idempotencyKey: "bench-cancel-legacy-1",
+      },
+      legacyHeaders,
+    );
+    assert.equal(legacyCancel.ok, false);
+    assert.equal(legacyCancel.error.code, "CHECKOUT_FROZEN");
+
+    // Supersede-enabled host supports bound start, readOnly projection, idempotent cancel begin, and cart fencing
+    const world = buildWorld(2, { capabilities: FULL_SUPERSEDE_CAPABILITIES });
+    const prep = await prepareGuestCheckout(world.runtime, {});
+    const headers = { [GUEST_CAPABILITY_HEADER]: prep.capability.capability };
+    const seeded = await cartGuestCheckout(world.runtime, { version: null, lines: world.cartLines }, headers);
+    assert.equal(seeded.ok, true);
+    assert.equal(seeded.checkout.lifecyclePhase, "editable");
+    assert.deepEqual(seeded.checkout.permittedActions, ["edit_cart", "start_checkout"]);
+    assert.ok(seeded.checkout.liveEstimateTotal?.minor, "cart review must include liveEstimateTotal");
+    const started = await startGuestCheckout(
+      world.runtime,
+      {
+        contact: CONTACT,
+        reviewToken: seeded.reviewToken,
+        expectedAttemptId: null,
+        expectedCartVersion: seeded.cart.version,
+        idempotencyKey: "bench-start-bound-1",
+      },
+      headers,
+      true,
+    );
+    assert.equal(started.ok, true, `bound start must succeed: ${JSON.stringify(started)}`);
+    assert.deepEqual(started.checkout.permittedActions, ["continue_payment", "cancel_checkout"]);
+    assert.equal(started.checkout.lifecyclePhase, "open");
+    assert.ok(started.checkout.frozenTotal?.minor);
+
+    const writesBeforeActiveRo = world.clock.writes;
+    const lookupsBeforeActiveRo = world.getPaymentLookups();
+    const activeRo = await cartGuestCheckout(world.runtime, { readOnly: true }, headers);
+    assert.equal(activeRo.ok, true);
+    assert.equal(world.clock.writes, writesBeforeActiveRo, "active readOnly cart read must perform zero writes");
+    assert.equal(world.getPaymentLookups(), lookupsBeforeActiveRo, "active readOnly cart read must perform zero payment lookups");
+    assert.deepEqual(activeRo.checkout.permittedActions, ["continue_payment", "cancel_checkout"]);
+
+    const begun = await cancelGuestCheckout(
+      world.runtime,
+      {
+        expectedAttemptId: started.checkout.attemptId,
+        expectedCartVersion: activeRo.cart.version,
+        idempotencyKey: "bench-cancel-supersede-1",
+      },
+      headers,
+    );
+    assert.equal(begun.ok, true, `cancel begin must succeed: ${JSON.stringify(begun)}`);
+    assert.equal(begun.cancel.phase, "cancelling");
+    assert.equal(begun.cancel.generation, 1);
+    assert.equal(begun.checkout.lifecyclePhase, "cancelling");
+    assert.deepEqual(begun.checkout.permittedActions, ["view_status"]);
+
+    const writesBeforeReplay = world.clock.writes;
+    const replay = await cancelGuestCheckout(
+      world.runtime,
+      {
+        expectedAttemptId: started.checkout.attemptId,
+        expectedCartVersion: begun.cancel.cartVersion,
+        idempotencyKey: "bench-cancel-supersede-1",
+      },
+      headers,
+    );
+    assert.equal(replay.ok, true, `cancel idempotent replay must succeed: ${JSON.stringify(replay)}`);
+    assert.equal(replay.cancel.generation, 1);
+    assert.equal(world.clock.writes, writesBeforeReplay, "idempotent cancel replay must perform zero writes");
+
+    const blockedCartEdit = await cartGuestCheckout(
+      world.runtime,
+      { version: begun.cancel.cartVersion, lines: world.cartLines.slice(0, 1) },
+      headers,
+    );
+    assert.equal(blockedCartEdit.ok, false);
+    assert.equal(blockedCartEdit.error.code, "CANCEL_IN_PROGRESS");
+  }
+
+  // 8. Reconciled artifact budget check: label dist/sandbox/plugin.mjs separately and enforce against packaged backend.js
+  const artifacts = await measureArtifacts(cliOptions);
+  console.log([
+    "BENCH_VERIFY=PASS",
+    `status=${artifacts.evaluation.status}`,
+    `worker_artifact=${artifacts.workerArtifact}`,
+    `worker_bytes=${artifacts.workerBytes}`,
+    `packaged_artifact=${artifacts.packagedArtifact}`,
+    `backend_bytes=${artifacts.evaluation.bytes}`,
+    ...(artifacts.evaluation.baselineName ? [`baseline_name=${artifacts.evaluation.baselineName}`] : []),
+    `baseline_backend_bytes=${artifacts.evaluation.baselineBytes ?? "n/a"}`,
+    `delta_backend_bytes=${formatSignedDelta(artifacts.evaluation.deltaBytes)}`,
+    `internal_budget_bytes=${artifacts.evaluation.internalBudgetBytes}`,
+    `internal_budget_remaining_bytes=${artifacts.evaluation.internalBudgetRemainingBytes}`,
+    `registry_ceiling_bytes=${artifacts.evaluation.registryCeilingBytes}`,
+    `registry_capacity_remaining_bytes=${artifacts.evaluation.registryCapacityRemainingBytes}`,
+    `exception_applied=${artifacts.evaluation.exceptionApplied}`,
+  ].join(" "));
 }
+
+async function measureArtifacts({ baselineBytes, exceptionPath }) {
+  const artifacts = await inspectExtractedRegistryArtifact({
+    workerArtifact: WORKER_ARTIFACT,
+    packagedArtifact: PACKAGED_BACKEND_ARTIFACT,
+    packagedManifestArtifact: PACKAGED_MANIFEST_ARTIFACT,
+    baselineBytes,
+    exceptionPath,
+  });
+  assert.equal(artifacts.evaluation.ok, true, artifacts.evaluation.errors.join("; "));
+  return artifacts;
+}
+
+function parseCliArgs(argv) {
+  const { baselineBytes, exceptionPath, rest } = parseSharedBundleFlags(argv);
+  let verify = false;
+  for (const arg of rest) {
+    if (arg === "--verify") verify = true;
+    else throw new Error(`Unknown argument: ${arg}`);
+  }
+  return { verify, baselineBytes, exceptionPath };
+}
+
+const cliOptions = parseCliArgs(process.argv.slice(2));
 
 async function runBenchmark() {
   const scenarios = [
@@ -650,8 +838,7 @@ async function runBenchmark() {
   }
   samples.sort((a, b) => a - b);
   const wallMedianMs = samples[Math.floor(samples.length / 2)];
-  const backendBytes = statSync(resolve("dist/sandbox/plugin.mjs")).size;
-  const headroomBytes = REGISTRY_CAP_BYTES - backendBytes;
+  const artifacts = await measureArtifacts(cliOptions);
 
   console.log(`METRIC virtual_critical_path_ms=${weightedMs.toFixed(2)}`);
   console.log(`METRIC total_storage_reads=${totalReadsAll}`);
@@ -660,12 +847,25 @@ async function runBenchmark() {
   console.log(`METRIC five_line_vc_ms=${fiveLinePlainMs.toFixed(2)}`);
   console.log(`METRIC max_inflight=${worstInflight}`);
   console.log(`METRIC wall_median_ms=${wallMedianMs.toFixed(3)}`);
-  console.log(`METRIC backend_bytes=${backendBytes}`);
-  console.log(`METRIC headroom_bytes=${headroomBytes}`);
+  console.log(`METRIC status=${artifacts.evaluation.status}`);
+  console.log(`METRIC worker_artifact=${artifacts.workerArtifact}`);
+  console.log(`METRIC worker_bytes=${artifacts.workerBytes}`);
+  console.log(`METRIC packaged_artifact=${artifacts.packagedArtifact}`);
+  console.log(`METRIC backend_bytes=${artifacts.evaluation.bytes}`);
+  if (artifacts.evaluation.baselineName) {
+    console.log(`METRIC baseline_name=${artifacts.evaluation.baselineName}`);
+  }
+  console.log(`METRIC baseline_backend_bytes=${artifacts.evaluation.baselineBytes ?? "n/a"}`);
+  console.log(`METRIC delta_backend_bytes=${formatSignedDelta(artifacts.evaluation.deltaBytes)}`);
+  console.log(`METRIC internal_budget_bytes=${artifacts.evaluation.internalBudgetBytes}`);
+  console.log(`METRIC internal_budget_remaining_bytes=${artifacts.evaluation.internalBudgetRemainingBytes}`);
+  console.log(`METRIC registry_ceiling_bytes=${artifacts.evaluation.registryCeilingBytes}`);
+  console.log(`METRIC registry_capacity_remaining_bytes=${artifacts.evaluation.registryCapacityRemainingBytes}`);
+  console.log(`METRIC exception_applied=${artifacts.evaluation.exceptionApplied}`);
   console.log(`BREAKDOWN ${JSON.stringify(breakdown)}`);
 }
 
-if (process.argv.includes("--verify")) {
+if (cliOptions.verify) {
   await runVerification();
 } else {
   await runBenchmark();

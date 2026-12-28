@@ -3,13 +3,25 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, mkdir, writeFile, copyFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { buildPlugin } from '@emdash-cms/plugin-cli';
 import { PluginStorageRepository } from 'emdash';
 import { resolveCatalogItemPrice } from '../../dist/features/catalog/index.js';
 import { resolveStorefrontAvailability } from '../../dist/features/storefront-availability/index.js';
 import { saveMerchantStoreSettings } from '../../dist/features/store-settings/index.js';
+import {
+  INTERNAL_TARGET_BYTES,
+  REGISTRY_FILE_CEILING_BYTES,
+  RESERVE_EXCEPTION_ENV,
+  inspectExtractedRegistryArtifact,
+  readPackagePluginIdentity,
+} from '../../scripts/repo-contract.mjs';
+import { stageRegistryListing } from '../../scripts/stage-registry-listing.mjs';
 import { syntheticDelivery } from '../features/checkout/fixture.mjs';
+import { releaseFixtureEnv } from '../helpers/release-env.mjs';
 import {
   ADDONS_DOOR,
   BINDING_REF,
@@ -912,36 +924,101 @@ test('country-rejected start recovers through read-only prepared status on the s
 });
 
 
-async function preparedBetaArtifact(t) {
-  const root = await mkdtemp('/tmp/commerce-beta-package-');
+const BETA_FIXTURE_PLUGIN = 'dinkus-commerce-beta';
+const BETA_FIXTURE_RELEASE = '0.3.0-beta.0';
+const BETA_FIXTURE_SELECTOR = `${BETA_FIXTURE_PLUGIN}@${BETA_FIXTURE_RELEASE}`;
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const PREPARE_RELEASE_SCRIPT = join(REPO_ROOT, 'scripts/prepare-emdash-release.mjs');
+const CHECK_BUNDLE_SCRIPT = join(REPO_ROOT, 'scripts/check-registry-bundle.mjs');
+
+function makeSyntheticReserveException({ plugin, release, bytes, sha256, reference }) {
+  return {
+    plugin,
+    release,
+    artifact: 'backend.js',
+    artifactSha256: sha256,
+    extraBytes: bytes - INTERNAL_TARGET_BYTES,
+    emergencyCapacityRemainingBytes: REGISTRY_FILE_CEILING_BYTES - bytes,
+    merchantBenefit: 'Ephemeral synthetic reserve fixture for beta integration proof',
+    alternativesTried: ['Reused exact audited checkout prebundle'],
+    approvingMaintainer: 'synthetic-beta-fixture',
+    recoveryOwner: 'synthetic-beta-fixture',
+    recoveryBy: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
+    reference,
+  };
+}
+
+async function preparedBetaArtifact(t, { sourceRoot = process.cwd(), env = process.env, betaExceptionOverride = null } = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'commerce-beta-package-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, '.tmp/sandbox-source/src'), { recursive: true });
   for (const file of ['package.json', 'emdash-plugin.jsonc']) {
-    const value = JSON.parse(await readFile(resolve('.tmp/sandbox-source', file), 'utf8'));
-    value.version = '0.3.0-beta.0';
+    const value = JSON.parse(await readFile(join(sourceRoot, '.tmp/sandbox-source', file), 'utf8'));
+    value.version = BETA_FIXTURE_RELEASE;
     const source = JSON.stringify(value, null, 2) + '\n';
     await writeFile(join(root, file), source);
     await writeFile(join(root, '.tmp/sandbox-source', file), source);
   }
-  await copyFile(resolve('.tmp/sandbox-source/src/plugin.ts'), join(root, '.tmp/sandbox-source/src/plugin.ts'));
-  const { stageRegistryListing } = await import('../../scripts/stage-registry-listing.mjs');
-  await stageRegistryListing(resolve('.tmp/sandbox-source'), join(root, '.tmp/sandbox-source'));
-  execFileSync(process.execPath, [resolve('scripts/prepare-emdash-release.mjs'), 'dinkus-commerce-beta@0.3.0-beta.0'], { cwd: root, stdio: 'pipe' });
-  const archive = join(root, '.emdash-release/dinkus-commerce-beta-0.3.0-beta.0.tar.gz');
+  await copyFile(join(sourceRoot, '.tmp/sandbox-source/src/plugin.ts'), join(root, '.tmp/sandbox-source/src/plugin.ts'));
+  await stageRegistryListing(join(sourceRoot, '.tmp/sandbox-source'), join(root, '.tmp/sandbox-source'));
+
+  const shippedBackend = await readFile(join(sourceRoot, 'dist/sandbox/plugin.mjs'));
+  const shippedBytes = shippedBackend.byteLength;
+  const shippedSha256 = createHash('sha256').update(shippedBackend).digest('hex');
+
+  const overrides = {};
+  if (betaExceptionOverride !== null) {
+    overrides[RESERVE_EXCEPTION_ENV] = betaExceptionOverride;
+  } else if (shippedBytes > INTERNAL_TARGET_BYTES && shippedBytes <= REGISTRY_FILE_CEILING_BYTES) {
+    // Only mint an ephemeral beta approval when the source checkout itself carries
+    // a valid, exact-artifact reserve approval under the Registry hard ceiling.
+    const current = await inspectExtractedRegistryArtifact({ root: sourceRoot, env });
+    if (
+      current.evaluation.ok &&
+      current.evaluation.exceptionApplied &&
+      current.workerSha256 === shippedSha256 &&
+      current.evaluation.sha256 === shippedSha256
+    ) {
+      const betaApprovalPath = join(root, 'synthetic-beta-reserve-exception.json');
+      await writeFile(
+        betaApprovalPath,
+        JSON.stringify(makeSyntheticReserveException({
+          plugin: BETA_FIXTURE_PLUGIN,
+          release: BETA_FIXTURE_RELEASE,
+          bytes: shippedBytes,
+          sha256: shippedSha256,
+          reference: 'synthetic-beta-integration-fixture',
+        })),
+      );
+      overrides[RESERVE_EXCEPTION_ENV] = betaApprovalPath;
+    }
+  }
+
+  const output = execFileSync(process.execPath, [PREPARE_RELEASE_SCRIPT, BETA_FIXTURE_SELECTOR], {
+    cwd: root,
+    env: releaseFixtureEnv({ parent: env, overrides }),
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const archive = join(root, `.emdash-release/${BETA_FIXTURE_PLUGIN}-${BETA_FIXTURE_RELEASE}.tar.gz`);
   const manifest = JSON.parse(execFileSync('tar', ['-xOf', archive, 'manifest.json'], { encoding: 'utf8' }));
   const backend = execFileSync('tar', ['-xOf', archive, 'backend.js'], { encoding: 'utf8' });
-  assert.equal(manifest.id, 'dinkus-commerce-beta');
-  assert.equal(manifest.version, '0.3.0-beta.0');
-  const shipped = JSON.parse(await readFile(resolve('dist/sandbox/manifest.json'), 'utf8'));
+  assert.equal(manifest.id, BETA_FIXTURE_PLUGIN);
+  assert.equal(manifest.version, BETA_FIXTURE_RELEASE);
+  const shipped = JSON.parse(await readFile(join(sourceRoot, 'dist/sandbox/manifest.json'), 'utf8'));
   assert.deepEqual(manifest.capabilities, shipped.capabilities);
   assert.deepEqual(manifest.allowedHosts, shipped.allowedHosts);
   assert.deepEqual(manifest.storage, shipped.storage);
-  assert.equal(createHash('sha256').update(backend).digest('hex'), createHash('sha256').update(await readFile(resolve('dist/sandbox/plugin.mjs'))).digest('hex'));
-  return { manifest, backend };
+  assert.equal(Buffer.byteLength(backend), shippedBytes);
+  assert.equal(createHash('sha256').update(backend).digest('hex'), shippedSha256);
+  return { manifest, backend, output, bytes: shippedBytes, sha256: shippedSha256 };
 }
 
 test('prepared beta package uses its own installed namespace and asks for no network access', async t => {
   const beta = await preparedBetaArtifact(t);
+  const expectedStatus = beta.bytes > INTERNAL_TARGET_BYTES ? 'approved-reserve-exception' : 'within-target';
+  assert.match(beta.output, new RegExp(`status=${expectedStatus}`));
+  assert.match(beta.output, new RegExp(`exception_applied=${beta.bytes > INTERNAL_TARGET_BYTES}`));
   const state = await runtimeFixture({ owner: 'r_fjzjvld3ssb4j63o',
     artifactManifest: beta.manifest, backendSource: beta.backend });
   t.after(() => state.close());
@@ -953,6 +1030,312 @@ test('prepared beta package uses its own installed namespace and asks for no net
   state.setPaid();
   assert.equal((await state.invoke(STATUS, {}, token)).checkout.state, 'paid');
   assert.equal((await state.cartRecords()).length, 1);
+});
+
+const OVER_TARGET_FIXTURE_BYTES = 124_000;
+
+async function stageOverTargetCheckoutFixture(t, {
+  sourceRoot = process.cwd(),
+  preferredTargetBytes = OVER_TARGET_FIXTURE_BYTES,
+} = {}) {
+  const disposableRoot = await mkdtemp(join(tmpdir(), 'commerce-beta-over-target-'));
+  t.after(() => rm(disposableRoot, { recursive: true, force: true }));
+  const stagedDir = join(disposableRoot, '.tmp/sandbox-source');
+  await mkdir(join(stagedDir, 'src'), { recursive: true });
+  for (const file of ['package.json', 'emdash-plugin.jsonc']) {
+    await copyFile(join(sourceRoot, '.tmp/sandbox-source', file), join(disposableRoot, file));
+    await copyFile(join(sourceRoot, '.tmp/sandbox-source', file), join(stagedDir, file));
+  }
+  await stageRegistryListing(join(sourceRoot, '.tmp/sandbox-source'), stagedDir);
+
+  const currentBackend = await readFile(join(sourceRoot, 'dist/sandbox/plugin.mjs'));
+  const currentBackendBytes = currentBackend.byteLength;
+  assert.ok(
+    currentBackendBytes > 0 && currentBackendBytes <= REGISTRY_FILE_CEILING_BYTES,
+    `source backend ${currentBackendBytes} bytes must be within 1..${REGISTRY_FILE_CEILING_BYTES}`,
+  );
+  const baseSrc = await readFile(join(sourceRoot, '.tmp/sandbox-source/src/plugin.ts'), 'utf8');
+
+  let expectedTargetBytes;
+  let padded = false;
+  if (currentBackendBytes > INTERNAL_TARGET_BYTES) {
+    // Already over internal target and <= hard Registry ceiling: reuse original backend unmodified.
+    expectedTargetBytes = currentBackendBytes;
+    await writeFile(join(stagedDir, 'src/plugin.ts'), baseSrc);
+  } else {
+    // Pad only when the source backend is at or below the internal target; derive target from the measured probe so export overhead cannot cross it.
+    const probeOut = join(disposableRoot, '.tmp/pad-probe');
+    await writeFile(join(stagedDir, 'src/plugin.ts'), `${baseSrc}\nexport const __commerceSyntheticBetaPad = "";\n`);
+    await buildPlugin({ dir: stagedDir, outDir: probeOut });
+    const probeBytes = (await readFile(join(probeOut, 'plugin.mjs'))).byteLength;
+    await rm(probeOut, { recursive: true, force: true });
+    assert.ok(
+      probeBytes <= REGISTRY_FILE_CEILING_BYTES,
+      `padded probe ${probeBytes} bytes exceeds EmDash Registry ceiling of ${REGISTRY_FILE_CEILING_BYTES} bytes`,
+    );
+    expectedTargetBytes = Math.max(preferredTargetBytes, INTERNAL_TARGET_BYTES + 1, probeBytes);
+    assert.ok(
+      expectedTargetBytes <= REGISTRY_FILE_CEILING_BYTES,
+      `chosen over-target size ${expectedTargetBytes} exceeds EmDash Registry ceiling of ${REGISTRY_FILE_CEILING_BYTES} bytes`,
+    );
+    const padLen = expectedTargetBytes - probeBytes;
+    await writeFile(
+      join(stagedDir, 'src/plugin.ts'),
+      `${baseSrc}\nexport const __commerceSyntheticBetaPad = "${'p'.repeat(padLen)}";\n`,
+    );
+    padded = true;
+  }
+
+  await buildPlugin({ dir: stagedDir, outDir: join(disposableRoot, 'dist/sandbox') });
+  const backend = await readFile(join(disposableRoot, 'dist/sandbox/plugin.mjs'));
+  assert.equal(backend.byteLength, expectedTargetBytes);
+  assert.ok(backend.byteLength > INTERNAL_TARGET_BYTES && backend.byteLength <= REGISTRY_FILE_CEILING_BYTES);
+  if (!padded) assert.deepEqual(backend, currentBackend);
+  const sha256 = createHash('sha256').update(backend).digest('hex');
+  return { disposableRoot, backend, bytes: backend.byteLength, sha256, padded };
+}
+
+const SYNTHETIC_STUB_SOURCE = pad => [
+  `const m = ["Manage stock is coming soon and cannot be turned on.", "on-backorder", "checkout/addons/start", "Invalid add-on answer", "${pad}"];`,
+  'const h = () => ({ m });',
+  'export default { routes: {',
+  '  admin: { public: false, permission: "plugins:manage", handler: h },',
+  '  "product-panel": { public: false, permission: "plugins:manage", handler: h },',
+  '  "product-media-panel": { public: false, permission: "plugins:manage", handler: h },',
+  '  health: { public: true, methods: ["GET"], handler: h },',
+  '} };\n',
+].join('\n');
+
+let cachedSyntheticStubBaseBytes = null;
+
+async function stageSyntheticSourceRoot(t, targetBytes) {
+  const root = await mkdtemp(join(tmpdir(), 'commerce-beta-source-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedDir = join(root, '.tmp/sandbox-source');
+  await mkdir(join(stagedDir, 'src'), { recursive: true });
+  for (const file of ['package.json', 'emdash-plugin.jsonc']) {
+    await copyFile(join(REPO_ROOT, '.tmp/sandbox-source', file), join(root, file));
+    await copyFile(join(REPO_ROOT, '.tmp/sandbox-source', file), join(stagedDir, file));
+  }
+  await stageRegistryListing(join(REPO_ROOT, '.tmp/sandbox-source'), stagedDir);
+  if (cachedSyntheticStubBaseBytes === null) {
+    const probeDir = join(root, '.tmp/stub-probe');
+    await writeFile(join(stagedDir, 'src/plugin.ts'), SYNTHETIC_STUB_SOURCE(''));
+    await buildPlugin({ dir: stagedDir, outDir: probeDir });
+    cachedSyntheticStubBaseBytes = (await readFile(join(probeDir, 'plugin.mjs'))).byteLength;
+    await rm(probeDir, { recursive: true, force: true });
+  }
+  const padLen = targetBytes - cachedSyntheticStubBaseBytes;
+  assert.ok(padLen >= 0);
+  await writeFile(join(stagedDir, 'src/plugin.ts'), SYNTHETIC_STUB_SOURCE('s'.repeat(padLen)));
+  await buildPlugin({ dir: stagedDir, outDir: join(root, 'dist/sandbox') });
+  const backend = await readFile(join(root, 'dist/sandbox/plugin.mjs'));
+  assert.equal(backend.byteLength, targetBytes);
+  return { root, bytes: backend.byteLength, sha256: createHash('sha256').update(backend).digest('hex') };
+}
+
+test('prepared beta package handles an approved over-target checkout end-to-end and fails closed on missing or mismatched approvals', async t => {
+  const { disposableRoot, bytes: expectedTargetBytes, sha256: paddedSha256 } = await stageOverTargetCheckoutFixture(t);
+  const mismatchedSha256 = paddedSha256.startsWith('0') ? `1${paddedSha256.slice(1)}` : `0${paddedSha256.slice(1)}`;
+  const rootIdentity = await readPackagePluginIdentity(disposableRoot);
+
+  const rootApprovalRel = '.tmp/root-reserve-exception.json';
+  const mismatchedRootRel = '.tmp/mismatched-root-reserve-exception.json';
+  const mismatchedBetaPath = join(disposableRoot, '.tmp/mismatched-beta-reserve-exception.json');
+  await writeFile(
+    join(disposableRoot, rootApprovalRel),
+    JSON.stringify(makeSyntheticReserveException({
+      plugin: rootIdentity.plugin,
+      release: rootIdentity.release,
+      bytes: expectedTargetBytes,
+      sha256: paddedSha256,
+      reference: 'synthetic-root-over-target-fixture',
+    })),
+  );
+  await writeFile(
+    join(disposableRoot, mismatchedRootRel),
+    JSON.stringify(makeSyntheticReserveException({
+      plugin: rootIdentity.plugin,
+      release: rootIdentity.release,
+      bytes: expectedTargetBytes,
+      sha256: mismatchedSha256,
+      reference: 'synthetic-root-mismatched-fixture',
+    })),
+  );
+  await writeFile(
+    mismatchedBetaPath,
+    JSON.stringify(makeSyntheticReserveException({
+      plugin: BETA_FIXTURE_PLUGIN,
+      release: BETA_FIXTURE_RELEASE,
+      bytes: expectedTargetBytes,
+      sha256: mismatchedSha256,
+      reference: 'synthetic-beta-mismatched-fixture',
+    })),
+  );
+
+  // Disposable root check-registry-bundle rejects without approval and passes with exact relative root approval.
+  assert.throws(
+    () => execFileSync(process.execPath, [CHECK_BUNDLE_SCRIPT], {
+      cwd: disposableRoot, env: releaseFixtureEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }),
+    /exceeds internal target of 122880 bytes/,
+  );
+  const rootCheckOut = execFileSync(process.execPath, [CHECK_BUNDLE_SCRIPT], {
+    cwd: disposableRoot,
+    env: releaseFixtureEnv({ overrides: { [RESERVE_EXCEPTION_ENV]: rootApprovalRel } }),
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const expectedInternalRemaining = INTERNAL_TARGET_BYTES - expectedTargetBytes;
+  const expectedRegistryRemaining = REGISTRY_FILE_CEILING_BYTES - expectedTargetBytes;
+  assert.match(rootCheckOut, /registry_bundle=pass status=approved-reserve-exception/);
+  assert.match(rootCheckOut, new RegExp(`backend_bytes=${expectedTargetBytes}`));
+  assert.match(rootCheckOut, new RegExp(`internal_budget_remaining_bytes=${expectedInternalRemaining}`));
+  assert.match(rootCheckOut, new RegExp(`registry_capacity_remaining_bytes=${expectedRegistryRemaining}`));
+  assert.match(rootCheckOut, /exception_applied=true/);
+
+  // Negative cases: missing root approval, mismatched root digest, root approval leaked directly to beta, and mismatched beta digest all fail closed.
+  await assert.rejects(
+    preparedBetaArtifact(t, { sourceRoot: disposableRoot, env: releaseFixtureEnv() }),
+    /exceeds internal target of 122880 bytes/,
+  );
+  await assert.rejects(
+    preparedBetaArtifact(t, {
+      sourceRoot: disposableRoot,
+      env: releaseFixtureEnv({ overrides: { [RESERVE_EXCEPTION_ENV]: mismatchedRootRel } }),
+    }),
+    /exceeds internal target of 122880 bytes/,
+  );
+  await assert.rejects(
+    preparedBetaArtifact(t, {
+      sourceRoot: disposableRoot,
+      env: releaseFixtureEnv(),
+      betaExceptionOverride: join(disposableRoot, rootApprovalRel),
+    }),
+    rootIdentity.plugin !== BETA_FIXTURE_PLUGIN
+      ? new RegExp(`plugin "${rootIdentity.plugin}" does not match "${BETA_FIXTURE_PLUGIN}"`)
+      : new RegExp(`release "${rootIdentity.release.replaceAll('.', '\\.')}" does not match "${BETA_FIXTURE_RELEASE.replaceAll('.', '\\.')}"`),
+  );
+  await assert.rejects(
+    preparedBetaArtifact(t, {
+      sourceRoot: disposableRoot,
+      env: releaseFixtureEnv(),
+      betaExceptionOverride: mismatchedBetaPath,
+    }),
+    /fresh review required/,
+  );
+
+  // Positive case: valid scoped root approval allows an ephemeral beta approval for the exact over-target artifact,
+  // and the resulting installed beta runtime completes a full guest checkout in workerd.
+  const beta = await preparedBetaArtifact(t, {
+    sourceRoot: disposableRoot,
+    env: releaseFixtureEnv({ overrides: { [RESERVE_EXCEPTION_ENV]: rootApprovalRel } }),
+  });
+  assert.equal(beta.bytes, expectedTargetBytes);
+  assert.equal(beta.sha256, paddedSha256);
+  assert.match(beta.output, /status=approved-reserve-exception/);
+  assert.match(beta.output, /plugin=dinkus-commerce-beta release=0\.3\.0-beta\.0 artifact=backend\.js/);
+  assert.match(beta.output, new RegExp(`backend_bytes=${expectedTargetBytes}`));
+  assert.match(beta.output, new RegExp(`internal_budget_remaining_bytes=${expectedInternalRemaining}`));
+  assert.match(beta.output, new RegExp(`registry_capacity_remaining_bytes=${expectedRegistryRemaining}`));
+  assert.match(beta.output, /exception_applied=true/);
+
+  const state = await runtimeFixture({
+    owner: 'r_fjzjvld3ssb4j63o',
+    artifactManifest: beta.manifest,
+    backendSource: beta.backend,
+  });
+  t.after(() => state.close());
+  assert.deepEqual(state.manifest.allowedHosts, []);
+  assert.equal((await state.invokeReadiness()).status, 'supported');
+  const { result, token } = await start(state);
+  assert.equal(result.ok, true);
+  assert.equal(state.requests.length, 1);
+  state.setPaid();
+  assert.equal((await state.invoke(STATUS, {}, token)).checkout.state, 'paid');
+  assert.equal((await state.cartRecords()).length, 1);
+});
+
+test('over-target checkout fixture reuses reserve backends unmodified, pads at/below target without crossing target, and rejects above hard ceiling', async t => {
+  // Exact internal target (122,880 B): pads only at/below target, adapts target to probe overhead, and rejects over hard ceiling.
+  const atTarget = await stageSyntheticSourceRoot(t, INTERNAL_TARGET_BYTES);
+  const paddedDefault = await stageOverTargetCheckoutFixture(t, { sourceRoot: atTarget.root });
+  assert.equal(paddedDefault.padded, true);
+  assert.equal(paddedDefault.bytes, OVER_TARGET_FIXTURE_BYTES);
+  const paddedTight = await stageOverTargetCheckoutFixture(t, {
+    sourceRoot: atTarget.root,
+    preferredTargetBytes: INTERNAL_TARGET_BYTES + 1,
+  });
+  assert.equal(paddedTight.padded, true);
+  assert.ok(paddedTight.bytes > INTERNAL_TARGET_BYTES && paddedTight.bytes <= REGISTRY_FILE_CEILING_BYTES);
+  await assert.rejects(
+    stageOverTargetCheckoutFixture(t, { sourceRoot: atTarget.root, preferredTargetBytes: REGISTRY_FILE_CEILING_BYTES + 1 }),
+    /exceeds EmDash Registry ceiling/,
+  );
+
+  // One byte over internal target (122,881 B): crosses into reserve band and reuses original backend unmodified.
+  const oneOverTarget = await stageSyntheticSourceRoot(t, INTERNAL_TARGET_BYTES + 1);
+  const reusedOneOver = await stageOverTargetCheckoutFixture(t, { sourceRoot: oneOverTarget.root });
+  assert.equal(reusedOneOver.padded, false);
+  assert.equal(reusedOneOver.bytes, INTERNAL_TARGET_BYTES + 1);
+  assert.equal(reusedOneOver.sha256, oneOverTarget.sha256);
+
+  // Very-near-target reserve build (123,999 B): reuses original backend unmodified without probe overhead and completes root + beta approval flow.
+  const nearTarget = await stageSyntheticSourceRoot(t, OVER_TARGET_FIXTURE_BYTES - 1);
+  const reusedNear = await stageOverTargetCheckoutFixture(t, { sourceRoot: nearTarget.root });
+  assert.equal(reusedNear.padded, false);
+  assert.equal(reusedNear.bytes, 123_999);
+  assert.equal(reusedNear.sha256, nearTarget.sha256);
+  const rootIdentity = await readPackagePluginIdentity(reusedNear.disposableRoot);
+  const rootApprovalRel = '.tmp/root-123999-exception.json';
+  await writeFile(
+    join(reusedNear.disposableRoot, rootApprovalRel),
+    JSON.stringify(makeSyntheticReserveException({
+      plugin: rootIdentity.plugin,
+      release: rootIdentity.release,
+      bytes: reusedNear.bytes,
+      sha256: reusedNear.sha256,
+      reference: 'synthetic-near-target-123999',
+    })),
+  );
+  assert.throws(
+    () => execFileSync(process.execPath, [CHECK_BUNDLE_SCRIPT], {
+      cwd: reusedNear.disposableRoot, env: releaseFixtureEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }),
+    /exceeds internal target of 122880 bytes/,
+  );
+  const rootOut = execFileSync(process.execPath, [CHECK_BUNDLE_SCRIPT], {
+    cwd: reusedNear.disposableRoot,
+    env: releaseFixtureEnv({ overrides: { [RESERVE_EXCEPTION_ENV]: rootApprovalRel } }),
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  assert.match(rootOut, /registry_bundle=pass status=approved-reserve-exception/);
+  assert.match(rootOut, /backend_bytes=123999/);
+  await assert.rejects(
+    preparedBetaArtifact(t, { sourceRoot: reusedNear.disposableRoot, env: releaseFixtureEnv() }),
+    /exceeds internal target of 122880 bytes/,
+  );
+  const betaNear = await preparedBetaArtifact(t, {
+    sourceRoot: reusedNear.disposableRoot,
+    env: releaseFixtureEnv({ overrides: { [RESERVE_EXCEPTION_ENV]: rootApprovalRel } }),
+  });
+  assert.equal(betaNear.bytes, 123_999);
+  assert.equal(betaNear.sha256, nearTarget.sha256);
+  assert.match(betaNear.output, /status=approved-reserve-exception/);
+
+  // Exact Registry hard ceiling (131,072 B): reused unmodified; 131,073 B rejected immediately.
+  const atCeiling = await stageSyntheticSourceRoot(t, REGISTRY_FILE_CEILING_BYTES);
+  const reusedCeiling = await stageOverTargetCheckoutFixture(t, { sourceRoot: atCeiling.root });
+  assert.equal(reusedCeiling.padded, false);
+  assert.equal(reusedCeiling.bytes, REGISTRY_FILE_CEILING_BYTES);
+  assert.equal(reusedCeiling.sha256, atCeiling.sha256);
+
+  const overCeiling = await stageSyntheticSourceRoot(t, REGISTRY_FILE_CEILING_BYTES + 1);
+  await assert.rejects(
+    stageOverTargetCheckoutFixture(t, { sourceRoot: overCeiling.root }),
+    /must be within 1\.\.131072/,
+  );
 });
 
 test('unknown and unregistered beta IDs fail before service contact', async () => {
