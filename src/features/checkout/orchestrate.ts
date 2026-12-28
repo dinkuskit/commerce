@@ -21,7 +21,7 @@ export class CheckoutError extends Error {}
 function fail(message: string): never { throw new CheckoutError(message); }
 
 export const REVIEW_TOKEN_PATTERN = /^review:[0-9a-f]{64}:\d+$/u;
-const UNIT_MINOR_PATTERN = /^(0|[1-9][0-9]{0,15})$/u;
+export const UNIT_MINOR_PATTERN = /^(0|[1-9][0-9]{0,15})$/u;
 
 export interface ReviewedCartLine {
   catalogItemId: string;
@@ -184,6 +184,7 @@ export const paidOf = (r?: CheckoutRecord) =>
   r && ((r.paymentWinner && r.attempts.find(a => a.attemptId === r.paymentWinner!.attemptId)) ?? r.attempts.find(a => a.phase === "paid" || !!a.order));
 export const currentAttempt = (attempts?: readonly CheckoutAttempt[], winner?: CheckoutPaymentWinner) =>
   (winner && attempts?.find(a => a.attemptId === winner.attemptId)) ?? attempts?.find(a => a.phase === "paid") ?? attempts?.at(-1);
+export const currentOf = (r?: CheckoutRecord) => currentAttempt(r?.attempts, r?.paymentWinner);
 
 export interface StartCheckoutExtra {
   startIdempotencyKey?: string;
@@ -211,7 +212,7 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
     fence?.(stored?.record);
     const paid = paidOf(stored?.record), v = stored?.version ?? null;
     if (paid && extra?.boundStart) checkoutConflict("ALREADY_PAID", paid.attemptId, v);
-    const previous = currentAttempt(stored?.record.attempts, stored?.record.paymentWinner);
+    const previous = currentOf(stored?.record);
     if (previous && previous.phase !== "released") {
       if (extra?.boundStart && previous.startKey !== extra.startIdempotencyKey) checkoutConflict("ATTEMPT_MISMATCH", previous.attemptId, v);
       if (reviewToken !== undefined && previous.phase !== "paid" &&

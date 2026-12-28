@@ -165,8 +165,9 @@ export function createInstalledCheckoutHandlers(
     drain: ctx => drainOutbox(ctx, paidOrders?.(ctx)),
     cron: async (event, ctx) => {
       if (event.name !== COMMERCE_CHECKOUT_WAKES_TASK) return;
-      await remindCarts(ctx, wholeEpochSeconds()).catch(() => {});
-      await clearExpiredCarts(ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.carts] as never, wholeEpochSeconds(),
+      const now = wholeEpochSeconds();
+      await remindCarts(ctx, now).catch(() => {});
+      await clearExpiredCarts(ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.carts] as never, now,
         ctx.storage[SANDBOX_GUEST_CHECKOUT_STORAGE.capabilities] as never).catch(() => {});
     },
   };

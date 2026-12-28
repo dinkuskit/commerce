@@ -2,7 +2,7 @@ import type { PluginContext, SandboxedRouteContext } from "emdash/plugin";
 import { utcTimestamp } from "../../shared/clock.js";
 import { isRecord, parseUtf8Json } from "../../shared/record.js";
 import { loadCheckoutContactRequirements } from "../store-settings/kernel/index.js";
-import { billingMatchesDelivery, billingOf, completeOrder, correctDelivery, cursorPageOrders, orderContact, orderFacts, pageOrders, ORDERS_COLLECTION, reopenOrder, type OrderRecord, type OrdersCollection, type OrdersCursor } from "./store.js";
+import { billingMatchesDelivery, billingOf, completeOrder, correctDelivery, cursorPageOrders, orderContact, orderFacts, pageOrders, ORDER_NUMBERS_COLLECTION, ORDERS_COLLECTION, reopenOrder, type OrderNumbers, type OrderRecord, type OrdersCollection, type OrdersCursor } from "./store.js";
 
 /** Private JSON route for agents and the CLI: the Orders page's reads and owner changes. */
 export const ORDERS_API_ROUTE = "orders";
@@ -13,9 +13,7 @@ const MAX_CURSOR = 2048;
 type OrdersOrder = "newest" | "oldest";
 
 function encodeCursor(order: OrdersOrder, kind: OrdersCursor["kind"], key: string): string {
-  let binary = "";
-  for (const byte of new TextEncoder().encode(JSON.stringify([1, order, kind, key]))) binary += String.fromCharCode(byte);
-  return CURSOR_PREFIX + btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  return CURSOR_PREFIX + btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify([1, order, kind, key])))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
 function decodeCursor(raw: unknown, order: OrdersOrder): OrdersCursor | null {
@@ -61,7 +59,7 @@ export async function ordersApi(route: SandboxedRouteContext, ctx: PluginContext
   const input = route.input;
   if (!isRecord(input)) invalid();
   const act = typeof input.action === "string" ? input.action : "";
-  const allowed = { list: "status,offset,cursor,order", show: "orderId", complete: "orderId,version,carrier,tracking", reopen: "orderId,version", address: "orderId,version,address" }[act];
+  const allowed = { list: "status,offset,cursor,order", show: "orderId", complete: "orderId,version,carrier,tracking,notifyCustomer", reopen: "orderId,version", address: "orderId,version,address" }[act];
   if (typeof allowed !== "string" || Object.keys(input).some(k => k !== "action" && !allowed.split(",").includes(k))) invalid();
   const collection = ctx.storage[ORDERS_COLLECTION] as OrdersCollection;
   if (act === "list") {
@@ -85,11 +83,12 @@ export async function ordersApi(route: SandboxedRouteContext, ctx: PluginContext
   if (typeof id !== "string" || !id || id.length > 1024) invalid();
   if (act === "show") { const kept = await collection.get(id); return { order: kept ? apiOrder(kept) : null }; }
   if (!Number.isSafeInteger(version) || version < 1) invalid();
+  if (act === "complete" && input.notifyCustomer !== undefined && typeof input.notifyCustomer !== "boolean") invalid();
   if (!await collection.get(id)) return { result: "not_found" };
   const result = act === "complete"
     ? await completeOrder(collection, id, version, input, utcTimestamp())
     : act === "address"
       ? await correctDelivery(collection, id, version, input.address, (await loadCheckoutContactRequirements(ctx.settings)).shippingCountries)
-      : await reopenOrder(collection, id, version);
+      : await reopenOrder(collection, id, version, undefined, ctx.storage[ORDER_NUMBERS_COLLECTION] as OrderNumbers);
   return { result, order: apiOrder((await collection.get(id))!) };
 }

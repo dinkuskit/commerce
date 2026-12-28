@@ -125,8 +125,12 @@ export function shareLiterals(code, { registry = false } = {}) {
   for (let index = 0; index < f1.values.length; index++) aliases2.set(f1.values[index], f1.names[index]);
   const f2 = planStringFragments(s1, aliases2, prefix, fragPrefix, f1.values.length);
   const s2 = applyEdits(s1, f2.edits);
-  const fragments = { names: [...f1.names, ...f2.names], values: [...f1.values, ...f2.values] };
-  return packLiteralPool(s2, prefix, strings, names, fragments);
+  const aliases3 = new Map(aliases2);
+  for (let index = 0; index < f2.values.length; index++) aliases3.set(f2.values[index], f2.names[index]);
+  const f3 = planStringFragments(s2, aliases3, prefix, fragPrefix, f1.values.length + f2.values.length);
+  const s3 = applyEdits(s2, f3.edits);
+  const fragments = { names: [...f1.names, ...f2.names, ...f3.names], values: [...f1.values, ...f2.values, ...f3.values] };
+  return packLiteralPool(s3, prefix, strings, names, fragments);
 }
 
 // Combine the plain strings in the generated pool. These are data, not source code. Splitting
@@ -369,7 +373,7 @@ export function shareOperations(code) {
         // A declaration used only as a direct call cannot be assigned another value or escape.
         if (!ts.isCallExpression(parent) || parent.expression !== node || parent.questionDotToken) fnEntry.stable = false;
         else if (ts.isStringLiteralLike(parent.arguments[0] ?? ast) && !parent.arguments.some(ts.isSpreadElement) &&
-                 (!fnEntry.deferInit || parent.arguments.slice(1).every(isLiteralOrFnArg))) fnEntry.sites.push(parent);
+                 (!fnEntry.deferInit || parent.arguments.slice(1).every(arg => isPureArg(arg, checker, ast)))) fnEntry.sites.push(parent);
       }
       const ctorEntry = stableConstructors.get(symbol);
       if (ctorEntry && node !== ctorEntry.name) {
@@ -377,7 +381,7 @@ export function shareOperations(code) {
         else if (ts.isNewExpression(parent) && parent.expression === node) {
           const args = parent.arguments;
           if (args && args.length >= 1 && ts.isStringLiteralLike(args[0]) && !args.some(ts.isSpreadElement) &&
-              (!ctorEntry.deferInit || args.slice(1).every(isLiteralOrFnArg))) {
+              (!ctorEntry.deferInit || args.slice(1).every(arg => isPureArg(arg, checker, ast)))) {
             ctorEntry.sites.push(parent);
           }
         }
@@ -422,7 +426,7 @@ export function shareOperations(code) {
     if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && !checker.getSymbolAtLocation(node.expression)) {
       const name = node.expression.text;
       const args = node.arguments ?? [];
-      if (!args.some(ts.isSpreadElement) && args.every(isLiteralOrFnArg) &&
+      if (!args.some(ts.isSpreadElement) && args.every(arg => isPureArg(arg, checker, ast)) &&
           ((GLOBAL_NEW_OPTIONAL.has(name) && args.length <= 1) || (GLOBAL_NEW_UNARY.has(name) && args.length === 1))) {
         const key = `${name}:${args.length}`;
         const uses = globalNews.get(key) ?? [];
@@ -516,10 +520,41 @@ export function shareOperations(code) {
   // Calls such as fail('INVALID_INPUT', message) frequently repeat the same string
   // prefix. A forwarding function for each profitable prefix retains argument evaluation
   // order and does not depend on the caller's this, since the original call was direct.
-  emitCurriedFirstArgCalls(stableFunctions.values(), ast, prefix, bindings, edits, { minUses: 6, isNew: false, argPrefix });
-  emitCurriedFirstArgCalls(stableConstructors.values(), ast, prefix, bindings, edits, { minUses: 5, isNew: true, argPrefix });
+  emitCurriedFirstArgCalls(stableFunctions.values(), ast, prefix, bindings, edits, { minUses: 4, isNew: false, argPrefix });
+  emitCurriedFirstArgCalls(stableConstructors.values(), ast, prefix, bindings, edits, { minUses: 4, isNew: true, argPrefix });
   emitObjectShapes(objectLiterals, ast, prefix, bindings, edits, keyCounts, argPrefix);
-  return outlineMemberChains(applySharing(code, ast, edits, bindings));
+  return outlineThrows(outlineMemberChains(applySharing(code, ast, edits, bindings)));
+}
+
+function isPureArg(node, checker, ast) {
+  if (isLiteralOrFnArg(node)) return true;
+  let inner = node;
+  while (ts.isParenthesizedExpression(inner)) inner = inner.expression;
+  if (!ts.isIdentifier(inner)) return false;
+  let up = inner.parent;
+  const ancestors = new Set();
+  while (up) {
+    if (ts.isParameter(up)) return false;
+    ancestors.add(up);
+    up = up.parent;
+  }
+  const decl = checker.getSymbolAtLocation(inner)?.valueDeclaration;
+  if (!decl) return false;
+  if (ts.isParameter(decl)) return true;
+  if (ts.isVariableDeclaration(decl) && decl.end < inner.getStart(ast)) {
+    const stmt = decl.parent?.parent;
+    const scope = stmt && (ts.isVariableStatement(stmt) || ts.isForStatement(stmt) || ts.isForOfStatement(stmt) || ts.isForInStatement(stmt)) ? stmt.parent : null;
+    if (scope && ancestors.has(scope)) {
+      // Ensure no function/class boundary separates a top-level/outer let from a call that could run before init.
+      let cur = inner.parent;
+      while (cur && cur !== scope) {
+        if (ts.isFunctionLike(cur) || ts.isClassLike(cur)) return false;
+        cur = cur.parent;
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 function isLiteralOrFnArg(node) {
@@ -639,6 +674,132 @@ function outlineMemberChains(code) {
       edits.push({ start: root.getStart(ast), end: root.getStart(ast), text: `${binding}(` });
       if (arity === 0) edits.push({ start: root.end, end: call.end, text: ')' });
       else edits.push({ start: root.end, end: call.arguments[0].getStart(ast), text: ',' });
+    }
+  }
+  return applySharing(code, ast, edits, bindings);
+}
+
+export function outlineMethodCalls(code) {
+  const file = 'runtime.mjs';
+  const options = { allowJs: true, noLib: true, noResolve: true, types: [] };
+  const ast = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  if (ast.parseDiagnostics.length) throw new Error('Cannot outline method calls in invalid JavaScript');
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = name => name === file ? ast : undefined;
+  const checker = ts.createProgram([file], options, host).getTypeChecker();
+  const { prefix, used: usedIds } = uniquePrefix('__commerceChainMethod', ast, code);
+  let argPrefix = 'argument';
+  while (code.includes(argPrefix) || usedIds.has(`${argPrefix}0`) || usedIds.has(`${argPrefix}1`) || usedIds.has(`${argPrefix}2`)) {
+    argPrefix += '_';
+  }
+  const hasOptionalChain = node => {
+    let cur = node;
+    while (cur) {
+      if (ts.isParenthesizedExpression(cur)) return false;
+      if ((ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur) || ts.isCallExpression(cur)) && cur.questionDotToken) return true;
+      if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur) || ts.isCallExpression(cur)) cur = cur.expression;
+      else return false;
+    }
+    return false;
+  };
+  const calls = new Map(), keyCounts = new Map();
+  function visit(node) {
+    recordKeyCount(node, keyCounts);
+    if (ts.isCallExpression(node) && !node.questionDotToken && !isEnclosingNewCallee(node) &&
+        ts.isPropertyAccessExpression(node.expression) && !node.expression.questionDotToken &&
+        ts.isIdentifier(node.expression.name) && node.expression.expression.kind !== ts.SyntaxKind.SuperKeyword &&
+        !hasOptionalChain(node.expression.expression)) {
+      const recv = node.expression.expression;
+      const method = node.expression.name.text;
+      const arity = node.arguments.length;
+      const pureRegexTest = method === 'test' && arity === 1 && !ts.isSpreadElement(node.arguments[0]) && ts.isRegularExpressionLiteral(recv);
+      if (method.length >= 3 && method !== '__proto__' && method !== 'prototype' && method !== 'eval' &&
+          (arity === 0 || pureRegexTest || (arity <= 3 && !node.arguments.some(ts.isSpreadElement) && node.arguments.every(arg => isPureArg(arg, checker, ast))))) {
+        const key = `${method}\0${arity}`;
+        const list = calls.get(key) ?? [];
+        list.push({ call: node, recv, method, arity });
+        calls.set(key, list);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(ast);
+  const edits = [], bindings = [];
+  for (const list of calls.values()) {
+    const { method, arity } = list[0];
+    if (list.length < (arity === 0 ? 5 : 8)) continue;
+    const inlineOverhead = 6;
+    const helperCallOverhead = arity === 0 ? 4 : 5;
+    const helperCost = arity === 0 ? 14 : 16 + 2 * arity;
+    const poolBonus = (keyCounts.get(method) ?? 0) === list.length ? method.length + 2 : 0;
+    const saving = list.length * (inlineOverhead - helperCallOverhead) - helperCost + poolBonus;
+    if (saving < 2) continue;
+    const binding = prefix + bindings.length;
+    const extraParams = Array.from({ length: arity }, (_, i) => `${argPrefix}${i}`);
+    const paramList = arity === 0 ? 'object' : `(${['object', ...extraParams].join(',')})`;
+    bindings.push(`${binding}=${paramList}=>object.${method}(${extraParams.join(',')})`);
+    for (const { call, recv } of list) {
+      const recvStart = recv.getStart(ast);
+      const pad = recvStart > 0 && /[\w$]/.test(code[recvStart - 1]) ? ' ' : '';
+      edits.push({ start: recvStart, end: recvStart, order: call.end, text: `${pad}${binding}(` });
+      if (arity === 0) edits.push({ start: recv.end, end: call.end, text: ')' });
+      else edits.push({ start: recv.end, end: call.arguments[0].getStart(ast), text: ',' });
+    }
+  }
+  return applySharing(code, ast, edits, bindings);
+}
+
+function outlineThrows(code) {
+  const file = 'runtime.mjs';
+  const options = { allowJs: true, noLib: true, noResolve: true, types: [] };
+  const ast = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  if (ast.parseDiagnostics.length) throw new Error('Cannot outline throws in invalid JavaScript');
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = name => name === file ? ast : undefined;
+  const checker = ts.createProgram([file], options, host).getTypeChecker();
+  const { prefix } = uniquePrefix('__commerceChainThrow', ast, code);
+  const errThrows = [], valThrows = [];
+  let errorMutated = false;
+  const isGlobalError = node => {
+    let callee, args;
+    if (ts.isCallExpression(node) && !node.questionDotToken) { callee = node.expression; args = node.arguments; }
+    else if (ts.isNewExpression(node)) { callee = node.expression; args = node.arguments ?? []; }
+    else return null;
+    if (ts.isIdentifier(callee) && callee.text === 'Error' && !checker.getSymbolAtLocation(callee) &&
+        args.length === 1 && !ts.isSpreadElement(args[0])) return args[0];
+    return null;
+  };
+  function visit(node, inCtor) {
+    if (ts.isIdentifier(node) && node.text === 'Error' && !checker.getSymbolAtLocation(node) && isAssignmentTarget(node)) {
+      errorMutated = true;
+    }
+    const nextInCtor = inCtor || ts.isConstructorDeclaration(node);
+    if (!nextInCtor && ts.isThrowStatement(node) && node.expression) {
+      const arg = isGlobalError(node.expression);
+      if (arg) errThrows.push({ node, arg });
+      else valThrows.push({ node, expr: node.expression });
+    }
+    ts.forEachChild(node, child => visit(child, nextInCtor));
+  }
+  visit(ast, false);
+  const edits = [], bindings = [];
+  if (!errorMutated && errThrows.length >= 4) {
+    const binding = prefix + 'E';
+    bindings.push(`${binding}=e=>{throw Error(e)}`);
+    for (const { node, arg } of errThrows) {
+      edits.push({ start: node.getStart(ast), end: arg.getStart(ast), text: `${binding}(` },
+        { start: arg.end, end: node.expression.end, text: ')' });
+    }
+  } else {
+    for (const { node } of errThrows) valThrows.push({ node, expr: node.expression });
+  }
+  if (valThrows.length >= 6) {
+    const binding = prefix + 'V';
+    bindings.push(`${binding}=e=>{throw e}`);
+    for (const { node, expr } of valThrows) {
+      const wrap = ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.CommaToken;
+      edits.push({ start: node.getStart(ast), end: expr.getStart(ast), text: `${binding}(${wrap ? '(' : ''}` },
+        { start: expr.end, end: expr.end, text: wrap ? '))' : ')' });
     }
   }
   return applySharing(code, ast, edits, bindings);
@@ -895,8 +1056,12 @@ function planStringFragments(code, aliases = new Map(), literalPrefix, fragPrefi
       const fragment = value.slice(start, end);
       if (hasSurrogateCodeUnit(fragment) || hasProtectedSubstring(fragment)) return;
       const uses = occurrences.get(fragment) ?? new Map();
-      if (!uses.has(node)) uses.set(node, { start, end });
-      occurrences.set(fragment, uses);
+      const spans = uses.get(node) ?? [];
+      if (!spans.some(s => start < s.end && end > s.start)) {
+        spans.push({ start, end });
+        uses.set(node, spans);
+        occurrences.set(fragment, uses);
+      }
     };
     for (let i = 0; i < boundaries.length; i++) {
       const start = boundaries[i];
@@ -971,7 +1136,7 @@ function planStringFragments(code, aliases = new Map(), literalPrefix, fragPrefi
     const atEdge = start === 0 || end === value.length;
     if (isPool) {
       // Splitting a pool entry moves it out of .split() into an expression binding.
-      return sliceBytes - (atEdge ? varLen + 3 : varLen + 6);
+      return sliceBytes - (atEdge ? varLen + 3 : varLen + 7);
     }
     return sliceBytes - (atEdge ? varLen + 1 : varLen + 4) - keyPenalty;
   };
@@ -1014,10 +1179,12 @@ function planStringFragments(code, aliases = new Map(), literalPrefix, fragPrefi
   const fromPool = [];
   const freshEntries = [];
   for (const [fragment, uses] of occurrences) {
+    const flat = [];
+    for (const [node, spans] of uses) for (const span of spans) flat.push([node, span]);
     if (aliases.has(fragment)) {
-      fromPool.push([fragment, [...uses]]);
-    } else if (uses.size >= 2) {
-      freshEntries.push([fragment, [...uses]]);
+      fromPool.push([fragment, flat]);
+    } else if (flat.length >= 2) {
+      freshEntries.push([fragment, flat]);
     }
   }
   select(fromPool, 0, true);
@@ -1119,7 +1286,7 @@ function shareStandaloneFragments(code) {
 
 function applyEdits(code, edits) {
   let output = code;
-  for (const edit of edits.sort((a, b) => (b.start - a.start) || (b.end - a.end))) {
+  for (const edit of edits.sort((a, b) => (b.start - a.start) || (b.end - a.end) || ((a.order ?? 0) - (b.order ?? 0)))) {
     output = output.slice(0, edit.start) + edit.text + output.slice(edit.end);
   }
   return output;

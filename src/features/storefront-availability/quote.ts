@@ -74,20 +74,23 @@ export async function quoteCatalogBasket(
     reads.prefetch("catalog", items.flatMap(item => item?.recordKind === "catalog-item" && item.variantProductId || [])),
     reads.prefetch("prices", catalogItemIds), reads.prefetch("manualAvailability", catalogItemIds),
   ]);
-  const queryMemo = new Map<string, ReturnType<typeof storage.configurations.query>>();
-  const memoed: StorefrontAvailabilityResolverStorage = REGISTRY_BUILD ? once : {
-    catalog: once.catalog, prices: once.prices, manualAvailability: once.manualAvailability, listing: once.listing,
-    backorderPolicies: once.backorderPolicies, settings: once.settings,
-    configurations: {
-      ...storage.configurations,
-      query(...args: Parameters<typeof storage.configurations.query>) {
-        const key = JSON.stringify(args);
-        let p = queryMemo.get(key);
-        if (!p) { p = storage.configurations.query(...args); queryMemo.set(key, p); }
-        return p;
+  let memoed: StorefrontAvailabilityResolverStorage = once;
+  if (!REGISTRY_BUILD) {
+    const queryMemo = new Map<string, ReturnType<typeof storage.configurations.query>>();
+    memoed = {
+      catalog: once.catalog, prices: once.prices, manualAvailability: once.manualAvailability, listing: once.listing,
+      backorderPolicies: once.backorderPolicies, settings: once.settings,
+      configurations: {
+        ...storage.configurations,
+        query(...args: Parameters<typeof storage.configurations.query>) {
+          const key = JSON.stringify(args);
+          let p = queryMemo.get(key);
+          if (!p) { p = storage.configurations.query(...args); queryMemo.set(key, p); }
+          return p;
+        },
       },
-    },
-  };
+    };
+  }
   let memoedExecution = execution;
   if (!REGISTRY_BUILD && typeof execution.resolveProvider === "function") {
     const resolve = execution.resolveProvider;

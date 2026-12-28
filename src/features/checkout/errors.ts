@@ -33,7 +33,7 @@ const MESSAGE_BY_CODE: Record<GuestCheckoutErrorCode, string> = {
   CONTENTION: "Checkout contention; retry",
   COUPON_WINDOW_TOO_SHORT: "Coupon window too short. Reapply or remove.",
   INVALID_CART: "Invalid cart",
-  INVENTORY_UNAVAILABLE: "Inventory unavailable",
+  ...REGISTRY_BUILD ? {} : { INVENTORY_UNAVAILABLE: "Inventory unavailable" },
   ORIGIN_DENIED: "Guest checkout origin is missing or invalid",
   PAYMENT_HELD: "Payment is being verified. Wait to edit.",
   PAYMENT_IN_FLIGHT: "Payment is in progress. Wait to edit.",
@@ -43,7 +43,7 @@ const MESSAGE_BY_CODE: Record<GuestCheckoutErrorCode, string> = {
   RETRY_REQUIRED: "Retry requires the released attempt identity",
   REVIEWED_CART_MISMATCH: "Your cart changed. Review your cart and try checkout again.",
   UNAVAILABLE: "Checkout is unavailable",
-};
+} as Record<GuestCheckoutErrorCode, string>;
 
 export function checkoutConflict(code: GuestCheckoutErrorCode, attemptId: string | null, cartVersion: string | null, earliestVerificationAt?: number): never {
   const retryGuidance = code === "ALREADY_PAID" ? "order" : code === "CHECKOUT_FROZEN" ? "cancel" : code === "COUPON_WINDOW_TOO_SHORT" ? "coupon" : code === "ATTEMPT_MISMATCH" ? "reload" : "wait";

@@ -57,12 +57,13 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
     const numbers = ctx.storage[ORDER_NUMBERS_COLLECTION] as OrderNumbers | undefined;
     let notices: Block[] = [], kind = '', saved: Awaited<ReturnType<typeof correctDelivery>> | undefined, typed: Record<string, unknown> | undefined;
     const action = typeof input.action_id === 'string' ? input.action_id : '', isAct = input.type === 'block_action';
+    const has = (p: string) => action.startsWith('orders.' + p);
     const decodeId = (s: string) => { const d = decodeURIComponent(s); if (!d || d.length > 1024) throw new Error('Invalid order'); return d; };
     const change = /^orders\.(save|complete|reopen):([1-9]\d{0,8}):(.+)$/.exec(action);
     if (input.type === 'page_load' && input.page === '/orders') {}
     else if (isAct && action === 'orders.import' && services.paidOrders) notices = await bringIn(collection, services, numbers);
-    else if (isAct && (action.startsWith('orders.address:') || action.startsWith('orders.finish:'))) {
-      form = action.startsWith('orders.address:') ? addressForm : completeForm;
+    else if (isAct && (has('address:') || has('finish:'))) {
+      form = has('address:') ? addressForm : completeForm;
       selected = decodeId(action.slice(action.indexOf(':') + 1));
     } else if (change && input.type === (change[1] === 'reopen' ? 'block_action' : 'form_submit') && (change[1] !== 'save' || services.shippingCountries)) {
       [, kind] = change;
@@ -72,15 +73,15 @@ export async function ordersBlocks(route: SandboxedRouteContext, ctx: PluginCont
       typed = input.values as Record<string, unknown>;
       saved = kind === 'save'
         ? await correctDelivery(collection, selected, revision, Object.fromEntries(Object.entries(typed).filter(([k, v]) => v !== '' || k !== 'line2' && k !== 'region')), await services.shippingCountries!())
-        : kind === 'complete' ? await completeOrder(collection, selected, revision, typed, utcTimestamp()) : await reopenOrder(collection, selected, revision);
+        : kind === 'complete' ? await completeOrder(collection, selected, revision, typed, utcTimestamp()) : await reopenOrder(collection, selected, revision, undefined, numbers);
       if (saved === 'invalid') form = kind === 'save' ? addressForm : completeForm;
     } else if (isAct && action === 'orders.list') {
       if (input.value !== undefined) {
         if (!Number.isSafeInteger(input.value) || (input.value as number) < 0) throw new Error('Invalid page');
         offset = input.value as number;
       }
-    } else if (isAct && (action.startsWith('orders.open:') || action.startsWith('orders.pack:'))) {
-      pack = action.startsWith('orders.pack:');
+    } else if (isAct && (has('open:') || has('pack:'))) {
+      pack = has('pack:');
       selected = decodeId(action.slice(12));
     } else throw new Error('Invalid interaction');
     const numberPending = async (kept: OrderRecord[]) => {

@@ -19,11 +19,9 @@ import { actionsBlock, formBlock } from "../shared/admin-blocks.js";
 import { utcTimestamp } from "../shared/clock.js";
 import { library, preview, target } from "./media.js";
 
-const STOCK_OPTIONS = [
-  { label: "In stock", value: "in-stock" },
-  { label: "Out of stock", value: "out-of-stock" },
-  { label: "On backorder", value: "on-backorder" },
-];
+const isStr = (v: unknown): v is string => typeof v === "string";
+const opts = (pairs: [string, string][]) => pairs.map(([label, value]) => ({ label, value }));
+const STOCK_OPTIONS = opts([["In stock", "in-stock"], ["Out of stock", "out-of-stock"], ["On backorder", "on-backorder"]]);
 // The catalog's unique index is named for the install's own collection: native installs keep catalogItems.
 export const unique = (ctx: PluginContext) => ({ collection: "catalogItems" in ctx.storage ? "catalogItems" : "catalog_items", pluginId: ctx.plugin?.id });
 export function storage(ctx: PluginContext) {
@@ -48,8 +46,8 @@ type ProductFields = {
   feedChannels?: readonly ProductFeedChannel[];
 };
 type Form = Extract<Block, { type: "form" }>;
-const panelForm = (fields: Form["fields"], label: string, action: string): Form =>
-  formBlock(fresh("p"), fields, submit(label, action));
+const panelForm = (fields: Form["fields"], label: string, action: string, kind = "p"): Form =>
+  formBlock(fresh(kind), fields, submit(label, action));
 function manageStockNotice(managed: boolean | null): Block {
   // The Registry build never manages a product (registry-headroom-20261031), so it has the one text.
   return note("Manage stock — Coming soon" + (!REGISTRY_BUILD && managed ? ". This product stays managed." : ""));
@@ -75,7 +73,7 @@ function productForm(id: string, v: ProductFields, action = "save:" + id): Block
   ], "Save", action);
 }
 const IDENTIFIERS = [["gtin", "GTIN"], ["mpn", "MPN"], ["brand", "Brand"]] as const;
-const FULFILLMENT = [{ label: "Physical", value: "physical" }, { label: "Digital", value: "digital" }];
+const FULFILLMENT = opts([["Physical", "physical"], ["Digital", "digital"]]);
 const label = (m: { selections: readonly { valueLabel: string }[] }) => m.selections.map(s => s.valueLabel).join(" / ");
 const statusGrid = (selected: CatalogProductListItem, unpriced: boolean): Block => ({ type: "fields", fields: [
   { label: "Status", value: selected.offSale ? "Draft: publish to sell it" : unpriced ? "Published: off the shop" : "On sale" },
@@ -107,31 +105,31 @@ function variantsCard(id: string, selected: CatalogProductListItem, focus?: stri
         ...o.values.map(v => input("label:" + JSON.stringify([o.optionId, v.valueId]), "Value: " + v.label, v.label))]),
       ...vp.members.map(m => radio("fulfillment:" + m.catalogItemId, label(m) + " fulfillment", FULFILLMENT, m.fulfillment)),
     ], "Save options", variantAction("details", id, vp.revision))], focus === "details"),
-    ...vp.options.length < 3 ? [card("add-option:" + id, "Add another option", [formBlock(fresh("o"), [
+    ...vp.options.length < 3 ? [card("add-option:" + id, "Add another option", [panelForm([
       input("optionLabel", "Option name", ["Color", "Material"][vp.options.length - 1]), input("values", "Option values"),
       ...vp.members.map(m => input("member:" + m.catalogItemId, "Value for " + label(m))),
-    ], submit("Add option", variantAction("option", id, vp.revision)))], focus === "option")] : [],
-    ...vp.members.length < 50 ? [card("add-variant:" + id, "Add a variant", [formBlock(fresh("m"), [
+    ], "Add option", variantAction("option", id, vp.revision), "o")], focus === "option")] : [],
+    ...vp.members.length < 50 ? [card("add-variant:" + id, "Add a variant", [panelForm([
       ...vp.options.map(o => input("value:" + o.optionId, o.label)), input("sku", "SKU"),
       radio("fulfillment", "Fulfillment", FULFILLMENT, selected.fulfillment),
-    ], submit("Add variant", variantAction("member", id, vp.revision, crypto.randomUUID())))], focus === "member")] : [],
+    ], "Add variant", variantAction("member", id, vp.revision, crypto.randomUUID()), "m")], focus === "member")] : [],
   ], true);
 }
 /** The Product image & gallery panel (catalog-media-panel-20261027): Commerce's picture and gallery for this product. */
 async function mediaView(ctx: PluginContext, id: string, toast?: string): Promise<BlockResponse> {
   const store = storage(ctx), selected = await loadCatalogProduct(store, id) ?? productNotFound();
-  const name = selected.name, media = await loadCatalogItemMedia(store.media, id), act = (l: string, a: string, v?: unknown) => button(l, a, v);
+  const name = selected.name, media = await loadCatalogItemMedia(store.media, id);
   const blocks: Block[] = [header("Product image"), await preview(ctx, media.image, name), actionsBlock(
-    act(media.image ? "Change image" : "Choose image", "media.pick", { t: "image", id }),
-    ...media.image ? [act("Remove image", "media.clear", { t: "image", id })] : [], act("Refresh", "media.refresh"),
+    button(media.image ? "Change image" : "Choose image", "media.pick", { t: "image", id }),
+    ...media.image ? [button("Remove image", "media.clear", { t: "image", id })] : [], button("Refresh", "media.refresh"),
   ), note(`Gallery (${media.gallery.length} of ${CATALOG_GALLERY_LIMIT})`)];
   for (const [i, entry] of media.gallery.entries()) {
     blocks.push(await preview(ctx, entry, `${name} gallery image ${i + 1}`), actionsBlock(
-      ...i ? [act(`Move image ${i + 1} up`, "media.up", { id, index: i, m: entry.mediaId })] : [],
-      act(`Remove image ${i + 1}`, "media.remove", { id, index: i, m: entry.mediaId }),
+      ...i ? [button(`Move image ${i + 1} up`, "media.up", { id, index: i, m: entry.mediaId })] : [],
+      button(`Remove image ${i + 1}`, "media.remove", { id, index: i, m: entry.mediaId }),
     ));
   }
-  if (media.gallery.length < CATALOG_GALLERY_LIMIT) blocks.push(actionsBlock(act("Add to gallery", "media.pick", { t: "gallery", id })));
+  if (media.gallery.length < CATALOG_GALLERY_LIMIT) blocks.push(actionsBlock(button("Add to gallery", "media.pick", { t: "gallery", id })));
   return { blocks, ...toast && { toast: toastMessage("success", toast) } };
 }
 type PriceForm = CatalogProductPriceForm & { feedChannels?: readonly ProductFeedChannel[]; sku?: string };
@@ -150,7 +148,7 @@ async function product(ctx: PluginContext, id: string, form?: PriceForm, toast?:
     ...!simple && feedChannels ? [card("feeds:" + id, "Feeds", [panelForm(feedFields(feedChannels), "Save feeds", variantAction("feeds", id, selected.revision))], focus === "feeds")] : [],
     ...shippingCard(selected, focus === "weight"),
     card("identifiers:" + id, "Identifiers", [panelForm(IDENTIFIERS.map(([k, l]) => input(k, l, selected[k] ?? "")), "Save identifiers", "ids:" + id)], focus === "ids"),
-  ], ...toast && { toast: toastMessage(toast === NO_PRICE ? "info" : "success", toast) } };
+  ], ...toast && { toast: saveToast(toast) } };
 }
 async function saveGallery(ctx: PluginContext, id: string, edit: (gallery: string[]) => string[], toast: string): Promise<BlockResponse> {
   const store = storage(ctx);
@@ -185,6 +183,7 @@ function galleryIndex(value: unknown, mediaId: string, gallery: string[]): numbe
 }
 /** What the panel says of a product with no Regular price, and what a Save that leaves Regular empty answers. */
 const NO_PRICE = "Add a Regular price to sell it";
+const saveToast = (msg: string) => toastMessage(msg === NO_PRICE ? "info" : "success", msg);
 const command = (action: string) => /^sell:[\w-]{8,64}$/.test(action) ? action.slice(5) : crypto.randomUUID();
 /** An action id's tail: a JSON list, or the bare product id an older panel sent. */
 const tail = (rest: string): [string, string?] => rest.startsWith("[") ? JSON.parse(rest) : [rest];
@@ -195,12 +194,12 @@ const tail = (rest: string): [string, string?] => rest.startsWith("[") ? JSON.pa
  * product's name here: with revisions, EmDash holds a saved title back from content:read until the page is published.
  */
 function unlinked(untitled: boolean, values: Record<string, unknown> = {}, command: string = crypto.randomUUID()): BlockResponse {
-  const v = (key: string, fallback = "") => typeof values[key] === "string" ? values[key] as string : fallback;
+  const v = (key: string, fallback = "") => isStr(values[key]) ? values[key] : fallback;
   return { blocks: [
     note("Save makes the product as a Draft."),
     note("Save product details here before publishing this page."),
     ...(untitled ? [note("Name the product here. Publishing uses the page title.")] : []),
-    formBlock(fresh("s"), [
+    panelForm([
       ...(untitled ? [input("name", "Product name", v("name"))] : []),
       input("regular", "Regular", v("regular")),
       input("sale", "Sale", v("sale")),
@@ -208,12 +207,12 @@ function unlinked(untitled: boolean, values: Record<string, unknown> = {}, comma
       radio("stockStatus", "Stock status", STOCK_OPTIONS, v("stockStatus", "in-stock")),
       toggle("physical", "Physical", values.physical !== false),
       { type: "text_input", action_id: "weightOz", label: "Weight (oz)", initial_value: v("weightOz"), condition: { field: "physical", eq: true } },
-    ], submit("Save", "sell:" + command)),
+    ], "Save", "sell:" + command, "s"),
   ] };
 }
 /** A SKU from the page title, made unique with a tail from its create command so a retry asks for the same SKU. */
 const skuFrom = (title: string, command: string) => (title.replace(/[^A-Za-z0-9]+/g, "-").slice(0, 40) + "-" + command.slice(0, 4)).toUpperCase().replace(/^-+/, "");
-const nameFrom = (value: unknown) => typeof value === "string" ? value.trim().slice(0, 160) : "";
+const nameFrom = (value: unknown) => isStr(value) ? value.trim().slice(0, 160) : "";
 /** The page's title as content:read has it, or nothing; Commerce never asks for the editor's unsaved changes. */
 const pageTitle = async (ctx: PluginContext, entryId: string) => nameFrom((await ctx.content?.get("products", entryId))?.data.title);
 /** Makes this page's product from the form; Commerce keeps the link, the page has no field for it (catalog-page-link-in-commerce-20261029). */
@@ -233,8 +232,8 @@ async function sell(ctx: PluginContext, entryId: string, pageName: string, value
 }
 /** The product a page sells, when Commerce still has it. */
 const linkedProduct = async (ctx: PluginContext, entryId: string) => {
-  const linked = await pageProduct(storage(ctx).pages, entryId);
-  return linked && await loadCatalogProduct(storage(ctx), linked) ? linked : null;
+  const store = storage(ctx), linked = await pageProduct(store.pages, entryId);
+  return linked && await loadCatalogProduct(store, linked) ? linked : null;
 };
 /** The product page a panel was opened on, or nothing for a call from anywhere else. */
 const panelEntry = (route: SandboxedRouteContext) => route.ui?.surface === "content-editor-panel" ? route.ui.entry.id : "";
@@ -294,7 +293,7 @@ async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Pr
       if (action === "open") return await product(ctx, text(input.value));
       if (action === "media.open") return await mediaView(ctx, text(input.value));
       const v = object(input.value);
-      if (action === "media.pick") return await library(ctx, target(v), typeof v.c === "string" && v.c.length <= 1024 ? v.c : undefined);
+      if (action === "media.pick") return await library(ctx, target(v), isStr(v.c) && v.c.length <= 1024 ? v.c : undefined);
       if (action === "media.use" || action === "media.clear") {
         const t = target(v), mediaId = action === "media.use" ? text(v.m) : null;
         if (t.t === "image") {
@@ -315,13 +314,14 @@ async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Pr
     }
     if (input.type === "form_submit") {
       values = object(input.values);
-      const fenceOf = (revision: unknown, sku?: string) => typeof revision === "string" ? { revision, sku } : undefined;
+      const fenceOf = (revision: unknown, sku?: string) => isStr(revision) ? { revision, sku } : undefined;
       const resku = async (id: string, current: string, fence?: { revision: string }) => {
         if (values.sku !== undefined && val("sku").trim().toUpperCase() !== current) {
           skuSaved = await changeCatalogItemSku(store.catalog, id, values.sku, idx, fence);
         }
       };
-      if (action.startsWith("save:")) {
+      const act = (p: string) => action.startsWith(p);
+      if (act("save:")) {
         const [id, revision] = tail(action.slice(5)), fence = fenceOf(revision), item = await store.catalog.get(id);
         const wasManaged = !REGISTRY_BUILD && isManagedCatalogRecord(item);
         const payload: Record<string, unknown> = { catalogItemId: id, regular: val("regular"), sale: val("sale"), ...Object.hasOwn(values, "manageStock") && { manageStock: values.manageStock } };
@@ -336,27 +336,28 @@ async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Pr
         return { ...await product(ctx, id, { ...saved, ...values.sku !== undefined && { sku: val("sku") }, message: feedback, ...!saved.saved && channels && { feedChannels: channels } }),
           toast: toastMessage(!saved.saved ? "error" : saved.regular ? "success" : "info", feedback ?? (saved.regular ? "Product saved" : NO_PRICE)) };
       }
-      if (action.startsWith("ids:")) {
+      if (act("ids:")) {
         const id = action.slice(4), typed = normalizeIdentifierPatch(Object.fromEntries(IDENTIFIERS.map(([key]) => [key, val(key)])));
         await editProduct(store.catalog, id, ({ gtin: _g, mpn: _m, brand: _b, ...item }) => ({ ...item, ...Object.fromEntries(Object.entries(typed).filter(([, value]) => value)) }));
         return await show(id, "Identifiers saved", "ids");
       }
-      if (action.startsWith("weight:")) {
+      if (act("weight:")) {
         const [id, expectedRevision] = tail(action.slice(7));
         await setCatalogWeights(store.catalog, id, prefixedFields(values, "w:", (k, v) => [k, v] as const), expectedRevision);
         committed = { id, message: "Weight saved" };
         return await show(id, "Weight saved", "weight");
       }
-      if (action.startsWith("variant:")) {
+      if (act("variant:")) {
         const [operation, id, ...args] = JSON.parse(action.slice(8)), selected = await loadCatalogProduct(store, id) ?? productNotFound();
         const vp = selected.variantProduct, optionId = () => valueIdFor(val("optionLabel").toLowerCase(), "option" + (vp?.options.length ?? 0), []);
+        const addOpt = (body: object) => addCatalogVariantOption(store, { productId: id, ...body } as never, idx);
         if (operation === "add") {
           const f = selected.fulfillment, taken: { valueId: string }[] = [];
-          await addCatalogVariantOption(store, { productId: id, optionId: optionId(), optionLabel: val("optionLabel"), values: valueLabels(values.values).map((l, i) => {
+          await addOpt({ optionId: optionId(), optionLabel: val("optionLabel"), values: valueLabels(values.values).map((l, i) => {
             const valueId = valueIdFor(l.toLowerCase(), "v" + i, taken);
             taken.push({ valueId });
             return { valueId, label: l, member: i ? { commandId: args[0] + "-" + i, name: selected.name, sku: variantSku(selected.sku, valueId), fulfillment: f } : { catalogItemId: id, fulfillment: f } };
-          }) }, idx);
+          }) });
         } else if (operation === "option") {
           const byLabel = new Map<string, { valueId: string; label: string }>();
           const ensure = (rawLabel: unknown) => {
@@ -366,18 +367,15 @@ async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Pr
           };
           for (const l of valueLabels(values.values)) ensure(l);
           const members = (vp?.members ?? []).map(m => ({ catalogItemId: m.catalogItemId, valueId: ensure(values["member:" + m.catalogItemId]), fulfillment: m.fulfillment }));
-          await addCatalogVariantOption(store, {
-            productId: id, expectedRevision: args[0], optionId: optionId(), optionLabel: val("optionLabel"),
-            values: [...byLabel.values()], members,
-          }, idx);
+          await addOpt({ expectedRevision: args[0], optionId: optionId(), optionLabel: val("optionLabel"), values: [...byLabel.values()], members });
         } else if (operation === "member") {
-          await addCatalogVariantOption(store, {
-            productId: id, expectedRevision: args[0], commandId: args[1], name: selected.name, sku: val("sku"), fulfillment: values.fulfillment as never,
+          await addOpt({
+            expectedRevision: args[0], commandId: args[1], name: selected.name, sku: val("sku"), fulfillment: values.fulfillment as never,
             selections: (vp?.options ?? []).map((o, i) => {
               const l = val("value:" + o.optionId), k = l.toLowerCase(), found = o.values.find(v => v.label.toLowerCase() === k || v.valueId === l);
               return found ? { optionId: o.optionId, valueId: found.valueId } : { optionId: o.optionId, valueId: valueIdFor(k, "v" + i, o.values), label: l };
             }),
-          }, idx);
+          });
         } else if (operation === "price") {
           const member = vp?.members.find(m => m.catalogItemId === args[0]) ?? productNotFound();
           const shown = args[2] ?? member.sku, fence = fenceOf(args[1], shown);
@@ -407,15 +405,15 @@ async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Pr
     }
     throw new Error("Unknown action");
   } catch (error) {
-    if (committed) return { toast: toastMessage(committed.message === NO_PRICE ? "info" : "success", committed.message),
+    if (committed) return { toast: saveToast(committed.message),
       blocks: [note("Saved. Reload the product."), actionsBlock(button("Reload product", "open", committed.id))] };
     const failure = saveProblem(message(error)), sent = String(input.action_id);
     if (error instanceof CatalogError && error.code === "SAVE_OUTCOME_UNKNOWN") return { toast: toastMessage("info", failure), blocks: [note(failure)] };
     if (input.type === "block_action" && /^media\.(use|clear|remove|up)$/.test(sent)) {
       const v = input.value as { id?: unknown } | null;
-      try { const back = typeof v?.id === "string" && v.id ? await mediaView(ctx, v.id) : null; if (back) return refused(failure, [alert(failure), ...back.blocks]); } catch { /* fallback */ }
+      try { const back = isStr(v?.id) && v.id ? await mediaView(ctx, v.id) : null; if (back) return refused(failure, [alert(failure), ...back.blocks]); } catch { /* fallback */ }
     }
-    if (input.type === "form_submit" && typeof input.action_id === "string" && /^(variant|weight|save|ids):/.test(sent)) {
+    if (input.type === "form_submit" && isStr(input.action_id) && /^(variant|weight|save|ids):/.test(sent)) {
       try {
         const named = (a: string): string[] => a.startsWith("variant:") ? JSON.parse(a.slice(8)) : [a.split(":")[0], tail(a.replace(/^\w+:/, ""))[0]];
         const [op, target, member] = named(sent), back = await show(target, undefined, op === "price" ? member : op);
@@ -429,8 +427,8 @@ async function productEdit(route: SandboxedRouteContext, ctx: PluginContext): Pr
       } catch { /* fallback */ }
     }
     const { regular, sale, sku } = values;
-    if (sent.startsWith("save:") && typeof regular === "string" && typeof sale === "string")
-      return refused(failure, [alert(failure), productForm(sent.slice(5), { regular, sale, ...typeof sku === "string" && { sku }, manageStock: null, stockStatus: null, feedChannels: feeds() })]);
+    if (sent.startsWith("save:") && isStr(regular) && isStr(sale))
+      return refused(failure, [alert(failure), productForm(sent.slice(5), { regular, sale, ...isStr(sku) && { sku }, manageStock: null, stockStatus: null, feedChannels: feeds() })]);
     return failed(failure);
   }
 }
