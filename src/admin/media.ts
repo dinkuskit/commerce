@@ -15,26 +15,23 @@ export function target(value: unknown): Target {
   if ((v.t !== "image" && v.t !== "gallery" && v.t !== "placeholder") || (v.t !== "placeholder" && !id)) throw new Error("Invalid image target");
   return { t: v.t, id };
 }
+const img = (url: string, alt: string): Block => ({ type: "image", url, alt });
 export async function preview(ctx: PluginContext, reference: MediaReference | null, alt: string): Promise<Block> {
   const item = reference && ctx.media ? await ctx.media.get(reference.mediaId).catch(() => null) : null;
-  return item ? { type: "image", url: item.url, alt: item.alt || alt }
+  return item ? img(item.url, item.alt || alt)
     : note(reference ? "Image " + reference.mediaId + " is unavailable." : "No image");
 }
 export async function library(ctx: PluginContext, t: Target, cursor?: string): Promise<BlockResponse> {
   if (!ctx.media) throw new Error("Media Library unavailable. Commerce needs media:read.");
-  const page = await ctx.media.list({ limit: LIBRARY_PAGE, mimeType: "image/", ...(cursor ? { cursor } : {}) });
+  const page = await ctx.media.list({ limit: LIBRARY_PAGE, mimeType: "image/", ...cursor && { cursor } }), ph = t.t === "placeholder";
+  const act = (...args: Parameters<typeof button>) => actionsBlock(button(...args));
   const blocks: Block[] = [
-    header(t.t === "placeholder" ? "Choose a placeholder image" : t.t === "gallery" ? "Add to gallery" : "Choose an image"),
-    ...(t.t === "placeholder" ? [navigation()] : []), note("Media Library images."),
-    actionsBlock(button("Cancel", t.t === "placeholder" ? "settings" : "media.open", t.id)),
+    header(ph ? "Choose a placeholder image" : t.t === "gallery" ? "Add to gallery" : "Choose an image"),
+    ...ph ? [navigation()] : [], note("Media Library images."),
+    act("Cancel", ph ? "settings" : "media.open", t.id),
   ];
-  for (const item of page.items) {
-    blocks.push({ type: "image", url: item.url, alt: item.alt || item.filename },
-      actionsBlock(button("Use " + item.filename, "media.use", { ...t, m: item.id })));
-  }
+  for (const item of page.items) blocks.push(img(item.url, item.alt || item.filename), act("Use " + item.filename, "media.use", { ...t, m: item.id }));
   if (!page.items.length) blocks.push({ type: "empty", title: "No images yet", description: "Upload images on the Media page." });
-  if (page.hasMore && page.cursor) {
-    blocks.push(actionsBlock(button("Next", "media.pick", { ...t, c: page.cursor })));
-  }
+  if (page.hasMore && page.cursor) blocks.push(act("Next", "media.pick", { ...t, c: page.cursor }));
   return { blocks };
 }

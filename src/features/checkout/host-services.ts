@@ -126,6 +126,11 @@ export async function attachCheckoutSession(runtime: GuestCheckoutRuntime, input
       orderId: oid, phase: a.phase, redirectUrl: a.phase === "paying" && !a.hold && !a.inFlight && a.session?.redirectUrl || null,
       ...a.phase === "releasing" && { pendingReleases: pendingExternalReleases(a) }, ...more,
     });
+    const execFor = (outcomeVal: PaymentOutcome) => executionOf({
+      ...runtime,
+      pricing: { paymentPricingSchema: CHECKOUT_PRICING_SCHEMA, resolveShippingConfiguration: async () => null },
+      host: { ...runtime.host, paymentBindingRef: attempt.payment.bindingRef, paymentMode: attempt.paymentMode, resolvePayments: async () => port(outcomeVal) },
+    });
     if (life) {
       if (paidOf(stored.record)?.attemptId === attemptId) return { orderId: oid, phase: "paid", redirectUrl: null };
       if ((isAb || isCp) && phase === "released") return reply(attempt);
@@ -152,15 +157,11 @@ export async function attachCheckoutSession(runtime: GuestCheckoutRuntime, input
         ...stored.record, ...endedRemind(stored.record, next), attempts: stored.record.attempts.map(a => a.attemptId === attemptId ? next : a),
       })) continue;
       if (!REGISTRY_BUILD && (isCp || isAb) && next.phase === "releasing" && next.stock && !pendingExternalReleases(next).length) {
-        const execution = executionOf({ ...runtime, pricing: { paymentPricingSchema: CHECKOUT_PRICING_SCHEMA, resolveShippingConfiguration: async () => null },
-          host: { ...runtime.host, paymentBindingRef: attempt.payment.bindingRef, paymentMode: attempt.paymentMode, resolvePayments: async () => port({ outcome: "unknown" }) } });
-        return reply(await reconcileCheckout(execution, cartId, attemptId));
+        return reply(await reconcileCheckout(execFor({ outcome: "unknown" }), cartId, attemptId));
       }
       return reply(next, isHold ? { held: true, earliestVerificationAt: next.holdUntil ?? null } : isInf ? { inFlight: true } : undefined);
     }
-    const answer = port(open ? { outcome, attemptId, total, session: session as unknown as PaymentSession } : { outcome: "not-created", attemptId });
-    const execution = executionOf({ ...runtime, pricing: { paymentPricingSchema: CHECKOUT_PRICING_SCHEMA, resolveShippingConfiguration: async () => null },
-      host: { ...runtime.host, paymentBindingRef: attempt.payment.bindingRef, paymentMode: attempt.paymentMode, resolvePayments: async () => answer } });
+    const execution = execFor(open ? { outcome, attemptId, total, session: session as unknown as PaymentSession } : { outcome: "not-created", attemptId });
     try {
       return reply(await reconcileCheckout(execution, cartId, attemptId, undefined, found.stored, instrument as CheckoutInstrument | undefined));
     } catch (error) {

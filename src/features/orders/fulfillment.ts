@@ -4,7 +4,7 @@ import { cut, lineOptions, oneLine } from "../../shared/line-text.js";
 import { readMany } from "../../shared/read-many.js";
 import { isRecord, sortedKeys } from "../../shared/record.js";
 import { refuseRoute } from "../../shared/refuse.js";
-import { checkOrder, completeOrder, orderFacts, shipKeyOf, ORDERS_COLLECTION, type OrderRecord, type OrdersCollection } from "./store.js";
+import { backfillNotified, checkOrder, completeOrder, orderFacts, shipKeyOf, ORDERS_COLLECTION, type OrderRecord, type OrdersCollection } from "./store.js";
 
 /**
  * Orders to Ship, carried by the store's own code each minute (docs/contracts/commerce-handoffs.md):
@@ -34,11 +34,12 @@ async function waiting(orders: Orders): Promise<OrderRecord[]> {
   const found: OrderRecord[] = [];
   /** Gives one order its place in line as it is stored now; an unreadable one leaves the line, so it never holds up the others. */
   const mark = async (id: string) => {
-    const kept = await orders.getVersioned(id), record = kept?.value;
-    if (!record || record.shipKey !== undefined && readable(id, record)) return;
+    const kept = await orders.getVersioned(id), record = kept?.value, ok = record && readable(id, record);
+    if (!record || record.shipKey !== undefined && ok) return;
     // Ship has this version, or never heard of an order already completed without it.
-    const known = !readable(id, record) || record.shipVersion === (record.revision ?? 1) || record.completed && !record.shipVersion;
-    const next = { ...record, shipKey: known ? "" : shipKeyOf(record, record.paidOrder.paidAt ?? "0") };
+    const known = !ok || record.shipVersion === (record.revision ?? 1) || record.completed && !record.shipVersion;
+    const base = ok ? backfillNotified(record) : record;
+    const next = { ...base, shipKey: known ? "" : shipKeyOf(base, base.paidOrder.paidAt ?? "0") };
     if ((await orders.compareAndSet(id, kept!.revision, next)).applied && next.shipKey) found.push(next);
   };
   const due = (await orders.query({ where: { shipKey: { gt: "" } }, orderBy: { shipKey: "asc" }, limit: FULFILLMENT_PENDING_LIMIT })).items;
@@ -105,7 +106,7 @@ async function settle(orders: Orders, labels: unknown[], took: unknown[]): Promi
     if (record && !record.completed && !record.shipPin) {
       if (!room--) break;
       // One try: an order written to meanwhile keeps its label for the next minute, inside this call's storage budget.
-      try { if (await completeOrder(orders, entry.orderId, entry.version, entry, utcTimestamp(), 1) === "invalid") continue; } catch { continue; }
+      try { if (await completeOrder(orders, entry.orderId, entry.version, { carrier: entry.carrier, tracking: entry.tracking }, utcTimestamp(), 1) === "invalid") continue; } catch { continue; }
     }
     done.push(eventId);
   }

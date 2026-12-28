@@ -31,7 +31,7 @@ function isDestructuringOrLoopTarget(node) {
  * super or new.target (including in class heritage/computed keys), a generator, one declared
  * twice or shadowed/assigned, one constructed/extended/escaping, or one in a scope with eval/with.
  */
-export function arrowFunctions(code) {
+export function arrowFunctions(code, { allowEscape = false } = {}) {
   const ast = ts.createSourceFile('runtime.mjs', code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   if (ast.parseDiagnostics.length) throw new Error('Cannot rewrite functions in invalid JavaScript');
 
@@ -86,7 +86,7 @@ export function arrowFunctions(code) {
         const isSafeMetadataRead = ts.isTypeOfExpression(p) ||
           (ts.isPropertyAccessExpression(p) && p.expression === node &&
             (p.name.text === 'name' || p.name.text === 'length'));
-        if (declNames.has(node.text) && !ownSet.has(p) &&
+        if (!allowEscape && declNames.has(node.text) && !ownSet.has(p) &&
             !(ts.isPropertyAccessExpression(p) && p.name === node) &&
             !(ts.isPropertyAssignment(p) && p.name === node) &&
             !(ts.isMethodDeclaration(p) && p.name === node) &&

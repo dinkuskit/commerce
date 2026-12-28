@@ -219,19 +219,18 @@ async function describeCatalogProducts(
   const prices = { ...storage.prices, get: await readMany(storage.prices, allIds, "catalog price lookup failed") };
   const availability = { ...storage.availability, get: await readMany(storage.availability, unmanaged, "manual availability lookup failed") };
   const dollar = (m?: Money) => m ? formatClerkDollar(m) : null;
-  const stockFields = (managed: boolean, s: CatalogManualAvailabilityRecord | null) => ({
-    manageStock: managed, stockStatus: s ? toClerkStockStatus(s.status) : null, ...s?.shipBy && { shipBy: s.shipBy },
-  });
+  const stockFields = async (id: string, managed: boolean) => {
+    const s = managed ? null : await loadCatalogItemManualAvailability(availability, id, catalog);
+    return { manageStock: managed, stockStatus: s ? toClerkStockStatus(s.status) : null, ...s?.shipBy && { shipBy: s.shipBy } };
+  };
   const products: CatalogProductListItem[] = [];
   for (const record of records) {
     const revision = revisionFor?.(record.itemId), weightOz = catalogItemState(record, record).weightOz;
     const price = await resolveCatalogItemPrice(prices, record.itemId, catalog);
-    const itemManaged = !REGISTRY_BUILD && isManaged(record);
-    const stock = itemManaged ? null : await loadCatalogItemManualAvailability(availability, record.itemId, catalog);
     const product: CatalogProductListItem = {
       catalogItemId: record.itemId, ...revision && { revision: "catalog:" + revision },
       name: record.name, sku: record.sku, regular: price.listable ? dollar(price.regular) : null, sale: dollar(price.sale),
-      ...stockFields(itemManaged, stock), ...record.gtin && { gtin: record.gtin },
+      ...await stockFields(record.itemId, !REGISTRY_BUILD && isManaged(record)), ...record.gtin && { gtin: record.gtin },
       ...record.mpn && { mpn: record.mpn }, ...record.brand && { brand: record.brand },
       fulfillment: record.fulfillment ?? "physical", ...weightOz && { weightOz }, ...record.offSale && { offSale: true as const },
     };
@@ -242,11 +241,10 @@ async function describeCatalogProducts(
         if (!mr?.member || !mr.product) continue;
         const priceState = revision ? { value: await prices.get(member.catalogItemId), revision: "catalog:" + revision } : await storage.prices.getVersioned(member.catalogItemId);
         const mp = await resolveCatalogItemPrice({ ...storage.prices, get: async () => priceState?.value ?? null }, member.catalogItemId, catalog);
-        const memberManaged = !REGISTRY_BUILD && Boolean(mr.item.stockManagement) && isManaged(mr.item);
-        const ma = memberManaged ? null : await loadCatalogItemManualAvailability(availability, member.catalogItemId, catalog);
         members.push({
           catalogItemId: member.catalogItemId, sku: mr.item.sku, selections: variantSelections(mr.product, mr.member),
-          regular: dollar(mp.regular), sale: dollar(mp.sale), ...stockFields(memberManaged, ma),
+          regular: dollar(mp.regular), sale: dollar(mp.sale),
+          ...await stockFields(member.catalogItemId, !REGISTRY_BUILD && Boolean(mr.item.stockManagement) && isManaged(mr.item)),
           fulfillment: member.fulfillment, priceRevision: priceState?.revision ?? null, ...mr.item.weightOz && { weightOz: mr.item.weightOz },
         });
       }
@@ -325,39 +323,13 @@ function invalidMessage(regular: ParsedClerkDollar, sale: ParsedClerkDollar): st
   return parts.length === 0 ? null : parts.join(" ");
 }
 
-function refused(
-  input: SaveCatalogProductPricesInput,
-  message: string,
-  manageStock: boolean,
-  stockStatus: ClerkStockStatus | null,
-): CatalogProductPriceForm {
-  return {
-    saved: false,
-    regular: input.regular,
-    sale: input.sale,
-    manageStock,
-    stockStatus,
-    // The typed date comes back with the rest of a refused form, so fixing the price does not lose it.
-    shipBy: input.shipBy,
-    message,
-  };
-}
-
-function displayForm(
-  regular: Money | null,
-  sale: Money | null,
-  manageStock: boolean,
-  stockStatus: ClerkStockStatus | null,
-): CatalogProductPriceForm {
-  return {
-    saved: true,
-    regular: regular === null ? "" : formatClerkDollar(regular),
-    sale: sale === null ? "" : formatClerkDollar(sale),
-    manageStock,
-    stockStatus,
-    message: null,
-  };
-}
+const priceForm = (
+  saved: boolean, regular: string, sale: string, manageStock: boolean, stockStatus: ClerkStockStatus | null, message: string | null, shipBy?: string,
+): CatalogProductPriceForm => ({ saved, regular, sale, manageStock, stockStatus, ...!saved && { shipBy }, message });
+const refused = (input: SaveCatalogProductPricesInput, message: string, manageStock: boolean, stockStatus: ClerkStockStatus | null) =>
+  priceForm(false, input.regular, input.sale, manageStock, stockStatus, message, input.shipBy);
+const displayForm = (regular: Money | null, sale: Money | null, manageStock: boolean, stockStatus: ClerkStockStatus | null) =>
+  priceForm(true, regular === null ? "" : formatClerkDollar(regular), sale === null ? "" : formatClerkDollar(sale), manageStock, stockStatus, null);
 
 function normalizeSaveInput(value: unknown): SaveCatalogProductPricesInput {
   if (!isRecord(value)) invalidCatalogInput("price save input must be an object");

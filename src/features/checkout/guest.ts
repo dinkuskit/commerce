@@ -2,7 +2,7 @@ import { wholeEpochSeconds } from "../../shared/clock.js";
 import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { catalogItemIdOf, isRecord, jsonBytes, sortedKeys } from "../../shared/record.js";
 import { checkoutConflict as conflict, failGuestCheckout as fail, GuestCheckoutError, guestCheckoutErrorMessage } from "./errors.js";
-import { activeAttemptReviewToken, cartInput, computeReviewedCartToken, currentAttempt, paidOf, pendingExternalReleases, startCheckout, reconcileCheckout, REVIEW_TOKEN_PATTERN, type StartCheckoutExtra } from "./orchestrate.js";
+import { activeAttemptReviewToken, cartInput, computeReviewedCartToken, currentAttempt, currentOf, paidOf, pendingExternalReleases, startCheckout, reconcileCheckout, REVIEW_TOKEN_PATTERN, UNIT_MINOR_PATTERN, type StartCheckoutExtra } from "./orchestrate.js";
 import { quoteCatalogBasket } from "../storefront-availability/kernel/index.js";
 import { normalizeMoney, parseMinorUnits, rememberReads, resolveCatalogVariantMember, variantSelections, type Money } from "../catalog/kernel/index.js";
 import { authorizeGuestCapability, CART_SECONDS, fenceCartKey, mintGuestCapability, readGuestCapabilityHeader } from "./capability.js";
@@ -18,7 +18,7 @@ import type {
 import type { StorageCollection } from "emdash";
 
 const IDEM = (v: unknown): v is string => typeof v === "string" && /^[!-~]{1,128}$/.test(v);
-const MINOR = (v: unknown): v is string => typeof v === "string" && /^(0|[1-9][0-9]{0,15})$/.test(v);
+const MINOR = (v: unknown): v is string => typeof v === "string" && UNIT_MINOR_PATTERN.test(v);
 const isPinned = (v: unknown): v is CheckoutPinnedHolds => isRecord(v) && Object.keys(v).every(k => (k === "couponRef" || k === "stockRef") && IDEM(v[k]));
 const isCancelling = (p: CheckoutAttempt["phase"]) => p === "cancelling" || p === "releasing";
 
@@ -44,7 +44,7 @@ export function admitGuestCheckoutStartInput(raw: unknown, door?: boolean): void
 export const stopKey = (email: string) => sha256Hex(email.trim().toLowerCase());
 
 export function cartLines(record: CheckoutRecord | undefined, now: number): CartLine[] {
-  return record?.cart && now < +record.cartExpires! && !record.paymentWinner && currentAttempt(record.attempts, record.paymentWinner)?.phase !== "paid" ? record.cart.lines : [];
+  return record?.cart && now < +record.cartExpires! && !record.paymentWinner && currentOf(record)?.phase !== "paid" ? record.cart.lines : [];
 }
 
 function cartAttributes(bag: unknown): CartAttributes {
@@ -66,6 +66,12 @@ async function cartLine(catalog: GuestCheckoutRuntime["catalog"]["catalog"], lin
 }
 
 const nowSeconds = (runtime: GuestCheckoutRuntime) => runtime.host.now?.() ?? wholeEpochSeconds();
+const run = (fn: () => Promise<GuestCheckoutResult>): Promise<GuestCheckoutResult> => Promise.resolve().then(fn).catch(guestSafeResult);
+const projCtx = (runtime: GuestCheckoutRuntime, record: CheckoutRecord | undefined, now: number, liveEstimateTotal?: Money | null): ProjectCheckoutContext => ({
+  ...liveEstimateTotal !== undefined && { liveEstimateTotal },
+  canSupersede: canSupersede(runtime.host.capabilities),
+  cartHasLines: cartLines(record, now).length > 0,
+});
 
 async function openCart(runtime: GuestCheckoutRuntime, headers?: Headers | Record<string, string>) {
   return { auth: await authorizeGuestCapability(runtime, readGuestCapabilityHeader(headers)), store: createCheckoutStore(runtime.carts), now: nowSeconds(runtime) };
@@ -78,20 +84,20 @@ function requireBoundActive(
 ): { active: CheckoutAttempt; v: string; stored: { version: string; record: CheckoutRecord } } {
   const v = stored?.version ?? null, paid = paidOf(stored?.record);
   if (paid) conflict("ALREADY_PAID", paid.attemptId, v);
-  const active = currentAttempt(stored?.record.attempts, stored?.record.paymentWinner);
+  const active = currentOf(stored?.record);
   const activeId = active && active.phase !== "released" ? active.attemptId : null;
   if (!stored || !active || !activeId || ea !== activeId || ev !== v || !IDEM(ik)) conflict("ATTEMPT_MISMATCH", activeId, v);
   if (active.inFlight) conflict("PAYMENT_IN_FLIGHT", active.attemptId, v);
   return { active, v: stored.version, stored };
 }
 
-export async function cartGuestCheckout(
+export function cartGuestCheckout(
   runtime: GuestCheckoutRuntime,
   input: unknown,
   headers?: Headers | Record<string, string>,
   stops?: Pick<StorageCollection<{ at: string }>, "put">,
 ): Promise<GuestCheckoutResult> {
-  try {
+  return run(async () => {
     const raw = input === undefined ? {} : asObject(input);
     if ("cancel" in raw && ("lines" in raw || "attributes" in raw)) conflict("CHECKOUT_FROZEN", null, null);
     const readOnly = raw.readOnly === true && sortedKeys(raw) === "readOnly";
@@ -115,7 +121,7 @@ export async function cartGuestCheckout(
     } else if (keys === "stop") {
       await stops!.put(auth.emailHash ?? fail("CHECKOUT_NOT_FOUND"), { at: String(now) });
     } else if (key === undefined || key !== stored?.record.cart?.key) {
-      const paid = paidOf(stored?.record), attempt = currentAttempt(stored?.record.attempts, stored?.record.paymentWinner), v = stored?.version ?? null;
+      const paid = paidOf(stored?.record), attempt = currentOf(stored?.record), v = stored?.version ?? null;
       if (paid && runtime.host.capabilities?.boundForms) conflict("ALREADY_PAID", paid.attemptId, v);
       if (attempt && attempt.phase !== "released") conflict(attempt.inFlight ? "PAYMENT_IN_FLIGHT" : isCancelling(attempt.phase) ? "CANCEL_IN_PROGRESS" : "CHECKOUT_FROZEN", attempt.attemptId, v);
       if (!Array.isArray(lines) || lines.length > 100 || key !== undefined && (typeof key !== "string" || key.length > 128)) fail("INVALID_CART");
@@ -133,7 +139,7 @@ export async function cartGuestCheckout(
       saved = await store.read(auth.cartId);
       fenceCartKey(auth, saved?.record, now);
     }
-    const keptAttempt = currentAttempt(saved?.record.attempts, saved?.record.paymentWinner), live = cartLines(saved?.record, now), savedVer = saved?.version ?? null;
+    const keptAttempt = currentOf(saved?.record), live = cartLines(saved?.record, now), savedVer = saved?.version ?? null;
     let reviewToken: string | undefined, liveEstimateTotal: Money | null = null;
     if (keys !== "stop") {
       try {
@@ -155,14 +161,12 @@ export async function cartGuestCheckout(
         if (keptAttempt && keptAttempt.phase !== "released" && keptAttempt.phase !== "paid") reviewToken = keptAttempt.reviewToken ?? await activeAttemptReviewToken(savedVer, keptAttempt, runtime.pricing);
       } catch { /* best-effort review fingerprint; cart read stays available */ }
     }
-    const ctx: ProjectCheckoutContext = { liveEstimateTotal, canSupersede: canSupersede(runtime.host.capabilities), cartHasLines: live.length > 0 };
+    const ctx = projCtx(runtime, saved?.record, now, liveEstimateTotal);
     const checkout = keptAttempt ? projectGuestCheckout(keptAttempt, !keys ? nowSeconds(runtime) : now, ctx) : projectPreparedGuestCheckout(ctx);
     const kept = checkout.order && await runtime.paidOrders?.status?.(checkout.order.orderId).catch(() => null);
     if (kept) Object.assign(checkout.order!, kept);
     return { ok: true, capabilityId: auth.capabilityId, checkout, cart: { lines: live, ...saved?.record.attributes && { attributes: saved.record.attributes }, version: savedVer, expiresAt: +(saved?.record.cartExpires ?? now + CART_SECONDS) }, ...reviewToken && { reviewToken } };
-  } catch (error) {
-    return guestSafeResult(error);
-  }
+  });
 }
 
 export function admitGuestCheckoutStatusInput(raw: unknown): { attemptId?: string } {
@@ -218,35 +222,33 @@ const checkNewest = async (runtime: GuestCheckoutRuntime, cartId: string, stored
 const checkoutFailure = (code: GuestCheckoutError["code"], message: string, detail?: GuestCheckoutErrorDetail): GuestCheckoutResult =>
   ({ ok: false, error: { code, message, ...detail } });
 
-export async function prepareGuestCheckout(runtime: GuestCheckoutRuntime, input?: unknown): Promise<GuestCheckoutResult> {
-  try {
+export function prepareGuestCheckout(runtime: GuestCheckoutRuntime, input?: unknown): Promise<GuestCheckoutResult> {
+  return run(async () => {
     admitGuestCheckoutPrepareInput(input);
     const requirements = await contactRequirements(runtime), minted = await mintGuestCapability(runtime);
     return { ok: true, capabilityId: minted.record.capabilityId, capability: minted.presentation,
       contactRequirements: { requirePhoneNumber: requirements.requirePhoneNumber }, checkout: projectPreparedGuestCheckout() };
-  } catch (error) {
-    return guestSafeResult(error);
-  }
+  });
 }
 
 const projected = (capabilityId: string, attempt: CheckoutAttempt | undefined, now: number, ctx?: ProjectCheckoutContext): GuestCheckoutResult =>
   ({ ok: true, capabilityId, checkout: projectGuestCheckout(attempt, now, ctx) });
 
-export async function startGuestCheckout(
+export function startGuestCheckout(
   runtime: GuestCheckoutRuntime,
   input: unknown,
   headers?: Headers | Record<string, string>,
   door?: boolean,
 ): Promise<GuestCheckoutResult> {
-  try {
+  return run(async () => {
     admitGuestCheckoutStartInput(input, door);
     const { news, reviewToken, expectedAttemptId: ea, expectedCartVersion: ev, idempotencyKey: ik, displayedTotal: dt, instrument, couponDeadlineAt, pinnedHolds, ...rest } = input as Record<string, unknown>;
     const { auth, store, now } = await openCart(runtime, headers);
     const ready = paymentsReady(runtime.host), recover = door && !sortedKeys(input as object);
     if (!ready && !recover) fail("PAYMENTS_UNAVAILABLE");
-    const existing = await store.read(auth.cartId), previous = existing ? currentAttempt(existing.record.attempts, existing.record.paymentWinner) : undefined;
+    const existing = await store.read(auth.cartId), previous = currentOf(existing?.record);
     const retryAfter = previous?.phase === "released" ? previous.attemptId : undefined, activePrev = retryAfter ? undefined : previous;
-    const ctx: ProjectCheckoutContext = { canSupersede: canSupersede(runtime.host.capabilities), cartHasLines: cartLines(existing?.record, now).length > 0 };
+    const ctx = projCtx(runtime, existing?.record, now);
     if (recover && activePrev) {
       fenceCartKey(auth, existing!.record, now);
       return projected(auth.capabilityId, ready ? await checkNewest(runtime, auth.cartId, existing!) : activePrev, now, ctx);
@@ -278,17 +280,15 @@ export async function startGuestCheckout(
     const attempt = await startCheckout(executionOf(runtime), auth.cartId, { ...rest, lines }, retryAfter, true,
       { remindAt: String(now + 36_000), news: news as true | undefined }, record => fenceCartKey(auth, record, now), reviewToken as string | undefined, extra);
     return projected(auth.capabilityId, attempt, now, ctx);
-  } catch (error) {
-    return guestSafeResult(error);
-  }
+  });
 }
 
-export async function cancelGuestCheckout(
+export function cancelGuestCheckout(
   runtime: GuestCheckoutRuntime,
   input: unknown,
   headers?: Headers | Record<string, string>,
 ): Promise<GuestCheckoutResult> {
-  try {
+  return run(async () => {
     const raw = asObject(input);
     if ("lines" in raw || "attributes" in raw || "addons" in raw || "contact" in raw) conflict("CHECKOUT_FROZEN", null, null);
     const { expectedAttemptId: ea, expectedCartVersion: ev, idempotencyKey: ik, op = "begin", ...extra } = raw;
@@ -297,7 +297,7 @@ export async function cancelGuestCheckout(
     for (let tries = 0; tries < 5; tries++) {
       const stored = await store.read(auth.cartId);
       fenceCartKey(auth, stored?.record, now);
-      if (!enabled) conflict("CHECKOUT_FROZEN", currentAttempt(stored?.record.attempts, stored?.record.paymentWinner)?.attemptId ?? null, stored?.version ?? null);
+      if (!enabled) conflict("CHECKOUT_FROZEN", currentOf(stored?.record)?.attemptId ?? null, stored?.version ?? null);
       const { active, v } = requireBoundActive(stored, ea, ev, ik), aid = active.attemptId;
       const lv = stored!.record.attempts.findIndex(a => a.attemptId === aid) + 1, inC = isCancelling(active.phase);
       let next = active, nextVer = v;
@@ -314,37 +314,33 @@ export async function cancelGuestCheckout(
       const lock = lockOf(next, lv);
       return {
         ok: true, capabilityId: auth.capabilityId,
-        checkout: projectGuestCheckout(next, now, { canSupersede: true, cartHasLines: cartLines(stored?.record, now).length > 0 }),
+        checkout: projectGuestCheckout(next, now, projCtx(runtime, stored?.record, now)),
         cancel: { orderId: "order:" + aid, attemptId: aid, lockVersion: lv, generation: next.op!.generation, idempotencyKey: next.op!.key, cartVersion: nextVer, phase: next.phase, pendingReleases: pendingExternalReleases(next) },
         ...lock && { lock },
       };
     }
     fail("CONTENTION");
-  } catch (error) {
-    return guestSafeResult(error);
-  }
+  });
 }
 
-export async function statusGuestCheckout(
+export function statusGuestCheckout(
   runtime: GuestCheckoutRuntime,
   input: unknown,
   headers?: Headers | Record<string, string>,
 ): Promise<GuestCheckoutResult> {
-  try {
+  return run(async () => {
     const admitted = admitGuestCheckoutStatusInput(input), { auth, store, now } = await openCart(runtime, headers), stored = await store.read(auth.cartId);
     fenceCartKey(auth, stored?.record, now);
-    const ctx: ProjectCheckoutContext = { canSupersede: canSupersede(runtime.host.capabilities), cartHasLines: cartLines(stored?.record, now).length > 0 };
-    if (!paymentsReady(runtime.host)) return projected(auth.capabilityId, currentAttempt(stored?.record.attempts ?? [], stored?.record.paymentWinner), now, ctx);
+    const ctx = projCtx(runtime, stored?.record, now);
+    if (!paymentsReady(runtime.host)) return projected(auth.capabilityId, currentOf(stored?.record), now, ctx);
     if (!stored?.record.attempts.length && admitted.attemptId === undefined) return { ok: true, capabilityId: auth.capabilityId, checkout: projectPreparedGuestCheckout() };
-    const current = currentAttempt(stored?.record.attempts ?? [], stored?.record.paymentWinner);
+    const current = currentOf(stored?.record);
     if (!current) fail("CHECKOUT_NOT_FOUND");
     const hinted = admitted.attemptId ?? "";
     if (hinted && !stored?.record.attempts.some(attempt => attempt.attemptId === hinted)) fail("CHECKOUT_NOT_FOUND");
     const attempt = hinted ? await reconcileCheckout(executionOf(runtime), auth.cartId, hinted, undefined, stored) : await checkNewest(runtime, auth.cartId, stored!);
     return projected(auth.capabilityId, attempt, now, ctx);
-  } catch (error) {
-    return guestSafeResult(error);
-  }
+  });
 }
 
 export const guestCheckoutFailure = (code: GuestCheckoutError["code"]): GuestCheckoutResult =>

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {transform} from 'esbuild';
 import {arrowFunctions} from '../scripts/arrow-functions.mjs';
-import {hoistPureLetBeforeVar} from '../scripts/build-sandbox.mjs';
-import {shareGlobals, shareLiterals, shareOperations} from '../scripts/share-literals.mjs';
+import {hoistPureLetBeforeVar, mergeBlockLets} from '../scripts/build-sandbox.mjs';
+import {outlineMethodCalls, shareGlobals, shareLiterals, shareOperations} from '../scripts/share-literals.mjs';
 const result = code => runInNewContext(code);
 
 test('sharing preserves field names, prototype syntax, escaped text, directives and tagged templates', () => {
@@ -598,4 +598,41 @@ test('hoistPureLetBeforeVar only reorders pure arrow helper lets and preserves d
   assert.equal(first, second);
   const runModule = async code => (await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))).resultValue;
   assert.equal(await runModule(first), await runModule(source));
+});
+
+test('outlineMethodCalls, outlineThrows, and mergeBlockLets preserve optional-chain short-circuiting, throw semantics, and TDZ', async () => {
+  const source = `'use strict';
+    function run(list, maybe) {
+      let a = 1;
+      if (!list) throw Error('missing list');
+      let b = maybe?.items.map(x => x + a);
+      let c = list.map(x => x * 2).map(x => x + 1).map(x => x).map(x => x).map(x => x).map(x => x).map(x => x).map(x => x);
+      const t = [' a ', ' b ', ' c ', ' d ', ' e ', ' f '].map(s => s.trim());
+      if (list.length === 0) throw Error('empty');
+      if (list.length === 99) throw Error('too big');
+      if (list.length === 98) throw Error('still big');
+      return [b ?? null, c, t, '  x  '.trim(), '  y  '.trim(), '  z  '.trim(), '  w  '.trim(), '  v  '.trim()];
+    }
+    let cleaned = 0;
+    const cleanup = () => { cleaned++; return 'wrong-value'; };
+    const failVal = (k) => {
+      if (k === 1) throw { code: 'A' };
+      if (k === 2) throw { code: 'B' };
+      if (k === 3) throw { code: 'C' };
+      if (k === 4) throw { code: 'D' };
+      if (k === 5) throw { code: 'E' };
+      if (k === 6) { cleanup(); throw { code: 'F' }; }
+      return 'ok';
+    };
+    const caught = [];
+    for (const fn of [() => run(null, null), () => run([], null), () => failVal(1), () => failVal(6)]) {
+      try { fn(); } catch (e) { caught.push(e instanceof Error ? e.message : e.code); }
+    }
+    export const out = JSON.stringify([run([1, 2], null), run([1], { items: [5] }), caught, cleaned]);`;
+  const c1 = await transform(source, { loader: 'js', format: 'esm', target: 'esnext', minify: true, legalComments: 'none' });
+  const m1 = hoistPureLetBeforeVar(arrowFunctions(shareOperations(c1.code), { allowEscape: true }));
+  const c2 = await transform(m1, { loader: 'js', format: 'esm', target: 'esnext', minify: true, legalComments: 'none' });
+  const out = shareGlobals(shareLiterals(outlineMethodCalls(mergeBlockLets(c2.code)), { registry: true }));
+  const runModule = async code => (await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))).out;
+  assert.equal(await runModule(out), await runModule(source));
 });

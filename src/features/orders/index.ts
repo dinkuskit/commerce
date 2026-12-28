@@ -1,23 +1,30 @@
 export {
   FIRST_ORDER_NUMBER,
+  MAX_TRACKING_UPDATES,
   ORDER_NUMBERS_COLLECTION,
   ORDERS_COLLECTION,
+  backfillNotified,
   completeOrder,
   correctDelivery,
   createPaidOrderReceiver,
   deliveryOf,
+  isMaterialTrackingChange,
   listOrders,
   findOrderByNumberAndEmail,
   checkOrder,
+  normalizeCarrier,
+  normalizeTracking,
+  normalizeTrackingPair,
   numberOrders,
   pageOrders,
   walkOrders,
   orderFacts,
   projectShopperOrder,
   reopenOrder,
+  trackingAck,
   takeOrderNumber,
 } from "./store.js";
-export type { OrderCompletion, OrderNumbers, OrderRecord, OrdersCollection, ShopperOrderSummary } from "./store.js";
+export type { OrderCompletion, OrderNumbers, OrderRecord, OrdersCollection, ShopperOrderSummary, TrackingPair } from "./store.js";
 export { ordersBlocks, ordersInteraction } from "./admin/page.js";
 export { ORDERS_API_ROUTE, ordersApi } from "./api.js";
 export { COURIER_OUTBOX_ROUTE, courierOutbox } from "./courier.js";
@@ -30,6 +37,7 @@ export type {
   CourierOrderRefundedLine,
   CourierOrderShippedData,
   CourierOrderShippedLine,
+  CourierOrderTrackingUpdatedData,
   CourierOutboxItem,
 } from "./courier.js";
 export { refuse } from "../../shared/refuse.js";

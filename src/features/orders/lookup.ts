@@ -67,9 +67,7 @@ async function adjustTry(guesses: Guesses, id: string, delta: 1 | -1, now = 0): 
 export async function lookUpOrder(route: { input: unknown; request: { url: string; headers?: Headers | Record<string, string> } },
   ctx: PluginContext, now = wholeEpochSeconds()): Promise<OrderLookupResult> {
   try {
-    const site = resolveTrustedSiteOrigin({ runtimeSiteUrl: ctx.site?.url });
-    const orders = ctx.storage[ORDERS_COLLECTION] as OrdersCollection | undefined;
-    const guesses = ctx.storage[ORDER_LOOKUP_GUESSES_COLLECTION] as Guesses | undefined;
+    const site = resolveTrustedSiteOrigin({ runtimeSiteUrl: ctx.site?.url }), { [ORDERS_COLLECTION]: orders, [ORDER_LOOKUP_GUESSES_COLLECTION]: guesses } = ctx.storage as { [ORDERS_COLLECTION]?: OrdersCollection; [ORDER_LOOKUP_GUESSES_COLLECTION]?: Guesses };
     if (!site.ok || !orders || !guesses) refuse("UNAVAILABLE");
     admitSameOriginWrite({ requestUrl: route.request.url, headers: route.request.headers, siteOrigin: (site as { origin: string }).origin }, () => refuse("ORIGIN_DENIED"));
     const { number, emailKey } = admitInput(route.input), ids = [`email:${await sha256Hex(emailKey)}`, `number:${number}`], claimed: string[] = [];

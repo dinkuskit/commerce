@@ -1,7 +1,7 @@
 import { actionsBlock, bannerBlock, fields, formBlock, header, note } from '../../../shared/admin-blocks.js';
 import type { Block, BlockResponse } from '@emdash-cms/blocks/server';
 import type { PaidOrder } from '../../../handoffs/paid-order.js';
-import { billingMatchesDelivery, billingOf, deliveryOf, orderContact, stopped, type OrderRecord } from '../store.js';
+import { MAX_TRACKING_UPDATES, billingMatchesDelivery, billingOf, deliveryOf, orderContact, stopped, type OrderRecord } from '../store.js';
 import { lineOptions } from '../../../shared/line-text.js';
 import { isValidUsPostalCode, type CheckoutDeliveryAddress } from '../../checkout-contact/index.js';
 import { REGISTRY_BUILD } from '../../../shared/registry-build.js';
@@ -49,12 +49,16 @@ function status(record: OrderRecord): string {
   return record.completed ? 'Completed' : 'Processing';
 }
 /** An owner form for one order, bound to the version it was opened at so a stale save changes nothing. */
-function orderForm(record: OrderRecord, title: string, failure: string | undefined, refused: string, fields: [string, string, string?][], submit: string, verb: string): BlockResponse {
+function orderForm(
+  record: OrderRecord, title: string, failure: string | undefined, refused: string,
+  fields: [string, string, string?][], submit: string, verb: string,
+  extraFields: Parameters<typeof formBlock>[1] = [], extraBlocks: Block[] = [],
+): BlockResponse {
   const id = encodeURIComponent(record.paidOrder.orderId);
   return { blocks: [header('Orders'), action('Back to order', 'orders.open:' + id), header(title + ' ' + label(record)),
-    ...(failure ? [unavailable(refused, failure)] : []),
+    ...(failure ? [unavailable(refused, failure)] : []), ...extraBlocks,
     formBlock('order-' + verb + '-' + crypto.randomUUID(),
-      fields.map(([action_id, label, initial_value]) => ({ type: 'text_input', action_id, label, initial_value })),
+      [...fields.map(([action_id, label, initial_value]) => ({ type: 'text_input' as const, action_id, label, initial_value })), ...extraFields],
       { label: submit, action_id: 'orders.' + verb + ':' + (record.revision ?? 1) + ':' + id })] };
 }
 const ADDRESS_LABELS = { name: 'Name', line1: 'Address line 1', line2: 'Address line 2', city: 'City', region: 'State or region', postalCode: 'ZIP or postal code', country: 'Country code' };
@@ -68,8 +72,12 @@ export function addressForm(record: OrderRecord, failure?: string, typed?: Recor
 }
 /** Completing by hand: carrier and tracking number are optional. */
 export function completeForm(record: OrderRecord, failure?: string, typed?: Record<string, unknown>): BlockResponse {
+  const recomplete = record.notified !== undefined, atCap = (record.trackSeq ?? 0) >= MAX_TRACKING_UPDATES;
   return orderForm(record, 'Complete', failure, 'Order not completed', [['carrier', 'Carrier (optional)', String(typed?.carrier ?? '')],
-    ['tracking', 'Tracking number (optional)', String(typed?.tracking ?? '')]], 'Complete order', 'complete');
+    ['tracking', 'Tracking number (optional)', String(typed?.tracking ?? '')]], 'Complete order', 'complete',
+    recomplete && !atCap ? [{ type: 'toggle', action_id: 'notifyCustomer', label: 'Email updated tracking to customer',
+      description: 'Only sent if tracking has changed', initial_value: typeof typed?.notifyCustomer === 'boolean' ? typed.notifyCustomer : true }] : [],
+    recomplete && atCap ? [note('Tracking update limit (5) reached; no tracking email will be sent.')] : []);
 }
 const notRecorded = 'Not recorded';
 /** The Tax plugin's add-on name (dinkuskit/tax); its codes are notes such as "by-ZIP,-check-address", shown on the Sales tax row. */
@@ -116,21 +124,21 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string): B
       ? { type: 'section', text: ['Shipped ' + when(done.at), done.carrier, done.tracking].filter(Boolean).join(' · '),
         accessory: btn('Move back to Processing', 'orders.reopen:' + version, {
           confirm: { title: 'Move back to Processing?', text: 'Its carrier, tracking number and completion time are cleared.', confirm: 'Move back', deny: 'Cancel' } }) }
-      : { type: 'section', text: count + (count === 1 ? ' item' : ' items') +
+      : { type: 'section', text: count + ' item' + (count === 1 ? '' : 's') +
           (stopped(record) ? ' · Payment ' + payment(record).toLowerCase() : ' ready to ship'),
         accessory: btn('Complete order', 'orders.finish:' + id, { style: 'primary' }) });
     // Pack asks Inventory to pack the tickets reserve minted; it never marks the order packed here.
     // Reserve mints tickets only through an Inventory provider, which the Registry build never has.
     if (!REGISTRY_BUILD && order.ticketIds?.length) blocks.push(action('Pack', 'orders.pack:' + id));
-    const cols = (pairs: [string, string][]) => pairs.map(([key, label]) => ({ key, label }));
-    blocks.push({ type: 'table', page_action_id: 'orders.items', columns: cols([['item', 'Item'], ['options', 'Options'], ['price', 'Price'], ['quantity', 'Qty'], ['total', 'Total']]),
-      rows: order.lines.map(l => ({ item: l.name, price: amount(l.unitPrice), quantity: '× ' + l.quantity,
-        options: lineOptions(order, l.catalogItemId), total: amount(BigInt(normalizeMoney(l.unitPrice).minor) * BigInt(l.quantity)) })) } as Block,
-    { type: 'table', page_action_id: 'orders.items', columns: cols([['name', payment(record)], ['value', 'Amount']]),
-      rows: [...pricing ? [['Items subtotal', amount(pricing.merchandiseSubtotal)],
+    const tbl = (columns: [string, string][], rows: Record<string, string>[]) => ({ type: 'table', page_action_id: 'orders.items', columns: columns.map(([key, label]) => ({ key, label })), rows }) as Block;
+    blocks.push(tbl([['item', 'Item'], ['options', 'Options'], ['price', 'Price'], ['quantity', 'Qty'], ['total', 'Total']],
+      order.lines.map(l => ({ item: l.name, price: amount(l.unitPrice), quantity: '× ' + l.quantity,
+        options: lineOptions(order, l.catalogItemId), total: amount(BigInt(normalizeMoney(l.unitPrice).minor) * BigInt(l.quantity)) }))),
+    tbl([['name', payment(record)], ['value', 'Amount']],
+      [...pricing ? [['Items subtotal', amount(pricing.merchandiseSubtotal)],
         ...+pricing.couponDiscount.minor ? [[('Discount ' + codes(0).join(', ')).trim(), '−' + amount(pricing.couponDiscount)]] : [],
         ['Shipping', amount(pricing.shipping.charge)], ...pricing.tax ? [[['Sales tax', ...codes(1)].join(' · ').replace(/-/g, ' '), amount(pricing.tax)]] : []] : [],
-        ['Order total', amount(order.total)], ...record.finance?.refunded ? [['Refunded', '−' + amount(BigInt(record.finance.refunded))]] : []].map(([name, value]) => ({ name, value })) } as Block,
+        ['Order total', amount(order.total)], ...record.finance?.refunded ? [['Refunded', '−' + amount(BigInt(record.finance.refunded))]] : []].map(([name, value]) => ({ name, value }))),
     { type: 'accordion', label: 'Order record', blocks: [
       ['Order ID', order.orderId], ['Version', record.revision ?? 1], ['Receipt', order.receiptId],
       ['Checkout attempt', order.attemptId], ['Provider payment', order.paymentId ?? notRecorded],

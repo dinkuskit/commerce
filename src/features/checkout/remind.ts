@@ -3,7 +3,7 @@ import { isRecord, sortedKeys } from "../../shared/record.js";
 import { refuseRoute as door } from "../../shared/refuse.js";
 import { mintGuestCapability } from "./capability.js";
 import { cartLines, stopKey } from "./guest.js";
-import { currentAttempt, paidOf } from "./orchestrate.js";
+import { currentOf, paidOf } from "./orchestrate.js";
 import { canonicalizeHttpOrigin } from "./site-scope.js";
 import type { CheckoutRecord, GuestCapabilityRecord } from "./types.js";
 
@@ -28,7 +28,7 @@ export async function remindCarts(ctx: PluginContext, now: number): Promise<void
     const record = found?.value;
     if (!found || !record?.remindAt || +record.remindAt > now) continue;
     const { remindAt: _, ...rest } = record;
-    const attempt = currentAttempt(record.attempts, record.paymentWinner);
+    const attempt = currentOf(record);
     if (paidOf(record)) {
       await carts.compareAndSet(id, found.revision, rest);
       continue;
