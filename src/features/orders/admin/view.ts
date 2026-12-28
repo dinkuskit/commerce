@@ -1,7 +1,7 @@
 import { actionsBlock, bannerBlock, fields, formBlock, header, note } from '../../../shared/admin-blocks.js';
 import type { Block, BlockResponse } from '@emdash-cms/blocks/server';
 import type { PaidOrder } from '../../../handoffs/paid-order.js';
-import { billingMatchesDelivery, billingOf, deliveryOf, orderContact, stopped, type OrderRecord } from '../store.js';
+import { MAX_TRACKING_UPDATES, billingMatchesDelivery, billingOf, deliveryOf, orderContact, stopped, type OrderRecord } from '../store.js';
 import { lineOptions } from '../../../shared/line-text.js';
 import { isValidUsPostalCode, type CheckoutDeliveryAddress } from '../../checkout-contact/index.js';
 import { REGISTRY_BUILD } from '../../../shared/registry-build.js';
@@ -49,12 +49,16 @@ function status(record: OrderRecord): string {
   return record.completed ? 'Completed' : 'Processing';
 }
 /** An owner form for one order, bound to the version it was opened at so a stale save changes nothing. */
-function orderForm(record: OrderRecord, title: string, failure: string | undefined, refused: string, fields: [string, string, string?][], submit: string, verb: string): BlockResponse {
+function orderForm(
+  record: OrderRecord, title: string, failure: string | undefined, refused: string,
+  fields: [string, string, string?][], submit: string, verb: string,
+  extraFields: Parameters<typeof formBlock>[1] = [], extraBlocks: Block[] = [],
+): BlockResponse {
   const id = encodeURIComponent(record.paidOrder.orderId);
   return { blocks: [header('Orders'), action('Back to order', 'orders.open:' + id), header(title + ' ' + label(record)),
-    ...(failure ? [unavailable(refused, failure)] : []),
+    ...(failure ? [unavailable(refused, failure)] : []), ...extraBlocks,
     formBlock('order-' + verb + '-' + crypto.randomUUID(),
-      fields.map(([action_id, label, initial_value]) => ({ type: 'text_input', action_id, label, initial_value })),
+      [...fields.map(([action_id, label, initial_value]) => ({ type: 'text_input' as const, action_id, label, initial_value })), ...extraFields],
       { label: submit, action_id: 'orders.' + verb + ':' + (record.revision ?? 1) + ':' + id })] };
 }
 const ADDRESS_LABELS = { name: 'Name', line1: 'Address line 1', line2: 'Address line 2', city: 'City', region: 'State or region', postalCode: 'ZIP or postal code', country: 'Country code' };
@@ -68,8 +72,12 @@ export function addressForm(record: OrderRecord, failure?: string, typed?: Recor
 }
 /** Completing by hand: carrier and tracking number are optional. */
 export function completeForm(record: OrderRecord, failure?: string, typed?: Record<string, unknown>): BlockResponse {
+  const recomplete = record.notified !== undefined, atCap = (record.trackSeq ?? 0) >= MAX_TRACKING_UPDATES;
   return orderForm(record, 'Complete', failure, 'Order not completed', [['carrier', 'Carrier (optional)', String(typed?.carrier ?? '')],
-    ['tracking', 'Tracking number (optional)', String(typed?.tracking ?? '')]], 'Complete order', 'complete');
+    ['tracking', 'Tracking number (optional)', String(typed?.tracking ?? '')]], 'Complete order', 'complete',
+    recomplete && !atCap ? [{ type: 'toggle', action_id: 'notifyCustomer', label: 'Email updated tracking to customer',
+      description: 'Only sent if tracking has changed', initial_value: typeof typed?.notifyCustomer === 'boolean' ? typed.notifyCustomer : true }] : [],
+    recomplete && atCap ? [note('Tracking update limit (5) reached; no tracking email will be sent.')] : []);
 }
 const notRecorded = 'Not recorded';
 /** The Tax plugin's add-on name (dinkuskit/tax); its codes are notes such as "by-ZIP,-check-address", shown on the Sales tax row. */

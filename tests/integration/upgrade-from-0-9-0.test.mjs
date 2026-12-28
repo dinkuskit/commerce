@@ -82,7 +82,7 @@ test('a 0.9.0 store on D1 updates to this build with its settings, orders and ca
   // The 0.9.0 store: its declared storage and its rows. An expired cart and an expired checkout are 31 days older.
   const before = await boot({ ...descriptor, version: '0.9.0', storage: old.storage, routes: [], hooks: [], code: 'export default { hooks: {}, routes: {} };' });
   const had = await indexes();
-  for (const added of ['checkout_carts.outboxKey', 'orders.shipKey', 'orders.refundedKey']) assert.equal(had.includes(added), false, added);
+  for (const added of ['checkout_carts.outboxKey', 'orders.shipKey', 'orders.refundedKey', 'orders.trackKey']) assert.equal(had.includes(added), false, added);
   const aged = new Set([old.carts.expired, old.carts['expired-paying']]);
   const insert = (table, row) => d1.prepare(`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).bind(...Object.values(row));
   await d1.batch([
@@ -101,7 +101,7 @@ test('a 0.9.0 store on D1 updates to this build with its settings, orders and ca
   const runtime = await boot({ ...descriptor, code });
   t.after(() => runtime.shutdown());
   const has = await indexes();
-  assert.deepEqual(has.filter(name => !had.includes(name)).sort(), ['checkout_carts.outboxKey', 'orders.refundedKey', 'orders.shipKey']);
+  assert.deepEqual(has.filter(name => !had.includes(name)).sort(), ['checkout_carts.outboxKey', 'orders.refundedKey', 'orders.shipKey', 'orders.trackKey']);
   assert.deepEqual(had.filter(name => !has.includes(name)), []);
   assert.deepEqual(await stored(), kept);
   const collection = name => new PluginStorageRepository(runtime.db, ID, name, descriptor.storage[name].indexes);

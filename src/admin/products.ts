@@ -19,11 +19,8 @@ import { actionsBlock, formBlock } from "../shared/admin-blocks.js";
 import { utcTimestamp } from "../shared/clock.js";
 import { library, preview, target } from "./media.js";
 
-const STOCK_OPTIONS = [
-  { label: "In stock", value: "in-stock" },
-  { label: "Out of stock", value: "out-of-stock" },
-  { label: "On backorder", value: "on-backorder" },
-];
+const opts = (pairs: [string, string][]) => pairs.map(([label, value]) => ({ label, value }));
+const STOCK_OPTIONS = opts([["In stock", "in-stock"], ["Out of stock", "out-of-stock"], ["On backorder", "on-backorder"]]);
 // The catalog's unique index is named for the install's own collection: native installs keep catalogItems.
 export const unique = (ctx: PluginContext) => ({ collection: "catalogItems" in ctx.storage ? "catalogItems" : "catalog_items", pluginId: ctx.plugin?.id });
 export function storage(ctx: PluginContext) {
@@ -75,7 +72,7 @@ function productForm(id: string, v: ProductFields, action = "save:" + id): Block
   ], "Save", action);
 }
 const IDENTIFIERS = [["gtin", "GTIN"], ["mpn", "MPN"], ["brand", "Brand"]] as const;
-const FULFILLMENT = [{ label: "Physical", value: "physical" }, { label: "Digital", value: "digital" }];
+const FULFILLMENT = opts([["Physical", "physical"], ["Digital", "digital"]]);
 const label = (m: { selections: readonly { valueLabel: string }[] }) => m.selections.map(s => s.valueLabel).join(" / ");
 const statusGrid = (selected: CatalogProductListItem, unpriced: boolean): Block => ({ type: "fields", fields: [
   { label: "Status", value: selected.offSale ? "Draft: publish to sell it" : unpriced ? "Published: off the shop" : "On sale" },
@@ -120,18 +117,18 @@ function variantsCard(id: string, selected: CatalogProductListItem, focus?: stri
 /** The Product image & gallery panel (catalog-media-panel-20261027): Commerce's picture and gallery for this product. */
 async function mediaView(ctx: PluginContext, id: string, toast?: string): Promise<BlockResponse> {
   const store = storage(ctx), selected = await loadCatalogProduct(store, id) ?? productNotFound();
-  const name = selected.name, media = await loadCatalogItemMedia(store.media, id), act = (l: string, a: string, v?: unknown) => button(l, a, v);
+  const name = selected.name, media = await loadCatalogItemMedia(store.media, id);
   const blocks: Block[] = [header("Product image"), await preview(ctx, media.image, name), actionsBlock(
-    act(media.image ? "Change image" : "Choose image", "media.pick", { t: "image", id }),
-    ...media.image ? [act("Remove image", "media.clear", { t: "image", id })] : [], act("Refresh", "media.refresh"),
+    button(media.image ? "Change image" : "Choose image", "media.pick", { t: "image", id }),
+    ...media.image ? [button("Remove image", "media.clear", { t: "image", id })] : [], button("Refresh", "media.refresh"),
   ), note(`Gallery (${media.gallery.length} of ${CATALOG_GALLERY_LIMIT})`)];
   for (const [i, entry] of media.gallery.entries()) {
     blocks.push(await preview(ctx, entry, `${name} gallery image ${i + 1}`), actionsBlock(
-      ...i ? [act(`Move image ${i + 1} up`, "media.up", { id, index: i, m: entry.mediaId })] : [],
-      act(`Remove image ${i + 1}`, "media.remove", { id, index: i, m: entry.mediaId }),
+      ...i ? [button(`Move image ${i + 1} up`, "media.up", { id, index: i, m: entry.mediaId })] : [],
+      button(`Remove image ${i + 1}`, "media.remove", { id, index: i, m: entry.mediaId }),
     ));
   }
-  if (media.gallery.length < CATALOG_GALLERY_LIMIT) blocks.push(actionsBlock(act("Add to gallery", "media.pick", { t: "gallery", id })));
+  if (media.gallery.length < CATALOG_GALLERY_LIMIT) blocks.push(actionsBlock(button("Add to gallery", "media.pick", { t: "gallery", id })));
   return { blocks, ...toast && { toast: toastMessage("success", toast) } };
 }
 type PriceForm = CatalogProductPriceForm & { feedChannels?: readonly ProductFeedChannel[]; sku?: string };

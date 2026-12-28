@@ -103,8 +103,7 @@ async function proveUniqueIndex(storage: CatalogStorage, field: CatalogUniqueFie
 }
 
 export async function assertCatalogStorageConstraints(storage: CatalogStorage, collection: string = CATALOG_COLLECTION, pluginId: string = COMMERCE_PLUGIN_ID): Promise<void> {
-  await proveUniqueIndex(storage, "commandId", collection, pluginId);
-  await proveUniqueIndex(storage, "skuKey", collection, pluginId);
+  for (const field of ["commandId", "skuKey"] as const) await proveUniqueIndex(storage, field, collection, pluginId);
 }
 
 export function catalogUniqueIndexName(field: CatalogUniqueField): string {

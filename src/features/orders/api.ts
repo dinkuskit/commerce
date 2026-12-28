@@ -61,7 +61,7 @@ export async function ordersApi(route: SandboxedRouteContext, ctx: PluginContext
   const input = route.input;
   if (!isRecord(input)) invalid();
   const act = typeof input.action === "string" ? input.action : "";
-  const allowed = { list: "status,offset,cursor,order", show: "orderId", complete: "orderId,version,carrier,tracking", reopen: "orderId,version", address: "orderId,version,address" }[act];
+  const allowed = { list: "status,offset,cursor,order", show: "orderId", complete: "orderId,version,carrier,tracking,notifyCustomer", reopen: "orderId,version", address: "orderId,version,address" }[act];
   if (typeof allowed !== "string" || Object.keys(input).some(k => k !== "action" && !allowed.split(",").includes(k))) invalid();
   const collection = ctx.storage[ORDERS_COLLECTION] as OrdersCollection;
   if (act === "list") {
@@ -85,6 +85,7 @@ export async function ordersApi(route: SandboxedRouteContext, ctx: PluginContext
   if (typeof id !== "string" || !id || id.length > 1024) invalid();
   if (act === "show") { const kept = await collection.get(id); return { order: kept ? apiOrder(kept) : null }; }
   if (!Number.isSafeInteger(version) || version < 1) invalid();
+  if (act === "complete" && input.notifyCustomer !== undefined && typeof input.notifyCustomer !== "boolean") invalid();
   if (!await collection.get(id)) return { result: "not_found" };
   const result = act === "complete"
     ? await completeOrder(collection, id, version, input, utcTimestamp())

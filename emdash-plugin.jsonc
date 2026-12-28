@@ -112,6 +112,7 @@
       "indexes": [
         "emailKey",
         "shippedKey",
+        "trackKey",
         "paidKey",
         "shipKey",
         "refundedKey"

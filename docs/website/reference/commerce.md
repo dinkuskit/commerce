@@ -307,7 +307,15 @@ and are marked **TEST**; do not use them for real fulfillment or postage.
 - A Completed order's address is locked. To correct a mistake, choose **Move back
   to Processing** and confirm. This clears the completion time, carrier and
   tracking number, but keeps any corrected delivery address. It does not cancel
-  a shipping label. Correct the order and complete it again as appropriate.
+  a shipping label. Correct the order and complete it again as appropriate. When
+  re-completing an order by hand, **Email updated tracking to customer** is on
+  by default (with **Only sent if tracking has changed**) for up to 5 updates
+  per order; once an order reaches that 5-update limit, the form shows a note
+  and completes silently. Replacement labels settled from Ship notify
+  automatically when tracking changes and stay silent when normalized carrier
+  and tracking match. The private `orders` API `complete` action also accepts an
+  optional boolean `notifyCustomer` (defaulting to `true` on re-completion,
+  rejected if non-boolean, and ignored on first completion).
 
 If an order changed after you opened its form, the stale save changes nothing.
 Open the order again and check its current details before retrying.
@@ -320,11 +328,13 @@ EmDash plugins cannot call each other, so Commerce hands news to the store's oth
 | --- | --- | --- | --- |
 | `order.paid` | Commerce stored a paid order | Store emails, for the order confirmation | `<order id>:paid` |
 | `order.shipped` | An order was marked Completed, by **Complete order** or by a Ship label | Reviews, and Store emails for the shipping confirmation | `<order id>:shipped` |
+| `order.tracking_updated` | A previously completed order was re-completed with a material carrier or tracking change (up to 5 per order, unless `notifyCustomer: false`) | Store emails, for updated tracking notifications | `<order id>:tracking:<seq>` |
 | `order.refunded` | More of an order's money went back, in part or in full | Plugins that act on refunds | `<order id>:refunded:<total given back>` |
 | `cart.left` | A cart was noted as left (see [Abandoned carts](#abandoned-carts)) | Store emails, for the abandoned cart email | `<cart id>:left` |
 
 - `order.paid` carries the order number, the checkout email, the name and delivery address, each item's `catalogItemId`, resolved `productId`, `sku` (or `null` when absent), name, chosen options (such as "Size: M"), quantity and price, the subtotal, discount, shipping and total, and `addons`: each add-on whose answer priced the order, with its reference and the codes the shopper used, so the Coupons plugin can count each use. It also carries `attributes`: the cart's attributes as checkout start froze them, or `null` when the cart had none. A plugin that credits an account or grants access reads them here, once the order is stored as paid, and uses the item id to do it only once. An order paid before the version of Commerce that added it is not news, so upgrading sends no confirmations for old orders.
 - `order.shipped` carries the order number, the time it was marked Completed, the checkout email, the name on the delivery address (or the billing address), the carrier and tracking number when the owner gave them, and each product's catalog ID, name and quantity. Moving an order back to Processing and completing it again sends the same id again, which a receiving plugin already has. An order Completed before the version of Commerce that added this is not news.
+- `order.tracking_updated` carries the order number, monotonic sequence number `seq` (`1`–`5`), `updatedAt` completion time, checkout email, recipient name, display carrier and tracking number, and product lines. Only material changes with a non-empty tracking number (after NFKC normalization, carrier whitespace collapse/case-folding, and tracking whitespace removal/uppercasing) mint an update; clearing tracking is never material and leaves the last notified pair intact. Pre-upgrade completed orders backfill their last notified tracking lazily on the first new-code write without retroactive update emails.
 - `order.refunded` carries the order number, the checkout email, the name, `refunded` (everything given back so far, not only the last refund), the order total, and each item's catalog ID, name, options and quantity. It does not say which items came back. Two refunds in quick succession can arrive as one item with their total. A dispute is not a refund.
 - `cart.left` carries the checkout email, whether the shopper ticked the box, the cart link and its stop link, and the items when the cart still holds what went to checkout. All of these come from the checkout the cart was noted for. A later checkout of the same cart under another email changes neither the address in the news nor the address its stop link stops.
 - An item of any topic lists at most 50 items, and drops items from the end while the whole item is over 7,500 bytes, so it stays under the courier's 8 KB; `moreLines` counts the ones left out.

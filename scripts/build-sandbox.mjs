@@ -1,7 +1,7 @@
 import { rolldown } from 'rolldown';
 import { transform } from 'esbuild';
 import ts from 'typescript-api';
-import { shareGlobals, shareLiterals, shareOperations } from './share-literals.mjs';
+import { outlineMethodCalls, shareGlobals, shareLiterals, shareOperations } from './share-literals.mjs';
 import { arrowFunctions } from './arrow-functions.mjs';
 import { buildPlugin } from '@emdash-cms/plugin-cli';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -187,7 +187,7 @@ export function inlineHelpers(code) {
     if (!ts.isVariableStatement(statement) || statement.modifiers?.length) continue;
     for (const declaration of statement.declarationList.declarations) {
       const { name, initializer: fn } = declaration;
-      if (!fn || !ts.isIdentifier(name) || !ts.isArrowFunction(fn) || fn.modifiers?.length || ts.isBlock(fn.body) ||
+      if (!fn || !ts.isIdentifier(name) || name.text.startsWith('__commerceChainMethod') || !ts.isArrowFunction(fn) || fn.modifiers?.length || ts.isBlock(fn.body) ||
           ts.isFunctionLike(unwrap(fn.body)) || ts.isClassLike(unwrap(fn.body)) ||
           fn.parameters.some(p => !ts.isIdentifier(p.name) || p.initializer || p.dotDotDotToken)) continue;
       const uses = references.get(name.text).filter(id => id !== name), calls = uses.map(id => id.parent);
@@ -317,6 +317,43 @@ export function localsAsParameters(code) {
   return render();
 }
 
+/**
+ * Merges consecutive-scope block-level `let` statements (after `uniqueLocals`) into the first `let`
+ * of that block when no binding is referenced earlier than its declaration, avoiding repeated `let` keywords.
+ */
+export function mergeBlockLets(code) {
+  const ast = parseRuntime(code), references = variableReferences(ast), { edit, render } = createRenderer(code);
+  const safeDecl = d => {
+    if (!ts.isIdentifier(d.name)) return false;
+    const refs = references.get(d.name.text) ?? [];
+    return refs.every(id => id.getStart(ast) >= d.name.getStart(ast));
+  };
+  (function visit(node) {
+    if (ts.isBlock(node)) {
+      const letStmts = node.statements.filter(s => ts.isVariableStatement(s) &&
+        (s.declarationList.flags & ts.NodeFlags.BlockScoped) && s.declarationList.declarations.every(safeDecl));
+      if (letStmts.length >= 2) {
+        const first = letStmts[0], extraNames = [];
+        for (const stmt of letStmts.slice(1)) {
+          const decls = [...stmt.declarationList.declarations];
+          const assigns = [];
+          for (const d of decls) {
+            extraNames.push(d.name.text);
+            if (d.initializer) assigns.push(() => `${d.name.text}=${render(d.initializer.getStart(ast), d.initializer.end)}`);
+          }
+          edit(stmt.getStart(ast), stmt.end, () => assigns.length ? `${assigns.map(fn => fn()).join(',')};` : '');
+        }
+        if (extraNames.length) {
+          const last = first.declarationList.declarations[first.declarationList.declarations.length - 1];
+          edit(last.end, last.end, ',' + extraNames.join(','));
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  })(ast);
+  return render();
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   // Neutral resolution omits legacy package main fields. Prebundle supported
   // browser-compatible dependencies, then retain the official manifest/probe build.
@@ -348,12 +385,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const bundled = await readFile(resolve(stage, 'bundled/plugin.js'), 'utf8');
   // Use esbuild's syntax compression before and between sharing passes without changing exports or target.
   const compact = await transform(bundled, { loader: 'js', format: 'esm', target: 'esnext', minify: true, legalComments: 'none' });
-  const opsAndArrows = hoistPureLetBeforeVar(arrowFunctions(shareOperations(compact.code)));
+  const opsAndArrows = hoistPureLetBeforeVar(arrowFunctions(shareOperations(compact.code), { allowEscape: true }));
   const compactMid = await transform(opsAndArrows, { loader: 'js', format: 'esm', target: 'esnext', minify: true, legalComments: 'none' });
   // Local names stay unique through this step; the plugin CLI's own minify shortens them again.
   const inlined = await transform(inlineHelpers(uniqueLocals(compactMid.code)),
     { loader: 'js', format: 'esm', target: 'esnext', minifySyntax: true, minifyWhitespace: true, legalComments: 'none' });
-  const shared = shareLiterals(localsAsParameters(inlined.code), { registry: true });
+  const shared = shareLiterals(outlineMethodCalls(mergeBlockLets(localsAsParameters(inlined.code))), { registry: true });
   const runtime = shareGlobals(shared);
   await writeFile(resolve(stage, 'src/plugin.ts'), '// @ts-nocheck -- generated dependency bundle; source is checked separately\n' + runtime);
   for (const file of ['emdash-plugin.jsonc', 'package.json']) {

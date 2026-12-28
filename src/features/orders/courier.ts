@@ -18,7 +18,9 @@ export const COURIER_OUTBOX_ROUTE = "courier/outbox";
 /** News is given once it is a minute old, so one saved a moment later under an earlier time is never passed by. */
 const SETTLED_MS = 60_000;
 /** Each topic's indexed key, `<time> <id>`: the bookmark is the last key given. */
-const KEYS: Record<string, "shippedKey" | "paidKey" | "refundedKey" | "leftKey"> = { "order.shipped": "shippedKey", "order.paid": "paidKey", "order.refunded": "refundedKey", "cart.left": "leftKey" };
+const KEYS: Record<string, "shippedKey" | "trackKey" | "paidKey" | "refundedKey" | "leftKey"> = {
+  "order.shipped": "shippedKey", "order.tracking_updated": "trackKey", "order.paid": "paidKey", "order.refunded": "refundedKey", "cart.left": "leftKey",
+};
 
 export interface CourierOutboxItem<T> {
   id: string;
@@ -37,6 +39,20 @@ export interface CourierOrderShippedData {
   number: number | null;
   test: boolean;
   shippedAt: string;
+  email: string | null;
+  name: string | null;
+  carrier: string | null;
+  tracking: string | null;
+  lines: CourierOrderShippedLine[];
+  moreLines?: number;
+}
+
+export interface CourierOrderTrackingUpdatedData {
+  orderId: string;
+  number: number | null;
+  test: boolean;
+  seq: number;
+  updatedAt: string;
   email: string | null;
   name: string | null;
   carrier: string | null;
@@ -166,12 +182,13 @@ const orderBase = (record: OrderRecord) => {
 const prodId = (order: OrderRecord["paidOrder"], id: string) =>
   order.variantSelections?.find(v => v.catalogItemId === id)?.productId ?? id;
 
-function shipped(record: OrderRecord): CourierOutboxItem<CourierOrderShippedData> {
-  const { order, base } = orderBase(record), at = record.completed!.at;
-  return fit({ id: `${order.orderId}:shipped`, at, data: {
-    ...base, shippedAt: at, carrier: record.completed!.carrier ?? null, tracking: record.completed!.tracking ?? null,
+function shipment(record: OrderRecord, tracking = false): CourierOutboxItem<CourierOrderShippedData | CourierOrderTrackingUpdatedData> {
+  const { order, base } = orderBase(record), done = record.completed!, at = done.at;
+  return fit({ id: `${order.orderId}:${tracking ? `tracking:${record.trackSeq!}` : "shipped"}`, at, data: {
+    ...base, ...(tracking ? { seq: record.trackSeq!, updatedAt: at } : { shippedAt: at }),
+    carrier: done.carrier ?? null, tracking: done.tracking ?? null,
     lines: order.lines.map(l => ({ productId: prodId(order, l.catalogItemId), productName: cut(l.name), quantity: l.quantity })),
-  } as CourierOrderShippedData });
+  } as CourierOrderShippedData | CourierOrderTrackingUpdatedData });
 }
 
 function paid(record: OrderRecord, skus: ReadonlyMap<string, string | null>): CourierOutboxItem<CourierOrderPaidData> {
@@ -213,7 +230,7 @@ export async function courierOutbox(route: { input: unknown; user?: unknown }, c
   const input = route.input as Record<string, unknown> | null;
   if (input?.courier !== 1 || input.op !== "since") refuseRoute("BAD_COURIER_REQUEST", "This is not a courier request.", 400);
   const topic = input.topic as string, key = Object.hasOwn(KEYS, topic) ? KEYS[topic] : undefined;
-  if (!key) refuseRoute("UNKNOWN_TOPIC", "Commerce sends order.shipped, order.paid, order.refunded and cart.left.", 404);
+  if (!key) refuseRoute("UNKNOWN_TOPIC", `Commerce sends ${Object.keys(KEYS).join(", ")}.`, 404);
   const after = typeof input.after === "string" ? input.after : null;
   const limit = Number.isInteger(input.limit) ? Math.min(Math.max(input.limit as number, 1), 100) : 50;
   const query = { where: { [key]: { gt: after ?? "", lt: new Date(Date.now() - SETTLED_MS).toISOString() } }, orderBy: { [key]: "asc" }, limit };
@@ -225,6 +242,6 @@ export async function courierOutbox(route: { input: unknown; user?: unknown }, c
     const skus = await loadLineSkus(ctx, skuIds);
     return { courier: 1, items: selected.map(({ data }) => paid(data, skus)), next: selected.at(-1)?.data.paidKey ?? after, more: page.hasMore || deferred };
   }
-  const items = page.items.map(({ id, data }) => key === "leftKey" ? left(id, data) : key === "refundedKey" ? refunded(data) : shipped(data));
+  const items = page.items.map(({ id, data }) => key === "leftKey" ? left(id, data) : key === "refundedKey" ? refunded(data) : shipment(data, key === "trackKey"));
   return { courier: 1, items, next: page.items.at(-1)?.data[key] ?? after, more: page.hasMore };
 }

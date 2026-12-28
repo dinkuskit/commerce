@@ -150,15 +150,11 @@ async function rememberCatalogReads(ctx: PluginContext, rows: Array<{ id: string
   const items = rows.map((row) => row.data as CatalogStorageRecord)
     .filter((item): item is CatalogItemRecord => item.recordKind === "catalog-item" && !offShop(item));
   const members = items.flatMap((item) => item.variantProduct?.members.map(catalogItemIdOf) ?? []);
-  const ids = [...items.map((item) => item.itemId), ...members];
-  await Promise.all([
-    reads.prefetch("catalog_items", members),
-    reads.prefetch("catalog_prices", ids),
-    reads.prefetch("catalog_manual_availability", ids),
-    reads.prefetch("catalog_backorder_policies", ids),
-    reads.prefetch("catalog_media", items.map((item) => item.itemId)),
-    reads.prefetch(PRODUCT_FEED_ELIGIBILITY_SANDBOX_COLLECTION, items.map((item) => item.itemId)),
-  ]);
+  const itemIds = items.map(item => item.itemId), ids = [...itemIds, ...members];
+  await Promise.all(([
+    ["catalog_items", members], ["catalog_prices", ids], ["catalog_manual_availability", ids],
+    ["catalog_backorder_policies", ids], ["catalog_media", itemIds], [PRODUCT_FEED_ELIGIBILITY_SANDBOX_COLLECTION, itemIds],
+  ] as const).map(([col, list]) => reads.prefetch(col, list)));
   const c = reads.storage as typeof ctx.storage;
   return {
     c,

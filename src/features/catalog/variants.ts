@@ -85,20 +85,19 @@ function valid(raw: unknown, productId: string): CatalogVariantProduct {
       values.add(v.valueId);
     }
   }
-  const members = new Set<string>(), combinations = new Set<string>();
+  const members = new Set<string>(), combinations = new Set<string>(), seenIn = (s: Set<string>, v: string, m: string) => { if (s.has(v)) badStore(m); s.add(v); };
   for (const m of p.members) {
-    if (!m || !ID.test(m.catalogItemId) || members.has(m.catalogItemId) || !Array.isArray(m.selections) || m.fulfillment !== "physical" && m.fulfillment !== "digital")
+    if (!m || !ID.test(m.catalogItemId) || !Array.isArray(m.selections) || m.fulfillment !== "physical" && m.fulfillment !== "digital")
       badStore("stored variant members are invalid");
-    members.add(m.catalogItemId);
+    seenIn(members, m.catalogItemId, "stored variant members are invalid");
     const selected = new Set<string>();
     for (const s of m.selections) {
       const o = p.options.find(x => x.optionId === s.optionId);
-      if (!o || selected.has(s.optionId) || !hasValue(o, s.valueId)) badStore("variant selection is invalid");
-      selected.add(s.optionId);
+      if (!o || !hasValue(o, s.valueId)) badStore("variant selection is invalid");
+      seenIn(selected, s.optionId, "variant selection is invalid");
     }
-    const k = key(m.selections);
-    if (selected.size !== p.options.length || combinations.has(k)) badStore("duplicate variant combination");
-    combinations.add(k);
+    if (selected.size !== p.options.length) badStore("duplicate variant combination");
+    seenIn(combinations, key(m.selections), "duplicate variant combination");
   }
   if (p.defaultMemberId !== productId || !members.has(productId)) badStore("variant default member is invalid");
   return p;
@@ -365,11 +364,9 @@ export async function addCatalogVariantOption(
 export async function updateCatalogVariantLabels(storage: CatalogVariantStorage, raw: UpdateCatalogVariantLabelsInput) {
   checkVariantInput(raw);
   const productId = id(raw.productId, "productId");
-  if (!nonNegInt(raw.expectedRevision) ||
-      (raw.values !== undefined && !Array.isArray(raw.values)) ||
-      (raw.options !== undefined && !Array.isArray(raw.options)) ||
-      (raw.members !== undefined && !Array.isArray(raw.members)) ||
-      (raw.values === undefined && raw.options === undefined && raw.optionLabel === undefined && raw.members === undefined))
+  const validOpt = (list: unknown) => list === undefined || Array.isArray(list);
+  if (!nonNegInt(raw.expectedRevision) || ![raw.values, raw.options, raw.members].every(validOpt) ||
+      [raw.values, raw.options, raw.optionLabel, raw.members].every(v => v === undefined))
     badIn("invalid variant label update");
   const { parent, p } = await loadVariantParent(storage, productId);
   checkRevision(raw, () => p.revision);

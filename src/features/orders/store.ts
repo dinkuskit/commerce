@@ -9,6 +9,41 @@ import { PAID_ORDER_SCHEMA, type OrderFinance, type PaidOrder, type PaidOrderRec
 export const ORDERS_COLLECTION = "orders";
 export const ORDER_NUMBERS_COLLECTION = "order_numbers";
 export const FIRST_ORDER_NUMBER = 1001;
+export const MAX_TRACKING_UPDATES = 5;
+const TRACKING_SETTLED_MS = 60_000;
+
+export interface TrackingPair {
+  carrier: string;
+  tracking: string;
+}
+
+const nfkc = (v: string | null | undefined) => typeof v === "string" ? v.normalize("NFKC") : "";
+export const normalizeCarrier = (value: string | null | undefined): string => nfkc(value).trim().replace(/\s+/g, " ").toLowerCase();
+export const normalizeTracking = (value: string | null | undefined): string => nfkc(value).replace(/\s+/g, "").toUpperCase();
+
+export const normalizeTrackingPair = (carrier?: string | null, tracking?: string | null): TrackingPair =>
+  ({ carrier: normalizeCarrier(carrier), tracking: normalizeTracking(tracking) });
+
+export function isMaterialTrackingChange(
+  carrier: string | null | undefined,
+  tracking: string | null | undefined,
+  notified: TrackingPair | null | undefined,
+  notifiedConfirmed?: boolean,
+): boolean {
+  const next = normalizeTrackingPair(carrier, tracking);
+  return next.tracking !== "" && (notifiedConfirmed === false || !notified || next.carrier !== notified.carrier || next.tracking !== notified.tracking);
+}
+
+/** Lazy backfill for pre-upgrade completed orders on first new-code write (zero retroactive minting). */
+export function backfillNotified(record: OrderRecord): OrderRecord {
+  if (!record.completed || record.notified !== undefined) return record;
+  return {
+    ...record,
+    notified: normalizeTrackingPair(record.completed.carrier, record.completed.tracking),
+    notifiedConfirmed: true,
+    trackSeq: record.trackSeq ?? 0,
+  };
+}
 
 /** Orders' own record. Later order facts sit beside the copy, never inside it. */
 export interface OrderRecord {
@@ -25,6 +60,16 @@ export interface OrderRecord {
   completed?: OrderCompletion;
   /** `<completed.at> <orderId>` while Completed, set by this version on: the indexed order of the courier's `order.shipped` news. */
   shippedKey?: string;
+  /** `<completed.at> <orderId>` when a material re-completion tracking update should be announced via `order.tracking_updated`. */
+  trackKey?: string;
+  /** Monotonic count of minted tracking-update sequences (0..5); never decreases on reopen. */
+  trackSeq?: number;
+  /** Normalized carrier/tracking pair last announced to the customer (`undefined` before first completion). */
+  notified?: TrackingPair | null;
+  /** Set `false` when reopen withdraws an unconfirmed `trackKey`, forcing the next non-empty completion to mint. */
+  notifiedConfirmed?: boolean;
+  /** Set once the initial completion has settled so a later opt-out completion reopened within 60s never resets `notified`. */
+  settledOnce?: boolean;
   /** What Checkout last said of the order's money. Absent until a payment operation is recorded through the host seam. */
   finance?: OrderFinance;
   /** `<time> <orderId>`, moved each time more money goes back: the indexed order of the courier's `order.refunded` news. */
@@ -118,7 +163,8 @@ export async function numberOrders(collection: Pick<OrdersCollection, "getVersio
   for (const record of kept.filter(r => r.number === undefined).sort((a, b) => key(a) < key(b) ? -1 : 1)) {
     const current = await collection.getVersioned(record.paidOrder.orderId);
     if (!current || current.value.number !== undefined) continue;
-    const update = { ...current.value, emailKey: emailKeyOf(current.value.paidOrder), number: await takeOrderNumber(numbers) };
+    const base = backfillNotified(current.value);
+    const update = { ...base, emailKey: emailKeyOf(base.paidOrder), number: await takeOrderNumber(numbers) };
     if ((await collection.compareAndSet(record.paidOrder.orderId, current.revision, update)).applied) numbered++;
   }
   return numbered;
@@ -131,8 +177,9 @@ export const stopped = ({ completed, finance }: OrderRecord) => !completed && /^
 
 /** The order with the newest word on its money: news when more went back and not when none did after all, out of Ship's line while stopped, and in it again after. */
 function withFinance(record: OrderRecord, finance: OrderFinance, at: string): OrderRecord {
-  const next = { ...record, finance, refundedKey: finance.refunded > (record.finance?.refunded ?? 0) ? `${at} ${record.paidOrder.orderId}` : finance.refunded ? record.refundedKey : undefined };
-  return stopped(next) || stopped(record) ? { ...next, shipKey: shipKeyOf(next, at) } : next;
+  const base = backfillNotified(record);
+  const next = { ...base, finance, refundedKey: finance.refunded > (base.finance?.refunded ?? 0) ? `${at} ${base.paidOrder.orderId}` : finance.refunded ? base.refundedKey : undefined };
+  return stopped(next) || stopped(base) ? { ...next, shipKey: shipKeyOf(next, at) } : next;
 }
 
 /** The order's place in line for Ship from `at`, or `""` when it has no delivery address, is stopped, or an older release pinned it away from Ship. */
@@ -191,17 +238,34 @@ export function completeOrder(
   return change(collection, orderId, revision, record => {
     if (record.completed) return "outdated";
     const values = isRecord(raw) ? raw : {};
+    if (values.notifyCustomer !== undefined && !bool(values.notifyCustomer)) return "invalid";
     const carrier = note(values.carrier), tracking = note(values.tracking);
     if (carrier === null || tracking === null) return "invalid";
-    return { ...record, shippedKey: `${at} ${orderId}`, completed: { at, ...(carrier && { carrier }), ...(tracking && { tracking }) } };
+    const { trackKey: _tk, ...rest } = record, key = `${at} ${orderId}`, norm = normalizeTrackingPair(carrier, tracking);
+    const base: OrderRecord = { ...rest, shippedKey: key, completed: { at, ...carrier && { carrier }, ...tracking && { tracking } } };
+    if (record.notified === undefined) return { ...base, notified: norm, notifiedConfirmed: true, trackSeq: 0 };
+    const seq = record.trackSeq ?? 0;
+    return values.notifyCustomer !== false && seq < MAX_TRACKING_UPDATES &&
+      isMaterialTrackingChange(carrier, tracking, record.notified, record.notifiedConfirmed)
+      ? { ...base, trackKey: key, trackSeq: seq + 1, notified: norm, notifiedConfirmed: true }
+      : base;
   }, most);
 }
 
 /** The owner moves a Completed order back to Processing; its carrier, tracking and completion time are cleared. */
 export function reopenOrder(
-  collection: Pick<OrdersCollection, "getVersioned" | "compareAndSet">, orderId: string, revision: number,
+  collection: Pick<OrdersCollection, "getVersioned" | "compareAndSet">, orderId: string, revision: number, nowMs = Date.now(),
 ): Promise<OwnerChange> {
-  return change(collection, orderId, revision, ({ completed, shippedKey, ...record }) => completed ? record : "outdated");
+  return change(collection, orderId, revision, record => {
+    if (!record.completed) return "outdated";
+    const { completed, shippedKey: _sk, trackKey, ...rest } = backfillNotified(record);
+    const seq = rest.trackSeq ?? 0, completedMs = Date.parse(completed!.at);
+    if (!record.settledOnce && seq === 0 && !trackKey && !Number.isNaN(completedMs) && completedMs > nowMs - TRACKING_SETTLED_MS) {
+      const { notified: _n, notifiedConfirmed: _nc, ...fresh } = rest;
+      return fresh;
+    }
+    return { ...rest, settledOnce: true, ...trackKey && { notifiedConfirmed: false } };
+  });
 }
 
 export function orderContact(order: PaidOrder) {
@@ -235,14 +299,19 @@ export function orderFacts(record: OrderRecord) {
   };
 }
 
+const str = (v: unknown) => typeof v === "string";
+const bool = (v: unknown) => typeof v === "boolean";
 const count = (v: unknown, min: number) => v === undefined || (Number.isSafeInteger(v) && (v as number) >= min);
 const completion = (v: unknown) => isRecord(v) && text(v.at) && optional(v.carrier, c => note(c) === c) && optional(v.tracking, t => note(t) === t);
+const trackingPair = (v: unknown) => v === null || (isRecord(v) && str(v.carrier) && str(v.tracking));
 
 export function checkOrder(item: { id: string; data: OrderRecord }): OrderRecord {
   const record = item.data;
   const order = admit(record?.paidOrder, true);
   if (order.orderId !== item.id || !count(record.number, FIRST_ORDER_NUMBER) || !count(record.revision, 1) ||
-      !optional(record.completed, completion) || !optional(record.emailKey, v => typeof v === "string")) throw new Error("Invalid order");
+      !count(record.trackSeq, 0) || !optional(record.completed, completion) || !optional(record.notified, trackingPair) ||
+      [record.emailKey, record.trackKey].some(v => !optional(v, str)) ||
+      [record.notifiedConfirmed, record.settledOnce].some(v => !optional(v, bool))) throw new Error("Invalid order");
   if (record.delivery !== undefined) normalizeCheckoutDelivery(record.delivery);
   return record;
 }
