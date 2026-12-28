@@ -47,7 +47,7 @@ const MESSAGE_BY_CODE: Record<GuestCheckoutErrorCode, string> = {
 
 export function checkoutConflict(code: GuestCheckoutErrorCode, attemptId: string | null, cartVersion: string | null, earliestVerificationAt?: number): never {
   const retryGuidance = code === "ALREADY_PAID" ? "order" : code === "CHECKOUT_FROZEN" ? "cancel" : code === "COUPON_WINDOW_TOO_SHORT" ? "coupon" : code === "ATTEMPT_MISMATCH" ? "reload" : "wait";
-  throw new GuestCheckoutError(code, undefined, { attemptId, cartVersion, retryGuidance, ...earliestVerificationAt !== undefined && { earliestVerificationAt } });
+  throw new GuestCheckoutError(code, undefined, undefined, { attemptId, cartVersion, retryGuidance, ...earliestVerificationAt !== undefined && { earliestVerificationAt } });
 }
 
 export class GuestCheckoutError extends Error {
@@ -55,7 +55,7 @@ export class GuestCheckoutError extends Error {
   readonly status: number;
   readonly detail?: GuestCheckoutErrorDetail;
 
-  constructor(code: GuestCheckoutErrorCode, message = MESSAGE_BY_CODE[code], detail?: GuestCheckoutErrorDetail, options?: ErrorOptions) {
+  constructor(code: GuestCheckoutErrorCode, message = MESSAGE_BY_CODE[code], options?: ErrorOptions, detail?: GuestCheckoutErrorDetail) {
     super(message, options);
     this.name = "GuestCheckoutError";
     this.code = code;
@@ -64,8 +64,8 @@ export class GuestCheckoutError extends Error {
   }
 }
 
-export function failGuestCheckout(code: GuestCheckoutErrorCode, message?: string, detail?: GuestCheckoutErrorDetail): never {
-  throw new GuestCheckoutError(code, message, detail);
+export function failGuestCheckout(code: GuestCheckoutErrorCode, message?: string, options?: ErrorOptions, detail?: GuestCheckoutErrorDetail): never {
+  throw new GuestCheckoutError(code, message, options, detail);
 }
 
 export function checkoutUnavailable(): never {

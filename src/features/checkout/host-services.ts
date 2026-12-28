@@ -1,5 +1,6 @@
 import type { PluginContext } from "emdash";
 import { wholeEpochSeconds } from "../../shared/clock.js";
+import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { canonical, hasText, isRecord, sortedKeys } from "../../shared/record.js";
 import { refuseRoute } from "../../shared/refuse.js";
 import { executionOf } from "./guest.js";
@@ -142,7 +143,7 @@ export async function attachCheckoutSession(runtime: GuestCheckoutRuntime, input
       } else {
         denyIf(phase !== "releasing" || cp === "stock" && next.pinnedHolds?.couponRef && !next.released?.coupon);
         next.released = { ...next.released, [cp as "coupon" | "stock"]: true };
-        if (!pendingExternalReleases(next).length) {
+        if (!pendingExternalReleases(next).length && (REGISTRY_BUILD || !next.stock)) {
           if (paidOf(stored.record)) return { orderId: oid, phase, redirectUrl: null, pendingReleases: [] };
           next.phase = "released"; next.endedAt = now();
         }
@@ -150,6 +151,11 @@ export async function attachCheckoutSession(runtime: GuestCheckoutRuntime, input
       if (!await store.compareAndSet(cartId, stored.version, {
         ...stored.record, ...endedRemind(stored.record, next), attempts: stored.record.attempts.map(a => a.attemptId === attemptId ? next : a),
       })) continue;
+      if (!REGISTRY_BUILD && (isCp || isAb) && next.phase === "releasing" && next.stock && !pendingExternalReleases(next).length) {
+        const execution = executionOf({ ...runtime, pricing: { paymentPricingSchema: CHECKOUT_PRICING_SCHEMA, resolveShippingConfiguration: async () => null },
+          host: { ...runtime.host, paymentBindingRef: attempt.payment.bindingRef, paymentMode: attempt.paymentMode, resolvePayments: async () => port({ outcome: "unknown" }) } });
+        return reply(await reconcileCheckout(execution, cartId, attemptId));
+      }
       return reply(next, isHold ? { held: true, earliestVerificationAt: next.holdUntil ?? null } : isInf ? { inFlight: true } : undefined);
     }
     const answer = port(open ? { outcome, attemptId, total, session: session as unknown as PaymentSession } : { outcome: "not-created", attemptId });

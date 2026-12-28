@@ -4,7 +4,13 @@ import { createHmac, randomBytes } from 'node:crypto';
 
 import plugin from '../../../dist/sandbox/plugin.mjs';
 import manifest from '../../../dist/sandbox/manifest.json' with { type: 'json' };
-import { COMMERCE_REGISTRY_RUNTIME_ID, FINANCIAL_EVENT_PURPOSE } from '../../../dist/features/checkout/index.js';
+import {
+  attachCheckoutSession,
+  COMMERCE_REGISTRY_RUNTIME_ID,
+  createCheckoutPaymentAssociationPort,
+  FINANCIAL_EVENT_PURPOSE,
+  GuestCheckoutError,
+} from '../../../dist/features/checkout/index.js';
 import { remindCarts } from '../../../dist/features/checkout/remind.js';
 import { ordersMemory } from '../../helpers/orders-memory.mjs';
 import { syntheticDelivery } from './fixture.mjs';
@@ -780,4 +786,82 @@ test('D11 & D12: concurrent bound starts enforce idempotency inside CAS loop and
   }, { key: key2 });
   assert.equal(stMug.ok, true, `reviewToken mismatch: ${JSON.stringify(stMug)}`);
   assert.equal(stMug.checkout.frozenTotal.minor, '4500');
+});
+
+test('library compatibility: GuestCheckoutError keeps ErrorOptions third and release-checkpoint confirms managed Inventory release', async () => {
+  // 1. Exported GuestCheckoutError constructor forwards its 3rd argument as ErrorOptions (cause)
+  const cause = new Error('root failure');
+  const err = new GuestCheckoutError('UNAVAILABLE', 'Checkout failed', { cause });
+  assert.equal(err.code, 'UNAVAILABLE');
+  assert.equal(err.message, 'Checkout failed');
+  assert.equal(err.cause, cause);
+  assert.equal(err.detail, undefined);
+
+  // 2. Managed-stock attempt with pinnedHolds.couponRef waits for Inventory release before marking released
+  const carts = ordersMemory();
+  const assocs = ordersMemory();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const stock = {
+    operationId: 'att-managed-1',
+    binding: { providerRef: 'inv-1', poolId: 'pool-1', defaultFulfillmentLocationId: 'loc-1' },
+    requirements: [{ skuId: 'sku-hat', quantity: 1, allowBackorders: false }],
+  };
+  await carts.compareAndSet('cart-managed-1', null, {
+    cart: { lines: [{ catalogItemId: 'hat', quantity: 1 }] },
+    cartExpires: String(nowSec + 86_400),
+    attempts: [{
+      attemptId: 'att-managed-1',
+      cart: [{ catalogItemId: 'hat', quantity: 1 }],
+      payment: {
+        attemptId: 'att-managed-1',
+        bindingRef: 'stripe:test:acct_1:store_1',
+        lines: [{ catalogItemId: 'hat', name: 'Hat', quantity: 1, unitPrice: usd('2500') }],
+        total: usd('2500'),
+        paymentWindow: { minSeconds: 1800, maxSeconds: 1860 },
+        paymentMethods: ['card'],
+      },
+      stock,
+      pinnedHolds: { couponRef: 'cpn_managed_1' },
+      phase: 'releasing',
+      paymentReleaseReason: 'cancelled-unpaid',
+      op: { key: 'c_managed_1', generation: 1, leaseAt: nowSec },
+    }],
+  });
+  await assocs.compareAndSet('att-managed-1', null, {
+    recordKind: 'checkout-payment-association',
+    attemptId: 'att-managed-1',
+    cartId: 'cart-managed-1',
+    bindingRef: 'stripe:test:acct_1:store_1',
+  });
+
+  let releaseCalls = 0;
+  let releaseAnswer = 'unknown';
+  const runtime = {
+    carts,
+    paymentAssociations: createCheckoutPaymentAssociationPort(assocs),
+    capabilities: ordersMemory(),
+    catalog: {},
+    host: {
+      resolveInventory: async () => ({
+        reserve: async () => 'reserved',
+        release: async () => { releaseCalls += 1; return releaseAnswer; },
+      }),
+    },
+  };
+
+  // First checkpoint releases coupon, attempts Inventory release (returns 'unknown') -> MUST stay 'releasing'
+  const r1 = await attachCheckoutSession(runtime, {
+    orderId: 'order:att-managed-1', lockVersion: 1, outcome: 'release-checkpoint', checkpoint: 'coupon', generation: 1,
+  });
+  assert.equal(releaseCalls, 1);
+  assert.equal(r1.phase, 'releasing');
+  assert.deepEqual(r1.pendingReleases, []);
+
+  // Once Inventory confirms 'released', repeating the idempotent checkpoint finishes transition to 'released'
+  releaseAnswer = 'released';
+  const r2 = await attachCheckoutSession(runtime, {
+    orderId: 'order:att-managed-1', lockVersion: 1, outcome: 'release-checkpoint', checkpoint: 'coupon', generation: 1,
+  });
+  assert.equal(releaseCalls, 2);
+  assert.equal(r2.phase, 'released');
 });
