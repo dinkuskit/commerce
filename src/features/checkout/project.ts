@@ -53,7 +53,7 @@ export function projectGuestCheckout(attempt: CheckoutAttempt | undefined, now?:
   const uCode: GuestCheckoutErrorCode | null = paid || lp === "released" || payable ? null
     : attempt.inFlight ? "PAYMENT_IN_FLIGHT" : p === "cancelling" ? "CANCEL_IN_PROGRESS"
       : !REGISTRY_BUILD && p === "reserving" && attempt.stock ? "INVENTORY_UNAVAILABLE" : p === "paying" ? "PAYMENTS_UNAVAILABLE" : "UNAVAILABLE";
-  const canContinue = payable && !expired, canCancel = isOpen && Boolean(ctx?.canSupersede) && !held;
+  const canContinue = payable && !expired && !attempt.hold, canCancel = isOpen && Boolean(ctx?.canSupersede) && !held;
   const permittedActions: readonly CheckoutPermittedAction[] = paid ? ["view_order"]
     : lp === "released" ? base.permittedActions
       : canContinue || canCancel ? [...canContinue ? ["continue_payment" as const] : [], ...canCancel ? ["cancel_checkout" as const] : []]
@@ -63,7 +63,7 @@ export function projectGuestCheckout(attempt: CheckoutAttempt | undefined, now?:
     ...base, state: paid ? "paid" : lp === "released" ? "released-retry" : payable ? "pending" : "recoverable-failure",
     lifecyclePhase: lp, attemptId: attempt.attemptId, ...optOf(attempt), lines, total: frozenTotal, frozenTotal,
     liveEstimateTotal: paid ? null : base.liveEstimateTotal, permittedActions, ...priOf(attempt.payment),
-    redirectUrl: isOpen && !expired ? s?.redirectUrl ?? null : null, paymentExpiresAt: isOpen && s ? s.expiresAt : null,
+    redirectUrl: canContinue ? s?.redirectUrl ?? null : null, paymentExpiresAt: isOpen && s ? s.expiresAt : null,
     earliestVerificationAt: isOpen || lp === "cancelling" ? heldUntil ?? null : null,
     order: paid, retryAfter: lp === "released" ? attempt.attemptId : null,
     unavailable: uCode ? { code: uCode, message: guestCheckoutErrorMessage(uCode) } : null,

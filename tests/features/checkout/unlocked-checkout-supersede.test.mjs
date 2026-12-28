@@ -454,8 +454,18 @@ test('D6–D8: AcceptUI 0s cancel, FDSPendingReview held revert, and legacy Acce
 
   const afterHold = await s.call(CART, { readOnly: true }, { key });
   assert.equal(afterHold.checkout.lifecyclePhase, 'open');
-  assert.deepEqual(afterHold.checkout.permittedActions, ['continue_payment']);
+  assert.deepEqual(afterHold.checkout.permittedActions, ['view_status']);
+  assert.equal(afterHold.checkout.redirectUrl, null);
   assert.equal(afterHold.checkout.earliestVerificationAt, holdUntil);
+
+  // Bound Continue during explicit hold is refused with PAYMENT_HELD, matching permittedActions: ['view_status']
+  const contHeld = await s.call(DOOR, {
+    expectedAttemptId: started.checkout.attemptId, expectedCartVersion: afterHold.cart.version,
+    idempotencyKey: 'anet_cont_held', displayedTotal: '3000',
+  }, { key });
+  assert.equal(contHeld.ok, false);
+  assert.equal(contHeld.error.code, 'PAYMENT_HELD');
+  assert.equal(contHeld.error.earliestVerificationAt, holdUntil);
 
   const blocked = await s.call(CANCEL, {
     expectedAttemptId: started.checkout.attemptId, expectedCartVersion: afterHold.cart.version, idempotencyKey: 'anet_c_2',
@@ -480,6 +490,13 @@ test('D6–D8: AcceptUI 0s cancel, FDSPendingReview held revert, and legacy Acce
   const readLeg = await sLeg.call(CART, { readOnly: true }, { key: shLeg.key });
   assert.deepEqual(readLeg.checkout.permittedActions, ['continue_payment']);
   assert.equal(readLeg.checkout.earliestVerificationAt, expectedEarliest);
+  // Advertised continue_payment succeeds on the bound route for an open non-held legacy Accept Hosted session
+  const contLeg = await sLeg.call(DOOR, {
+    expectedAttemptId: stLeg.checkout.attemptId, expectedCartVersion: readLeg.cart.version,
+    idempotencyKey: 'anet_leg_cont_1', displayedTotal: '3000',
+  }, { key: shLeg.key });
+  assert.equal(contLeg.ok, true);
+  assert.equal(contLeg.checkout.redirectUrl, legSess.redirectUrl);
 
   const refusedEarly = await sLeg.call(CANCEL, {
     expectedAttemptId: stLeg.checkout.attemptId, expectedCartVersion: readLeg.cart.version, idempotencyKey: 'anet_leg_c1',
