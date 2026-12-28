@@ -51,8 +51,8 @@ async function store() {
   return {
     runtime, catalog, pages, prices: storage('catalog_prices'),
     /** A draft Products page whose panel picked a new product, as the page's first Save does. */
-    async page(sku) {
-      const created = await runtime.handleContentCreate('products', { data: { title: `${sku} mug` }, slug: sku.toLowerCase() });
+    async page(sku, title = `${sku} mug`) {
+      const created = await runtime.handleContentCreate('products', { data: { title }, slug: sku.toLowerCase() });
       assert.equal(created.success, true, JSON.stringify(created.error));
       const entryId = created.data.item.id;
       await createCatalogItem(catalog, { commandId: `create-${sku}`, name: sku, sku, fulfillment: 'physical' }, { createId: () => sku, collection: 'catalog_items', offSale: true });
@@ -112,6 +112,28 @@ test('EmDash\'s timer publishing the built Commerce sells only an Editor\'s sche
     assert.equal(await shop.sold('MIX'), false, 'an Author asking for another moment at once hides nothing');
     console.log('scheduled-sale proof', JSON.stringify(Object.fromEntries(await Promise.all(['EDIT', 'AUTH', 'BOTH', 'FORW', 'BACK', 'MIX']
       .map(async (sku) => [sku, { pageId: (await shop.catalog.get(sku)).pageId ?? null, offSale: (await shop.catalog.get(sku)).offSale ?? false }])))));
+  } finally {
+    await shop.stop();
+  }
+});
+
+test('a scheduled launch fits the published title to the product name without shortening the page title', async () => {
+  const shop = await store();
+  try {
+    // Normalizing the ligature expands it to three letters. Fold spaces before taking the product name.
+    const title = '  O\uFB03ce   notebook\t' + 'a'.repeat(160);
+    const page = await shop.page('BOOK', title);
+    const edge = await shop.page('EDGE', 'b'.repeat(159) + '📓');
+    const at = new Date(Date.now() + 1500).toISOString();
+    for (const id of [page, edge]) assert.equal((await shop.schedule(id, at, EDITOR)).success, true);
+    await new Promise(resolve => setTimeout(resolve, 1700));
+    assert.equal((await shop.runtime.publishScheduled()).length, 2);
+    // Let EmDash's deferred afterPublish hooks finish their SQLite writes before reading the products.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await shop.runtime.handleContentGet('products', page)).data.item.data.title, title);
+    assert.equal(await shop.sold('BOOK'), true);
+    assert.equal((await shop.catalog.get('BOOK')).name, 'Office notebook ' + 'a'.repeat(144));
+    assert.equal((await shop.catalog.get('EDGE')).name, 'b'.repeat(159), 'no half of a surrogate pair');
   } finally {
     await shop.stop();
   }

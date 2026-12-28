@@ -9,8 +9,8 @@ export function oneLine<T>(value: T): T {
   return (typeof value === "string" ? value.replace(/[\s\p{Cc}]+/gu, " ").trim() : value) as T;
 }
 
-/** One line of at most 200 UTF-16 units, cut without splitting a character. */
-export const cut = (text: string) => oneLine(text).slice(0, 200).replace(/[\ud800-\udbff]$/, "").trimEnd();
+/** One line bounded in UTF-16 units (200 by default), cut without splitting a character. */
+export const cut = (text: string, limit = 200) => oneLine(text).slice(0, limit).replace(/[\ud800-\udbff]$/, "").trimEnd();
 
 /**
  * A line's chosen options as the order page shows them, such as "Size: M · Colour: Red", or "" when it has

@@ -30,6 +30,7 @@ import {
 import { COURIER_OUTBOX_ROUTE, courierOutbox, FULFILLMENT_ROUTE, fulfillment, ORDER_LOOKUP_ROUTE, ORDER_NUMBERS_COLLECTION, ORDERS_API_ROUTE, ORDERS_COLLECTION, clearOldLookupGuesses, createPaidOrderReceiver, lookUpOrder, ordersApi, type OrderNumbers, type OrdersCollection } from "./features/orders/index.js";
 import { refuseRoute } from "./shared/refuse.js";
 
+import { cut } from "./shared/line-text.js";
 import { metered, RUN_CALLS } from "./shared/metered.js";
 
 const guestRequest = {
@@ -76,16 +77,24 @@ const moment = (at: unknown) => `@${Date.parse(String(at))}:`;
  * written or refused (the product changed, the page sells nothing, or another page sells it), which leaves a Draft for
  * a person's publish to settle. Any other failure keeps the record for the background check to try again.
  */
-async function sellScheduled(ctx: SaleContext, held: ScheduledSale) {
+async function sellScheduled(ctx: SaleContext, key?: string) {
+  // The publish hook names the sale; the background check retries one held sale per run.
+  const sales = schedules(ctx);
+  const held = key ? await sales.get(key) : (await sales.query({ where: { go: true }, limit: 1 })).items[0]?.data;
+  if (!held) return;
+  const { page, name } = held;
   try {
-    if ((await ctx.content?.get("products", held.page))?.status === "published") await setProductPageOnSale(shelf(ctx),
-      { entryId: held.page, catalogItemId: held.item, onSale: true, ...(held.name ? { name: held.name } : {}) }, { revision: held.fence! });
+    // The timer bypasses the starter's publish check. Fit the title to the product name here,
+    // including on retry of a title held by an older build. Normalize before cutting: NFKC can expand text.
+    if ((await ctx.content?.get("products", page))?.status === "published") await setProductPageOnSale(shelf(ctx),
+      { entryId: page, catalogItemId: held.item, onSale: true, name: name && typeof name === "string" ? cut(name.normalize("NFKC"), 160) : name || undefined },
+      { revision: held.fence! });
   } catch (error) {
     const code = (error as { code?: unknown })?.code;
-    ctx.log.warn("Scheduled product page not put on sale", { pageId: held.page, code });
+    ctx.log.warn("Scheduled product page not put on sale", { pageId: page, code });
     if (!["CATALOG_ITEM_NOT_FOUND", "PRODUCT_PAGE_CONFLICT", "INVALID_INPUT", "COMMAND_CONFLICT"].includes(code as string)) return;
   }
-  await schedules(ctx).delete(held.page + ":go");
+  await sales.delete(page + ":go");
 }
 
 type PrivateRoute = Extract<NonNullable<SandboxedPlugin["routes"]>[string], { handler: unknown }>;
@@ -114,11 +123,6 @@ async function finishDeletes(ctx: SaleContext) {
   }
 }
 
-/** Tries again one sale EmDash's timer published and Commerce could not save, each run, so a run stays small. */
-async function retryScheduledSales(ctx: SaleContext) {
-  for (const { data } of (await schedules(ctx).query({ where: { go: true }, limit: 1 })).items) await sellScheduled(ctx, data);
-}
-
 const plugin: SandboxedPlugin = {
   hooks: {
     // EmDash's own timer publishes a scheduled product page with nobody signed in, so Commerce sells it here, only on a
@@ -141,8 +145,7 @@ const plugin: SandboxedPlugin = {
       else await schedules(ctx).delete(page + ":go");
     },
     "content:afterPublish": async ({ collection, content }, ctx) => {
-      const held = collection === "products" ? await schedules(ctx).get(content.id + ":go") : null;
-      if (held) await sellScheduled(ctx, held);
+      if (collection === "products") await sellScheduled(ctx, content.id + ":go");
     },
     // A queued cart email is checked again at send time: stopped, paid, empty, or unreadable
     // (cart-email-stop-at-send-20261123, commerce-abandoned-cart-email-20261122). Throwing, not returning false,
@@ -162,7 +165,7 @@ const plugin: SandboxedPlugin = {
         if (event.name !== COMMERCE_CHECKOUT_WAKES_TASK) return;
         const ctx = metered(full);
         await installedCheckout.drain(ctx).catch(() => {});
-        await retryScheduledSales(ctx).catch(() => {});
+        await sellScheduled(ctx).catch(() => {});
         // Two products deleted with their page take nearly a whole run, so this comes before what can be done in parts.
         await finishDeletes(ctx).catch(() => {});
         await installedCheckout.cron(event, ctx);
