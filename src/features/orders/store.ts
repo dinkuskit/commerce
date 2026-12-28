@@ -17,7 +17,7 @@ export interface TrackingPair {
   tracking: string;
 }
 
-const nfkc = (v: string | null | undefined) => typeof v === "string" ? v.normalize("NFKC") : "";
+const nfkc = (v: string | null | undefined) => str(v) ? v.normalize("NFKC") : "";
 export const normalizeCarrier = (value: string | null | undefined): string => nfkc(value).trim().replace(/\s+/g, " ").toLowerCase();
 export const normalizeTracking = (value: string | null | undefined): string => nfkc(value).replace(/\s+/g, "").toUpperCase();
 
@@ -96,27 +96,27 @@ export interface OrderCompletion {
 export type OrdersCollection = Pick<StorageCollection<OrderRecord>, "get" | "getVersioned" | "compareAndSet" | "query" | "count">;
 export type OrderNumbers = Pick<StorageCollection<{ next: number }>, "getVersioned" | "compareAndSet">;
 
-const text = (v: unknown): v is string => typeof v === "string" && !!v && v.length <= 1024;
+const text = (v: unknown): v is string => str(v) && !!v && v.length <= 1024;
 const money = (v: unknown) => { try { normalizeMoney(v); return true; } catch { return false; } };
 const optional = (v: unknown, check: (v: unknown) => boolean) => v === undefined || check(v);
 const textList = (v: unknown) => Array.isArray(v) && v.every(text);
 const line = (v: unknown) => isRecord(v) && text(v.catalogItemId) && text(v.name) && Number.isSafeInteger(v.quantity) && (v.quantity as number) > 0 && money(v.unitPrice);
-const pricing = (v: unknown) => isRecord(v) && money(v.merchandiseSubtotal) && money(v.couponDiscount) && money(v.netMerchandise) && money(v.finalTotal) && isRecord(v.shipping) && money(v.shipping.charge);
+const pricing = (v: unknown) => isRecord(v) && isRecord(v.shipping) && [v.merchandiseSubtotal, v.couponDiscount, v.netMerchandise, v.finalTotal, v.shipping.charge].every(money);
 /**
  * Everything Orders shows or packs from must be well formed before a copy is kept for good.
  * A copy already kept before the contact check keeps any object there; the detail shows "No address".
  */
 function admit(order: PaidOrder, kept = false): PaidOrder {
   const o = order as unknown;
-  if (!isRecord(o) || o.schema !== PAID_ORDER_SCHEMA || !text(o.orderId) || !text(o.receiptId) || !text(o.attemptId) ||
+  if (!isRecord(o) || o.schema !== PAID_ORDER_SCHEMA || [o.orderId, o.receiptId, o.attemptId].some(v => !text(v)) ||
       !Array.isArray(o.lines) || !o.lines.length || !o.lines.every(line) || !money(o.total) ||
-      !optional(o.paymentId, text) || !optional(o.paidAt, text) || !optional(o.mode, m => m === "test" || m === "live") || !optional(o.ticketIds, textList) ||
+      [o.paymentId, o.paidAt].some(v => !optional(v, text)) || !optional(o.mode, m => m === "test" || m === "live") || !optional(o.ticketIds, textList) ||
       !optional(o.attributes, isRecord) || !optional(o.pricing, pricing) || !optional(o.variantSelections, v => Array.isArray(v) && v.every(isRecord)) ||
       !optional(o.contactSnapshot, kept ? isRecord : isCheckoutContactSnapshot)) throw new Error("Invalid paid order");
   return order;
 }
 const same = (kept: OrderRecord | null, order: PaidOrder) => kept && canonical(kept.paidOrder) === canonical(order) ? "duplicate" : "conflict";
-const emailKeyOf = (order: PaidOrder) => { const raw = orderContact(order)?.email; return typeof raw === "string" ? raw.trim().toLowerCase() : ""; };
+const emailKeyOf = (order: PaidOrder) => { const raw = orderContact(order)?.email; return str(raw) ? raw.trim().toLowerCase() : ""; };
 
 /** Orders' receiving side of the Checkout to Orders handoff. The first copy is kept for good. */
 export function createPaidOrderReceiver(collection: Pick<OrdersCollection, "get" | "getVersioned" | "compareAndSet">, numbers?: OrderNumbers): PaidOrderReceiver {
@@ -243,28 +243,38 @@ export function completeOrder(
     if (carrier === null || tracking === null) return "invalid";
     const { trackKey: _tk, ...rest } = record, key = `${at} ${orderId}`, norm = normalizeTrackingPair(carrier, tracking);
     const base: OrderRecord = { ...rest, shippedKey: key, completed: { at, ...carrier && { carrier }, ...tracking && { tracking } } };
-    if (record.notified === undefined) return { ...base, notified: norm, notifiedConfirmed: true, trackSeq: 0 };
-    const seq = record.trackSeq ?? 0;
-    return values.notifyCustomer !== false && seq < MAX_TRACKING_UPDATES &&
-      isMaterialTrackingChange(carrier, tracking, record.notified, record.notifiedConfirmed)
-      ? { ...base, trackKey: key, trackSeq: seq + 1, notified: norm, notifiedConfirmed: true }
-      : base;
+  if (record.notified === undefined) return { ...base, notified: norm, notifiedConfirmed: true, trackSeq: 0 };
+  const seq = record.trackSeq ?? 0;
+  return values.notifyCustomer !== false && seq < MAX_TRACKING_UPDATES &&
+    isMaterialTrackingChange(carrier, tracking, record.notified, record.notifiedConfirmed)
+    ? { ...base, trackKey: key, trackSeq: seq + 1, notified: norm, notifiedConfirmed: true }
+    : base;
   }, most);
 }
 
+/** Reads or monotonically advances the courier-acknowledged `order.tracking_updated` key in `order_numbers`. */
+export async function trackingAck(numbers: OrderNumbers | undefined, after?: string): Promise<string | undefined> {
+  if (!numbers?.getVersioned) return;
+  for (let i = 0; i < 4; i++) {
+    const row = await numbers.getVersioned("trackKey" as never) as { revision: string; value?: { trackKey?: string } } | null, cur = row?.value?.trackKey;
+    if (!after || cur! >= after) return cur;
+    if ((await numbers.compareAndSet("trackKey" as never, row?.revision ?? null, { trackKey: after } as never)).applied) return after;
+  }
+}
+
 /** The owner moves a Completed order back to Processing; its carrier, tracking and completion time are cleared. */
-export function reopenOrder(
-  collection: Pick<OrdersCollection, "getVersioned" | "compareAndSet">, orderId: string, revision: number, nowMs = Date.now(),
+export async function reopenOrder(
+  collection: Pick<OrdersCollection, "getVersioned" | "compareAndSet">, orderId: string, revision: number, nowMs = Date.now(), ack?: string | OrderNumbers,
 ): Promise<OwnerChange> {
+  const ackAfter = str(ack) ? ack : await trackingAck(ack);
   return change(collection, orderId, revision, record => {
     if (!record.completed) return "outdated";
-    const { completed, shippedKey: _sk, trackKey, ...rest } = backfillNotified(record);
-    const seq = rest.trackSeq ?? 0, completedMs = Date.parse(completed!.at);
-    if (!record.settledOnce && seq === 0 && !trackKey && !Number.isNaN(completedMs) && completedMs > nowMs - TRACKING_SETTLED_MS) {
+    const { completed, shippedKey: _sk, trackKey, ...rest } = backfillNotified(record), completedMs = Date.parse(completed!.at);
+    if (!record.settledOnce && !rest.trackSeq && !trackKey && completedMs > nowMs - TRACKING_SETTLED_MS) {
       const { notified: _n, notifiedConfirmed: _nc, ...fresh } = rest;
       return fresh;
     }
-    return { ...rest, settledOnce: true, ...trackKey && { notifiedConfirmed: false } };
+    return { ...rest, settledOnce: true, ...trackKey && !(ackAfter && trackKey <= ackAfter) && { notifiedConfirmed: false } };
   });
 }
 
@@ -299,7 +309,7 @@ export function orderFacts(record: OrderRecord) {
   };
 }
 
-const str = (v: unknown) => typeof v === "string";
+const str = (v: unknown): v is string => typeof v === "string";
 const bool = (v: unknown) => typeof v === "boolean";
 const count = (v: unknown, min: number) => v === undefined || (Number.isSafeInteger(v) && (v as number) >= min);
 const completion = (v: unknown) => isRecord(v) && text(v.at) && optional(v.carrier, c => note(c) === c) && optional(v.tracking, t => note(t) === t);
@@ -407,7 +417,7 @@ export function projectShopperOrder(record: OrderRecord): ShopperOrderSummary {
   return structuredClone({
     orderId, receiptId: order.receiptId, number, status: status as "completed" | "processing",
     paidAt: order.paidAt ?? null, total: order.total, lines: order.lines, choices: order.variantSelections ?? [],
-    pricing, delivery, phone: typeof phone === "string" ? phone : null, completed,
+    pricing, delivery, phone: str(phone) ? phone : null, completed,
   });
 }
 

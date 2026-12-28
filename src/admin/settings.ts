@@ -12,27 +12,20 @@ import { formatClerkDollar } from "../features/catalog/kernel/index.js";
 import { alert, bool, button, failed, fresh, header, input as field, message, note, object, refused, submit, text, toastMessage } from "./common.js";
 import { library, preview, target } from "./media.js";
 
-function placeholderStorage(ctx: PluginContext) {
-  return ctx.storage["storefront_placeholder_image"] as StorefrontPlaceholderImageStorage;
-}
-function listingStorage(ctx: PluginContext) {
-  return ctx.storage["storefront_out_of_stock_listing"] as StorageCollection<StorefrontOutOfStockListingRecord>;
-}
-async function placeholderBlocks(ctx: PluginContext): Promise<Block[]> {
-  const placeholder = (await loadStorefrontPlaceholderImage(placeholderStorage(ctx))).image;
-  return [
+function placeholderBlocks(ctx: PluginContext): Promise<Block[]> {
+  return loadStorefrontPlaceholderImage(ctx.storage["storefront_placeholder_image"] as StorefrontPlaceholderImageStorage).then(async ({ image: p }) => [
     header("Placeholder image"), note("Shown for products without an image."),
-    await preview(ctx, placeholder, "Placeholder image"),
+    await preview(ctx, p, "Placeholder image"),
     actionsBlock(
-      button(placeholder ? "Change placeholder" : "Choose placeholder", "media.pick", { t: "placeholder", id: "" }),
-      ...(placeholder ? [button("Remove placeholder", "media.clear", { t: "placeholder", id: "" })] : []),
+      button(p ? "Change placeholder" : "Choose placeholder", "media.pick", { t: "placeholder", id: "" }),
+      ...p ? [button("Remove placeholder", "media.clear", { t: "placeholder", id: "" })] : [],
     ),
-  ];
+  ]);
 }
 function settingsResponse(hideOutOfStock: boolean, catalog: boolean, failure?: string): BlockResponse {
   return { blocks: [
     header("Commerce settings"), navigation(), header("Catalog"),
-    ...(failure ? [alert(failure), note("Save not confirmed; choice kept.")] : []),
+    ...failure ? [alert(failure), note("Save not confirmed; choice kept.")] : [],
     formBlock(fresh("catalog-settings-"), [
       { type: "toggle", action_id: "hideOutOfStock", label: "Hide out-of-stock products", initial_value: hideOutOfStock },
       // Off empties the store's catalog feed, so the cross-store catalog drops it (agent-catalog-toggle-home-20261113).
@@ -51,7 +44,7 @@ async function shippingBlocks(ctx: PluginContext, draft?: ShippingDraft): Promis
     header("Shipping rate"),
     note(rate ? `${rate.name}: ${rate.amount ? "$" + dollars(rate.amount) : "free"}${rate.freeOver ? `, free over $${dollars(rate.freeOver)}` : ""}.`
       : "Not set. Shoppers cannot check out products you ship until you save a rate."),
-    ...(draft ? [alert(draft.failure)] : []),
+    ...draft ? [alert(draft.failure)] : [],
     formBlock(SHIPPING_FORM + revision, [
       field("name", "Name", typed("name")),
       field("amount", "Flat rate in US dollars (0 ships free)", typed("amount")),
@@ -60,11 +53,11 @@ async function shippingBlocks(ctx: PluginContext, draft?: ShippingDraft): Promis
   ];
 }
 export async function settings(ctx: PluginContext, route: SandboxedRouteContext, toast?: string, merchant?: BlockResponse, shipping?: ShippingDraft): Promise<BlockResponse> {
-  const listing = await loadOutOfStockListing(listingStorage(ctx));
+  const listing = await loadOutOfStockListing(ctx.storage["storefront_out_of_stock_listing"] as StorageCollection<StorefrontOutOfStockListingRecord>);
   const response = settingsResponse(listing.hideOutOfStock, !listing.offCatalog);
   return { blocks: [...response.blocks, ...await shippingBlocks(ctx, shipping), ...await placeholderBlocks(ctx),
     ...(merchant ?? await merchantStoreSettingsBlocks({ ...route, input: { type: "page_load", page: "/settings" } }, ctx)).blocks],
-    ...(toast ? { toast: toastMessage("success", toast) } : {}) };
+    ...toast && { toast: toastMessage("success", toast) } };
 }
 
 export async function settingsAdmin(route: SandboxedRouteContext, ctx: PluginContext): Promise<BlockResponse> {
@@ -77,7 +70,7 @@ export async function settingsAdmin(route: SandboxedRouteContext, ctx: PluginCon
       if (t.t !== "placeholder") throw new Error("Unknown interaction");
       if (act === "media.pick") return await library(ctx, t, typeof v.c === "string" && v.c.length <= 1024 ? v.c : undefined);
       const mediaId = act === "media.use" ? text(v.m) : null;
-      await setStorefrontPlaceholderImage(placeholderStorage(ctx), { image: mediaId });
+      await setStorefrontPlaceholderImage(ctx.storage["storefront_placeholder_image"] as StorefrontPlaceholderImageStorage, { image: mediaId });
       return await settings(ctx, route, mediaId ? "Placeholder saved" : "Placeholder removed");
     }
     if (type === "form_submit") {
@@ -89,19 +82,17 @@ export async function settingsAdmin(route: SandboxedRouteContext, ctx: PluginCon
         await saveShippingRate(ctx.settings, { name: text(values.name), amount: text(values.amount), freeOver: text(values.freeOver) }, shown === "null" ? null : shown);
         return await settings(ctx, route, "Shipping rate saved");
       }
-      await setOutOfStockListing(listingStorage(ctx), { hideOutOfStock: bool(values.hideOutOfStock), ..."catalog" in values && { offCatalog: !bool(values.catalog) } });
+      await setOutOfStockListing(ctx.storage["storefront_out_of_stock_listing"] as StorageCollection<StorefrontOutOfStockListingRecord>, { hideOutOfStock: bool(values.hideOutOfStock), ..."catalog" in values && { offCatalog: !bool(values.catalog) } });
       return await settings(ctx, route, "Settings saved");
     }
     throw new Error("Unknown interaction");
   } catch (error) {
     const failure = message(error);
-    if (act === "shipping.save") {
-      try { return refused(failure, (await settings(ctx, route, undefined, undefined, { failure, values })).blocks); }
-      catch { return failed(failure); }
-    }
-    if (type === "block_action" && act !== "settings") {
-      try { return refused(failure, [alert(failure), ...(await settings(ctx, route)).blocks]); }
-      catch { /* fallback */ }
+    if (act === "shipping.save" || type === "block_action" && act !== "settings") {
+      try {
+        const blocks = (await settings(ctx, route, undefined, undefined, act === "shipping.save" ? { failure, values } : undefined)).blocks;
+        return refused(failure, act === "shipping.save" ? blocks : [alert(failure), ...blocks]);
+      } catch { if (act === "shipping.save") return failed(failure); }
     }
     if (type === "form_submit" && typeof values.hideOutOfStock === "boolean")
       return refused(failure, settingsResponse(values.hideOutOfStock, values.catalog !== false, failure).blocks);

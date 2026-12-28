@@ -34,11 +34,11 @@ async function waiting(orders: Orders): Promise<OrderRecord[]> {
   const found: OrderRecord[] = [];
   /** Gives one order its place in line as it is stored now; an unreadable one leaves the line, so it never holds up the others. */
   const mark = async (id: string) => {
-    const kept = await orders.getVersioned(id), record = kept?.value;
-    if (!record || record.shipKey !== undefined && readable(id, record)) return;
+    const kept = await orders.getVersioned(id), record = kept?.value, ok = record && readable(id, record);
+    if (!record || record.shipKey !== undefined && ok) return;
     // Ship has this version, or never heard of an order already completed without it.
-    const known = !readable(id, record) || record.shipVersion === (record.revision ?? 1) || record.completed && !record.shipVersion;
-    const base = readable(id, record) ? backfillNotified(record) : record;
+    const known = !ok || record.shipVersion === (record.revision ?? 1) || record.completed && !record.shipVersion;
+    const base = ok ? backfillNotified(record) : record;
     const next = { ...base, shipKey: known ? "" : shipKeyOf(base, base.paidOrder.paidAt ?? "0") };
     if ((await orders.compareAndSet(id, kept!.revision, next)).applied && next.shipKey) found.push(next);
   };

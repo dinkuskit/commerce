@@ -488,9 +488,69 @@ test('built sandbox courier/outbox serves order.tracking_updated over SQLite tra
     assert.ok(bytes(big) <= 7500, `big tracking item=${bytes(big)} B`);
     assert.equal(big.data.lines.length + big.data.moreLines, 60);
 
-    // Bookmark advances cleanly.
+    // Bookmark advances cleanly and durably records courier ack for delivered tracking keys.
+    queries = 0;
     const caughtUp = (await since('order.tracking_updated', updPage.next)).data;
+    assert.ok(queries <= 30, `ack queries=${queries}`);
     assert.deepEqual(caughtUp, { courier: 1, items: [], next: updPage.next, more: false });
+
+    // Delivered update reopened + re-completed with identical normalized tracking (manual admin UI + Ship settle):
+    // must preserve notifiedConfirmed=true, emit no duplicate tracking:2, and not burn the 5-update allowance.
+    const shownAfterAck = (await call('orders', { action: 'show', orderId }, EDITOR)).data.order;
+    await call('admin', { type: 'block_action', page: '/orders', action_id: `orders.reopen:${shownAfterAck.version}:${encodeURIComponent(orderId)}` }, EDITOR);
+    let afterReopen = await orders.get(orderId);
+    assert.equal(afterReopen.notifiedConfirmed, true, 'delivered tracking stays confirmed across reopen');
+    assert.equal(afterReopen.trackSeq, 1);
+
+    skew = 0;
+    await call('admin', {
+      type: 'form_submit',
+      page: '/orders',
+      action_id: `orders.complete:${afterReopen.revision}:${encodeURIComponent(orderId)}`,
+      values: { carrier: '  ups ', tracking: '1z999aa1', notifyCustomer: true },
+    }, EDITOR);
+    let afterSameManual = await orders.get(orderId);
+    assert.equal(afterSameManual.trackSeq, 1, 'identical manual re-completion does not increment trackSeq');
+    assert.equal(afterSameManual.trackKey, undefined, 'identical manual re-completion sets no trackKey');
+
+    skew = 61_000;
+    assert.equal((await since('order.tracking_updated', updPage.next)).data.items.length, 0, 'no duplicate tracking:2 after manual same-tracking re-completion');
+
+    // Reopen again via orders API and settle identical tracking via Ship fulfillment door -> still silent.
+    await owner('reopen', orderId);
+    assert.equal((await orders.get(orderId)).notifiedConfirmed, true);
+    const revBeforeShip = (await orders.get(orderId)).revision;
+    skew = 0;
+    const shipSame = await call('fulfillment', {
+      op: 'settle',
+      labels: [{ eventId: 'lbl-same-1', orderId, version: revBeforeShip, carrier: 'UPS', tracking: '1Z 999 AA1' }],
+    });
+    assert.deepEqual(shipSame.data, { done: ['lbl-same-1'] });
+    const afterSameShip = await orders.get(orderId);
+    assert.equal(afterSameShip.trackSeq, 1, 'identical Ship settle does not increment trackSeq');
+    assert.equal(afterSameShip.trackKey, undefined, 'identical Ship settle sets no trackKey');
+    skew = 61_000;
+    assert.equal((await since('order.tracking_updated', updPage.next)).data.items.length, 0, 'no duplicate tracking:2 after Ship same-tracking settle');
+
+    // Genuine change still mints seq: 2 cleanly.
+    await owner('reopen', orderId);
+    skew = 0;
+    await owner('complete', orderId, { carrier: 'FedEx', tracking: '7777 8888' });
+    assert.equal((await orders.get(orderId)).trackSeq, 2);
+    skew = 61_000;
+    const upd2 = (await since('order.tracking_updated', updPage.next)).data;
+    assert.deepEqual(upd2.items.map(i => i.id), [`${orderId}:tracking:2`]);
+
+    // Reopening BEFORE courier acknowledges seq: 2 (after 60s, no subsequent `after: upd2.next` poll)
+    // still marks notifiedConfirmed=false so re-completing with the same tracking mints seq: 3.
+    await owner('reopen', orderId);
+    assert.equal((await orders.get(orderId)).notifiedConfirmed, false, 'unacknowledged tracking key rolls back confirmation');
+    skew = 0;
+    await owner('complete', orderId, { carrier: 'FedEx', tracking: '7777 8888' });
+    assert.equal((await orders.get(orderId)).trackSeq, 3);
+    skew = 61_000;
+    const upd3 = (await since('order.tracking_updated', updPage.next)).data;
+    assert.deepEqual(upd3.items.map(i => i.id), [`${orderId}:tracking:3`]);
 
     // order.shipped still uses frozen `<orderId>:shipped` id so unmodified Reviews remains 1-row/1-invite.
     const shipped2 = (await since('order.shipped', shipped1.next)).data;

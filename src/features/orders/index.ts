@@ -21,6 +21,7 @@ export {
   orderFacts,
   projectShopperOrder,
   reopenOrder,
+  trackingAck,
   takeOrderNumber,
 } from "./store.js";
 export type { OrderCompletion, OrderNumbers, OrderRecord, OrdersCollection, ShopperOrderSummary, TrackingPair } from "./store.js";

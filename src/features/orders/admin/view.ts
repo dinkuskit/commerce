@@ -124,21 +124,21 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string): B
       ? { type: 'section', text: ['Shipped ' + when(done.at), done.carrier, done.tracking].filter(Boolean).join(' · '),
         accessory: btn('Move back to Processing', 'orders.reopen:' + version, {
           confirm: { title: 'Move back to Processing?', text: 'Its carrier, tracking number and completion time are cleared.', confirm: 'Move back', deny: 'Cancel' } }) }
-      : { type: 'section', text: count + (count === 1 ? ' item' : ' items') +
+      : { type: 'section', text: count + ' item' + (count === 1 ? '' : 's') +
           (stopped(record) ? ' · Payment ' + payment(record).toLowerCase() : ' ready to ship'),
         accessory: btn('Complete order', 'orders.finish:' + id, { style: 'primary' }) });
     // Pack asks Inventory to pack the tickets reserve minted; it never marks the order packed here.
     // Reserve mints tickets only through an Inventory provider, which the Registry build never has.
     if (!REGISTRY_BUILD && order.ticketIds?.length) blocks.push(action('Pack', 'orders.pack:' + id));
-    const cols = (pairs: [string, string][]) => pairs.map(([key, label]) => ({ key, label }));
-    blocks.push({ type: 'table', page_action_id: 'orders.items', columns: cols([['item', 'Item'], ['options', 'Options'], ['price', 'Price'], ['quantity', 'Qty'], ['total', 'Total']]),
-      rows: order.lines.map(l => ({ item: l.name, price: amount(l.unitPrice), quantity: '× ' + l.quantity,
-        options: lineOptions(order, l.catalogItemId), total: amount(BigInt(normalizeMoney(l.unitPrice).minor) * BigInt(l.quantity)) })) } as Block,
-    { type: 'table', page_action_id: 'orders.items', columns: cols([['name', payment(record)], ['value', 'Amount']]),
-      rows: [...pricing ? [['Items subtotal', amount(pricing.merchandiseSubtotal)],
+    const tbl = (columns: [string, string][], rows: Record<string, string>[]) => ({ type: 'table', page_action_id: 'orders.items', columns: columns.map(([key, label]) => ({ key, label })), rows }) as Block;
+    blocks.push(tbl([['item', 'Item'], ['options', 'Options'], ['price', 'Price'], ['quantity', 'Qty'], ['total', 'Total']],
+      order.lines.map(l => ({ item: l.name, price: amount(l.unitPrice), quantity: '× ' + l.quantity,
+        options: lineOptions(order, l.catalogItemId), total: amount(BigInt(normalizeMoney(l.unitPrice).minor) * BigInt(l.quantity)) }))),
+    tbl([['name', payment(record)], ['value', 'Amount']],
+      [...pricing ? [['Items subtotal', amount(pricing.merchandiseSubtotal)],
         ...+pricing.couponDiscount.minor ? [[('Discount ' + codes(0).join(', ')).trim(), '−' + amount(pricing.couponDiscount)]] : [],
         ['Shipping', amount(pricing.shipping.charge)], ...pricing.tax ? [[['Sales tax', ...codes(1)].join(' · ').replace(/-/g, ' '), amount(pricing.tax)]] : []] : [],
-        ['Order total', amount(order.total)], ...record.finance?.refunded ? [['Refunded', '−' + amount(BigInt(record.finance.refunded))]] : []].map(([name, value]) => ({ name, value })) } as Block,
+        ['Order total', amount(order.total)], ...record.finance?.refunded ? [['Refunded', '−' + amount(BigInt(record.finance.refunded))]] : []].map(([name, value]) => ({ name, value }))),
     { type: 'accordion', label: 'Order record', blocks: [
       ['Order ID', order.orderId], ['Version', record.revision ?? 1], ['Receipt', order.receiptId],
       ['Checkout attempt', order.attemptId], ['Provider payment', order.paymentId ?? notRecorded],
