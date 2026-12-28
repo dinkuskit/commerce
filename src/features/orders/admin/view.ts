@@ -1,7 +1,7 @@
 import { actionsBlock, bannerBlock, fields, formBlock, header, note } from '../../../shared/admin-blocks.js';
 import type { Block, BlockResponse } from '@emdash-cms/blocks/server';
 import type { PaidOrder } from '../../../handoffs/paid-order.js';
-import { billingMatchesDelivery, billingOf, deliveryOf, orderContact, type OrderRecord } from '../store.js';
+import { billingMatchesDelivery, billingOf, deliveryOf, orderContact, stopped, type OrderRecord } from '../store.js';
 import { lineOptions } from '../../../shared/line-text.js';
 import { isValidUsPostalCode, type CheckoutDeliveryAddress } from '../../checkout-contact/index.js';
 import { REGISTRY_BUILD } from '../../../shared/registry-build.js';
@@ -115,7 +115,9 @@ export function ordersView(input: OrdersInspection, selectedOrderId?: string): B
       ? { type: 'section', text: ['Shipped ' + when(done.at), done.carrier, done.tracking].filter(Boolean).join(' · '),
         accessory: { type: 'button', label: 'Move back to Processing', action_id: 'orders.reopen:' + version,
           confirm: { title: 'Move back to Processing?', text: 'Its carrier, tracking number and completion time are cleared.', confirm: 'Move back', deny: 'Cancel' } } }
-      : { type: 'section', text: count + (count === 1 ? ' item' : ' items') + ' ready to ship', accessory: { type: 'button', label: 'Complete order', action_id: 'orders.finish:' + id, style: 'primary' } });
+      : { type: 'section', text: count + (count === 1 ? ' item' : ' items') +
+          (stopped(record) ? ' · Payment ' + payment(record).toLowerCase() : ' ready to ship'),
+        accessory: { type: 'button', label: 'Complete order', action_id: 'orders.finish:' + id, style: 'primary' } });
     // Pack asks Inventory to pack the tickets reserve minted; it never marks the order packed here.
     // Reserve mints tickets only through an Inventory provider, which the Registry build never has.
     if (!REGISTRY_BUILD && order.ticketIds?.length) blocks.push(action('Pack', 'orders.pack:' + id));
