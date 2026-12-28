@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { buildPlugin } from "@emdash-cms/plugin-cli";
 
+import { releaseFixtureEnv } from "./helpers/release-env.mjs";
 import { BETA_SLUG_SUFFIX, effectiveSelector } from "../scripts/beta-release.mjs";
 import { stageRegistryListing } from "../scripts/stage-registry-listing.mjs";
 import {
@@ -57,13 +58,10 @@ function makeSyntheticException(bytes, sha256, overrides = {}) {
 
 function runNodeScript(scriptRelativePath, args = [], { cwd = repositoryRoot, env = {} } = {}) {
   const script = join(repositoryRoot, scriptRelativePath);
-  const runEnv = { ...process.env, ...env };
-  if (!(RESERVE_EXCEPTION_ENV in env)) delete runEnv[RESERVE_EXCEPTION_ENV];
-  if (!(BASELINE_BYTES_ENV in env)) delete runEnv[BASELINE_BYTES_ENV];
   try {
     const stdout = execFileSync(process.execPath, [script, ...args], {
       cwd,
-      env: runEnv,
+      env: releaseFixtureEnv({ overrides: env }),
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -626,10 +624,8 @@ test("single optional exact-artifact approval reaches normal build, release prep
   ];
 
   const runRegistryBuildTests = (cwd, env = {}) => {
-    const runEnv = { ...process.env, ...env };
+    const runEnv = releaseFixtureEnv({ overrides: env });
     delete runEnv.NODE_TEST_CONTEXT;
-    if (!(RESERVE_EXCEPTION_ENV in env)) delete runEnv[RESERVE_EXCEPTION_ENV];
-    if (!(BASELINE_BYTES_ENV in env)) delete runEnv[BASELINE_BYTES_ENV];
     try {
       const stdout = execFileSync(
         process.execPath,

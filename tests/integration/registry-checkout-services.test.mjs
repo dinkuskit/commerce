@@ -10,6 +10,7 @@ import { resolveCatalogItemPrice } from '../../dist/features/catalog/index.js';
 import { resolveStorefrontAvailability } from '../../dist/features/storefront-availability/index.js';
 import { saveMerchantStoreSettings } from '../../dist/features/store-settings/index.js';
 import { syntheticDelivery } from '../features/checkout/fixture.mjs';
+import { releaseFixtureEnv } from '../helpers/release-env.mjs';
 import {
   ADDONS_DOOR,
   BINDING_REF,
@@ -926,7 +927,9 @@ async function preparedBetaArtifact(t) {
   await copyFile(resolve('.tmp/sandbox-source/src/plugin.ts'), join(root, '.tmp/sandbox-source/src/plugin.ts'));
   const { stageRegistryListing } = await import('../../scripts/stage-registry-listing.mjs');
   await stageRegistryListing(resolve('.tmp/sandbox-source'), join(root, '.tmp/sandbox-source'));
-  execFileSync(process.execPath, [resolve('scripts/prepare-emdash-release.mjs'), 'dinkus-commerce-beta@0.3.0-beta.0'], { cwd: root, stdio: 'pipe' });
+  execFileSync(process.execPath, [resolve('scripts/prepare-emdash-release.mjs'), 'dinkus-commerce-beta@0.3.0-beta.0'], {
+    cwd: root, env: releaseFixtureEnv(), stdio: 'pipe',
+  });
   const archive = join(root, '.emdash-release/dinkus-commerce-beta-0.3.0-beta.0.tar.gz');
   const manifest = JSON.parse(execFileSync('tar', ['-xOf', archive, 'manifest.json'], { encoding: 'utf8' }));
   const backend = execFileSync('tar', ['-xOf', archive, 'backend.js'], { encoding: 'utf8' });

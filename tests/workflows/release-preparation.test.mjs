@@ -10,11 +10,13 @@ import { buildPlugin } from '@emdash-cms/plugin-cli';
 
 import { BETA_SLUG_SUFFIX, effectiveSelector } from '../../scripts/beta-release.mjs';
 import {
+  BASELINE_BYTES_ENV,
   INTERNAL_TARGET_BYTES,
   REGISTRY_FILE_CEILING_BYTES,
   RESERVE_EXCEPTION_ENV,
 } from '../../scripts/repo-contract.mjs';
 import { stageRegistryListing } from '../../scripts/stage-registry-listing.mjs';
+import { releaseFixtureEnv } from '../helpers/release-env.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const script = join(root, 'scripts/prepare-emdash-release.mjs');
@@ -140,20 +142,27 @@ async function fixture(t, version = currentVersion, { targetBytes = SYNTHETIC_WI
     built,
     rebuild: (nextBytes, fillChar = 'x', leadChar = fillChar) =>
       buildSyntheticPrebundle(stagedDir, nextBytes, fillChar, leadChar),
-    run(value = selector, { extraArgs = [], env = {}, inheritApproval = useActualPrebundle } = {}) {
-      const runEnv = { ...process.env, GITHUB_OUTPUT: output, ...env };
-      if (!inheritApproval && !(RESERVE_EXCEPTION_ENV in env)) {
-        delete runEnv[RESERVE_EXCEPTION_ENV];
-      }
+    run(value = selector, { extraArgs = [], env = {} } = {}) {
       return execFileSync(process.execPath, [script, value, ...extraArgs], {
         cwd: directory,
-        env: runEnv,
+        env: releaseFixtureEnv({ currentCheckout: useActualPrebundle, overrides: { ...env, GITHUB_OUTPUT: output } }),
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     },
   };
 }
+
+test('only the current checkout inherits the repository-relative approval and baseline', () => {
+  const parent = { [RESERVE_EXCEPTION_ENV]: '.tmp/current.json', [BASELINE_BYTES_ENV]: '119123' };
+  const overrides = { [RESERVE_EXCEPTION_ENV]: 'fixture.json', [BASELINE_BYTES_ENV]: '120000' };
+  assert.deepEqual(releaseFixtureEnv({ parent }), {});
+  assert.deepEqual(releaseFixtureEnv({ parent, overrides }), overrides);
+  assert.deepEqual(releaseFixtureEnv({ parent, currentCheckout: true }), {
+    [RESERVE_EXCEPTION_ENV]: join(root, '.tmp/current.json'),
+    [BASELINE_BYTES_ENV]: '119123',
+  });
+});
 
 for (const release of releases) {
   test(`release preparation uses official CLI on a deterministic within-target prebundle and preserves attestation outputs (${release.kind})`, async t => {
