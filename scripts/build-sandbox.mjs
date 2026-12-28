@@ -323,29 +323,34 @@ export function localsAsParameters(code) {
  */
 export function mergeBlockLets(code) {
   const ast = parseRuntime(code), references = variableReferences(ast), { edit, render } = createRenderer(code);
-  const safeDecl = d => {
+  const safeDecl = (d, stmtEnd) => {
     if (!ts.isIdentifier(d.name)) return false;
     const refs = references.get(d.name.text) ?? [];
-    return refs.every(id => id.getStart(ast) >= d.name.getStart(ast));
+    return refs.every(id => id === d.name || id.getStart(ast) >= stmtEnd);
   };
   (function visit(node) {
     if (ts.isBlock(node)) {
-      const letStmts = node.statements.filter(s => ts.isVariableStatement(s) &&
-        (s.declarationList.flags & ts.NodeFlags.BlockScoped) && s.declarationList.declarations.every(safeDecl));
-      if (letStmts.length >= 2) {
-        const first = letStmts[0], extraNames = [];
-        for (const stmt of letStmts.slice(1)) {
-          const decls = [...stmt.declarationList.declarations];
-          const assigns = [];
-          for (const d of decls) {
-            extraNames.push(d.name.text);
-            if (d.initializer) assigns.push(() => `${d.name.text}=${render(d.initializer.getStart(ast), d.initializer.end)}`);
+      const firstLetIdx = node.statements.findIndex(s => ts.isVariableStatement(s) &&
+        (s.declarationList.flags & ts.NodeFlags.Let) !== 0);
+      if (firstLetIdx >= 0) {
+        const first = node.statements[firstLetIdx];
+        const rest = node.statements.slice(firstLetIdx + 1).filter(s => ts.isVariableStatement(s) &&
+          (s.declarationList.flags & ts.NodeFlags.Let) !== 0 && s.declarationList.declarations.every(d => safeDecl(d, s.end)));
+        if (rest.length) {
+          const extraNames = [];
+          for (const stmt of rest) {
+            const decls = [...stmt.declarationList.declarations];
+            const assigns = [];
+            for (const d of decls) {
+              extraNames.push(d.name.text);
+              if (d.initializer) assigns.push(() => `${d.name.text}=${render(d.initializer.getStart(ast), d.initializer.end)}`);
+            }
+            edit(stmt.getStart(ast), stmt.end, () => assigns.length ? `${assigns.map(fn => fn()).join(',')};` : '');
           }
-          edit(stmt.getStart(ast), stmt.end, () => assigns.length ? `${assigns.map(fn => fn()).join(',')};` : '');
-        }
-        if (extraNames.length) {
-          const last = first.declarationList.declarations[first.declarationList.declarations.length - 1];
-          edit(last.end, last.end, ',' + extraNames.join(','));
+          if (extraNames.length) {
+            const last = first.declarationList.declarations[first.declarationList.declarations.length - 1];
+            edit(last.end, last.end, ',' + extraNames.join(','));
+          }
         }
       }
     }

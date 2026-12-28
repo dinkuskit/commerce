@@ -797,8 +797,9 @@ function outlineThrows(code) {
     const binding = prefix + 'V';
     bindings.push(`${binding}=e=>{throw e}`);
     for (const { node, expr } of valThrows) {
-      edits.push({ start: node.getStart(ast), end: expr.getStart(ast), text: `${binding}(` },
-        { start: expr.end, end: expr.end, text: ')' });
+      const wrap = ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.CommaToken;
+      edits.push({ start: node.getStart(ast), end: expr.getStart(ast), text: `${binding}(${wrap ? '(' : ''}` },
+        { start: expr.end, end: expr.end, text: wrap ? '))' : ')' });
     }
   }
   return applySharing(code, ast, edits, bindings);

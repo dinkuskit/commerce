@@ -613,20 +613,22 @@ test('outlineMethodCalls, outlineThrows, and mergeBlockLets preserve optional-ch
       if (list.length === 98) throw Error('still big');
       return [b ?? null, c, t, '  x  '.trim(), '  y  '.trim(), '  z  '.trim(), '  w  '.trim(), '  v  '.trim()];
     }
+    let cleaned = 0;
+    const cleanup = () => { cleaned++; return 'wrong-value'; };
     const failVal = (k) => {
       if (k === 1) throw { code: 'A' };
       if (k === 2) throw { code: 'B' };
       if (k === 3) throw { code: 'C' };
       if (k === 4) throw { code: 'D' };
       if (k === 5) throw { code: 'E' };
-      if (k === 6) throw { code: 'F' };
+      if (k === 6) { cleanup(); throw { code: 'F' }; }
       return 'ok';
     };
     const caught = [];
     for (const fn of [() => run(null, null), () => run([], null), () => failVal(1), () => failVal(6)]) {
       try { fn(); } catch (e) { caught.push(e instanceof Error ? e.message : e.code); }
     }
-    export const out = JSON.stringify([run([1, 2], null), run([1], { items: [5] }), caught]);`;
+    export const out = JSON.stringify([run([1, 2], null), run([1], { items: [5] }), caught, cleaned]);`;
   const c1 = await transform(source, { loader: 'js', format: 'esm', target: 'esnext', minify: true, legalComments: 'none' });
   const m1 = hoistPureLetBeforeVar(arrowFunctions(shareOperations(c1.code), { allowEscape: true }));
   const c2 = await transform(m1, { loader: 'js', format: 'esm', target: 'esnext', minify: true, legalComments: 'none' });
