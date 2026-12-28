@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -16,6 +16,18 @@ export const REGISTRY_FILE_COUNT_CEILING = 20;
 // Commerce's own internal target for packaged backend.js: 120 KiB, preserving an 8 KiB emergency reserve below EmDash's 128 KiB per-file ceiling.
 export const INTERNAL_TARGET_BYTES = 122_880;
 export const EMERGENCY_RESERVE_BYTES = REGISTRY_FILE_CEILING_BYTES - INTERNAL_TARGET_BYTES;
+
+// Named, measured first-pilot baseline for Commerce's real packaged backend.js.
+// Fixed reference point (distinct from rolling comparisons against current main); explicit overrides take precedence.
+export const FIRST_PILOT_BASELINE = Object.freeze({
+  name: "commerce-pilot-cb3e632b",
+  commit: "cb3e632bd32602487f068bba71c0c2aaf8e88264",
+  artifact: "backend.js",
+  bytes: 122_879,
+});
+
+export const RESERVE_EXCEPTION_ENV = "COMMERCE_RESERVE_EXCEPTION_FILE";
+export const BASELINE_BYTES_ENV = "COMMERCE_BUNDLE_BASELINE_BYTES";
 
 // Preserved aliases used by existing checks and tests.
 export const workerBudget = REGISTRY_FILE_CEILING_BYTES;
@@ -224,6 +236,8 @@ export function evaluateArtifactBudget({
   plugin = null,
   release = null,
   baselineBytes = null,
+  baselineName = null,
+  baselineCommit = null,
   exception = null,
   now,
   targetBytes = INTERNAL_TARGET_BYTES,
@@ -248,6 +262,8 @@ export function evaluateArtifactBudget({
     artifact,
     bytes,
     sha256,
+    baselineName: hasBaseline ? baselineName : null,
+    baselineCommit: hasBaseline ? baselineCommit : null,
     baselineBytes: hasBaseline ? baselineBytes : null,
     deltaBytes,
     internalBudgetBytes: targetBytes,
@@ -337,6 +353,8 @@ export function evaluateRegistryBundle({
   plugin = null,
   release = null,
   baselineBytes = null,
+  baselineName = null,
+  baselineCommit = null,
   exception = null,
   now,
   targetBytes = INTERNAL_TARGET_BYTES,
@@ -386,6 +404,8 @@ export function evaluateRegistryBundle({
       artifact: primaryArtifact,
       bytes: 0,
       sha256: null,
+      baselineName: baselineBytes !== null && baselineBytes !== undefined ? baselineName : null,
+      baselineCommit: baselineBytes !== null && baselineBytes !== undefined ? baselineCommit : null,
       baselineBytes: baselineBytes ?? null,
       deltaBytes: null,
       internalBudgetBytes: targetBytes,
@@ -413,6 +433,8 @@ export function evaluateRegistryBundle({
     plugin,
     release,
     baselineBytes,
+    baselineName,
+    baselineCommit,
     exception,
     now,
     targetBytes,
@@ -425,6 +447,8 @@ export function evaluateRegistryBundle({
     ...primaryEval,
     ok,
     status: ok ? primaryEval.status : "failed",
+    exceptionApplied: ok ? primaryEval.exceptionApplied : false,
+    exceptionSummary: ok ? primaryEval.exceptionSummary : null,
     bundleTotalBytes,
     bundleTotalCeilingBytes: registryTotalCeilingBytes,
     bundleTotalRemainingBytes: registryTotalCeilingBytes - bundleTotalBytes,
@@ -467,17 +491,42 @@ export async function inspectRegistryTarball(tarballPath, options = {}) {
     if (entries.some((entry) => entry.name === "manifest.json")) {
       manifest = JSON.parse(await readFile(join(extractDir, "manifest.json"), "utf8"));
     }
-    const plugin = options.plugin ?? manifest?.id ?? null;
-    const release = options.release ?? manifest?.version ?? null;
-    const report = evaluateRegistryBundle({
+    const manifestPlugin = typeof manifest?.id === "string" && manifest.id.trim() ? manifest.id.trim() : null;
+    const manifestRelease = typeof manifest?.version === "string" && manifest.version.trim() ? manifest.version.trim() : null;
+    const identityErrors = [];
+    if (options.plugin !== undefined && options.plugin !== null && manifestPlugin !== options.plugin) {
+      identityErrors.push(
+        `Registry bundle manifest.json id "${manifestPlugin ?? ""}" does not match expected plugin "${options.plugin}"`,
+      );
+    }
+    if (options.release !== undefined && options.release !== null && manifestRelease !== options.release) {
+      identityErrors.push(
+        `Registry bundle manifest.json version "${manifestRelease ?? ""}" does not match expected release "${options.release}"`,
+      );
+    }
+    const evaluated = evaluateRegistryBundle({
       entries,
       primaryArtifact: options.primaryArtifact ?? "backend.js",
-      plugin,
-      release,
+      plugin: manifestPlugin,
+      release: manifestRelease,
       baselineBytes: options.baselineBytes ?? null,
+      baselineName: options.baselineName ?? null,
+      baselineCommit: options.baselineCommit ?? null,
       exception: options.exception ?? null,
       now: options.now,
     });
+    const errors = [...identityErrors, ...evaluated.errors];
+    const ok = errors.length === 0;
+    const report = ok
+      ? evaluated
+      : {
+          ...evaluated,
+          ok: false,
+          status: "failed",
+          exceptionApplied: false,
+          exceptionSummary: null,
+          errors,
+        };
     return { report, manifest, extractDir };
   } finally {
     if (shouldClean) {
@@ -488,7 +537,239 @@ export async function inspectRegistryTarball(tarballPath, options = {}) {
 
 export function formatSignedDelta(deltaBytes) {
   if (deltaBytes === null || deltaBytes === undefined) return "n/a";
-  return deltaBytes > 0 ? `+${deltaBytes}` : `${deltaBytes}`;
+  return deltaBytes >= 0 ? `+${deltaBytes}` : `${deltaBytes}`;
+}
+
+export function parseBaselineBytesValue(raw, sourceLabel = "--baseline-bytes") {
+  const normalized = typeof raw === "string" ? raw.trim() : "";
+  if (!/^\d+$/.test(normalized)) {
+    throw new Error(`Invalid ${sourceLabel} value: ${raw}`);
+  }
+  return Number(normalized);
+}
+
+export function resolveBundleBaseline(explicitBytes = null, env = process.env) {
+  if (explicitBytes !== null && explicitBytes !== undefined) {
+    const bytes = typeof explicitBytes === "number"
+      ? explicitBytes
+      : parseBaselineBytesValue(String(explicitBytes), "--baseline-bytes");
+    if (!Number.isSafeInteger(bytes) || bytes < 0) {
+      throw new Error(`Invalid --baseline-bytes value: ${explicitBytes}`);
+    }
+    return { name: "override", commit: null, artifact: FIRST_PILOT_BASELINE.artifact, bytes };
+  }
+  const envRaw = env?.[BASELINE_BYTES_ENV];
+  if (typeof envRaw === "string" && envRaw.trim() !== "") {
+    return {
+      name: "override",
+      commit: null,
+      artifact: FIRST_PILOT_BASELINE.artifact,
+      bytes: parseBaselineBytesValue(envRaw, BASELINE_BYTES_ENV),
+    };
+  }
+  return FIRST_PILOT_BASELINE;
+}
+
+export function resolveReserveExceptionPath(explicitPath = null, env = process.env) {
+  if (explicitPath !== null && explicitPath !== undefined) {
+    const trimmed = String(explicitPath).trim();
+    if (!trimmed) {
+      throw new Error("Invalid --exception value: expected a path to a scoped reserve exception JSON file");
+    }
+    return trimmed;
+  }
+  const envRaw = env?.[RESERVE_EXCEPTION_ENV];
+  if (typeof envRaw === "string" && envRaw.trim() !== "") {
+    return envRaw.trim();
+  }
+  return null;
+}
+
+export async function loadReserveExceptionInput({
+  exceptionPath = null,
+  env = process.env,
+  cwd = process.cwd(),
+} = {}) {
+  const rawPath = resolveReserveExceptionPath(exceptionPath, env);
+  if (!rawPath) return { path: null, exception: null };
+  const resolvedPath = resolve(cwd, rawPath);
+  const rawText = await readFile(resolvedPath, "utf8");
+  let exception;
+  try {
+    exception = JSON.parse(rawText);
+  } catch (error) {
+    throw new Error(`Invalid JSON in reserve exception file ${resolvedPath}: ${error.message}`);
+  }
+  return { path: resolvedPath, exception };
+}
+
+export function parseSharedBundleFlags(argv) {
+  let baselineBytes = null;
+  let exceptionPath = null;
+  const rest = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--baseline-bytes") {
+      const value = argv[++i];
+      if (value === undefined) throw new Error("Missing value for --baseline-bytes");
+      baselineBytes = parseBaselineBytesValue(value, "--baseline-bytes");
+    } else if (arg === "--exception") {
+      const value = argv[++i];
+      if (value === undefined || !value.trim() || value.startsWith("--")) {
+        throw new Error("Missing value for --exception");
+      }
+      exceptionPath = value;
+    } else {
+      rest.push(arg);
+    }
+  }
+  return { baselineBytes, exceptionPath, rest };
+}
+
+export async function readPackagePluginIdentity(root = process.cwd()) {
+  const manifestSource = await readFile(join(root, "emdash-plugin.jsonc"), "utf8");
+  const packageSource = await readFile(join(root, "package.json"), "utf8");
+  const manifest = JSON.parse(manifestSource);
+  const pkg = JSON.parse(packageSource);
+  if (typeof manifest?.slug !== "string" || !manifest.slug.trim()) {
+    throw new Error("emdash-plugin.jsonc must define a non-empty string slug");
+  }
+  if (typeof pkg?.version !== "string" || !pkg.version.trim()) {
+    throw new Error("package.json must define a non-empty string version");
+  }
+  if (manifest.version !== undefined && manifest.version !== pkg.version) {
+    throw new Error(`emdash-plugin.jsonc version "${manifest.version}" does not match package.json version "${pkg.version}"`);
+  }
+  return {
+    plugin: manifest.slug.trim(),
+    release: pkg.version.trim(),
+    manifest,
+    pkg,
+    manifestSource,
+    packageSource,
+  };
+}
+
+export async function inspectExtractedRegistryArtifact({
+  root = process.cwd(),
+  workerArtifact = "dist/sandbox/plugin.mjs",
+  packagedArtifact = ".tmp/registry-bundle/extracted/backend.js",
+  packagedManifestArtifact = ".tmp/registry-bundle/extracted/manifest.json",
+  baselineBytes = null,
+  exceptionPath = null,
+  env = process.env,
+} = {}) {
+  const identity = await readPackagePluginIdentity(root);
+  const workerBuffer = await checkWorkerBundle(resolve(root, workerArtifact), REGISTRY_FILE_CEILING_BYTES);
+  const workerSha256 = createHash("sha256").update(workerBuffer).digest("hex");
+
+  let backendBuffer;
+  try {
+    backendBuffer = await readFile(resolve(root, packagedArtifact));
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      throw new Error(
+        `Packaged backend.js missing at ${packagedArtifact}; run "npm run build:sandbox" first`,
+      );
+    }
+    throw error;
+  }
+
+  let packagedManifest;
+  try {
+    packagedManifest = JSON.parse(await readFile(resolve(root, packagedManifestArtifact), "utf8"));
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      throw new Error(
+        `Packaged manifest.json missing at ${packagedManifestArtifact}; run "npm run build:sandbox" first`,
+      );
+    }
+    throw error;
+  }
+
+  const identityErrors = [];
+  if (packagedManifest?.id !== identity.plugin) {
+    identityErrors.push(
+      `Packaged manifest.json id "${packagedManifest?.id ?? ""}" does not match emdash-plugin.jsonc slug "${identity.plugin}"`,
+    );
+  }
+  if (packagedManifest?.version !== identity.release) {
+    identityErrors.push(
+      `Packaged manifest.json version "${packagedManifest?.version ?? ""}" does not match package.json version "${identity.release}"`,
+    );
+  }
+
+  const baseline = resolveBundleBaseline(baselineBytes, env);
+  const loadedException = await loadReserveExceptionInput({ exceptionPath, env, cwd: root });
+  const backendSha256 = createHash("sha256").update(backendBuffer).digest("hex");
+  const evaluated = evaluateArtifactBudget({
+    artifact: "backend.js",
+    bytes: backendBuffer.byteLength,
+    sha256: backendSha256,
+    plugin: identity.plugin,
+    release: identity.release,
+    baselineBytes: baseline.bytes,
+    baselineName: baseline.name,
+    baselineCommit: baseline.commit,
+    exception: loadedException.exception,
+    targetBytes: INTERNAL_TARGET_BYTES,
+    registryCeilingBytes: REGISTRY_FILE_CEILING_BYTES,
+  });
+
+  const errors = [...identityErrors, ...evaluated.errors];
+  const ok = errors.length === 0;
+  const evaluation = ok
+    ? evaluated
+    : {
+        ...evaluated,
+        ok: false,
+        status: "failed",
+        exceptionApplied: false,
+        exceptionSummary: null,
+        errors,
+      };
+
+  return {
+    workerArtifact,
+    workerBytes: workerBuffer.byteLength,
+    workerSha256,
+    packagedArtifact,
+    packagedManifestArtifact,
+    packagedManifest,
+    identity,
+    baseline,
+    exceptionPath: loadedException.path,
+    evaluation,
+  };
+}
+
+export function formatRegistryBundleSummary(
+  report,
+  { prefix, workerArtifact = null, workerBytes = null, storage = null } = {},
+) {
+  return [
+    ...(prefix ? [prefix] : []),
+    `status=${report.status}`,
+    ...(report.plugin ? [`plugin=${report.plugin}`] : []),
+    ...(report.release ? [`release=${report.release}`] : []),
+    `artifact=${report.artifact}`,
+    ...(workerArtifact ? [`worker_artifact=${workerArtifact}`, `worker_bytes=${workerBytes}`] : []),
+    `backend_bytes=${report.bytes}`,
+    ...(report.baselineName ? [`baseline_name=${report.baselineName}`] : []),
+    `baseline_bytes=${report.baselineBytes ?? "n/a"}`,
+    `delta_bytes=${formatSignedDelta(report.deltaBytes)}`,
+    `internal_budget_bytes=${report.internalBudgetBytes}`,
+    `internal_budget_remaining_bytes=${report.internalBudgetRemainingBytes ?? "n/a"}`,
+    `registry_ceiling_bytes=${report.registryCeilingBytes}`,
+    `registry_capacity_remaining_bytes=${report.registryCapacityRemainingBytes ?? "n/a"}`,
+    `bundle_total_bytes=${report.bundleTotalBytes}`,
+    `bundle_total_remaining_bytes=${report.bundleTotalRemainingBytes}`,
+    `bundle_file_count=${report.bundleFileCount}`,
+    `bundle_file_count_remaining=${report.bundleFileCountRemaining}`,
+    `exception_applied=${report.exceptionApplied}`,
+    ...(report.sha256 ? [`backend_sha256=${report.sha256}`] : []),
+    ...(storage && storage.length ? [`storage=${storage.join(",")}`] : []),
+  ].join(" ");
 }
 
 export async function checkWorkerBundle(path, budget = workerBudget) {

@@ -4,13 +4,10 @@
  * for @dinkuskit/commerce.
  *
  * Modes:
- *   node scripts/bench-checkout-experience.mjs [--baseline-bytes <n>]          # Emit METRIC lines + summary JSON
- *   node scripts/bench-checkout-experience.mjs --verify [--baseline-bytes <n>] # Run differential, post-#395 & randomized-schedule checks
+ *   node scripts/bench-checkout-experience.mjs [--baseline-bytes <n>] [--exception <path>]          # Emit METRIC lines + summary JSON
+ *   node scripts/bench-checkout-experience.mjs --verify [--baseline-bytes <n>] [--exception <path>] # Run differential, post-#395 & randomized-schedule checks
  */
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import {
   bindGuestCheckoutRuntime,
@@ -22,11 +19,9 @@ import {
   NATIVE_GUEST_CHECKOUT_STORAGE,
 } from "../dist/features/checkout/index.js";
 import {
-  INTERNAL_TARGET_BYTES,
-  REGISTRY_FILE_CEILING_BYTES,
-  checkWorkerBundle,
-  evaluateArtifactBudget,
   formatSignedDelta,
+  inspectExtractedRegistryArtifact,
+  parseSharedBundleFlags,
 } from "./repo-contract.mjs";
 
 const READ_MS = 4;
@@ -751,79 +746,48 @@ async function runVerification() {
   }
 
   // 8. Reconciled artifact budget check: label dist/sandbox/plugin.mjs separately and enforce against packaged backend.js
-  const artifacts = await measureArtifacts(baselineBytes);
+  const artifacts = await measureArtifacts(cliOptions);
   console.log([
     "BENCH_VERIFY=PASS",
+    `status=${artifacts.evaluation.status}`,
     `worker_artifact=${artifacts.workerArtifact}`,
     `worker_bytes=${artifacts.workerBytes}`,
     `packaged_artifact=${artifacts.packagedArtifact}`,
     `backend_bytes=${artifacts.evaluation.bytes}`,
-    ...(artifacts.evaluation.baselineBytes !== null
-      ? [`baseline_backend_bytes=${artifacts.evaluation.baselineBytes}`, `delta_backend_bytes=${formatSignedDelta(artifacts.evaluation.deltaBytes)}`]
-      : []),
+    ...(artifacts.evaluation.baselineName ? [`baseline_name=${artifacts.evaluation.baselineName}`] : []),
+    `baseline_backend_bytes=${artifacts.evaluation.baselineBytes ?? "n/a"}`,
+    `delta_backend_bytes=${formatSignedDelta(artifacts.evaluation.deltaBytes)}`,
     `internal_budget_bytes=${artifacts.evaluation.internalBudgetBytes}`,
     `internal_budget_remaining_bytes=${artifacts.evaluation.internalBudgetRemainingBytes}`,
     `registry_ceiling_bytes=${artifacts.evaluation.registryCeilingBytes}`,
     `registry_capacity_remaining_bytes=${artifacts.evaluation.registryCapacityRemainingBytes}`,
+    `exception_applied=${artifacts.evaluation.exceptionApplied}`,
   ].join(" "));
 }
 
-async function measureArtifacts(baselineBytes) {
-  const workerBuffer = await checkWorkerBundle(resolve(WORKER_ARTIFACT), REGISTRY_FILE_CEILING_BYTES);
-  let backendBuffer;
-  try {
-    backendBuffer = await readFile(resolve(PACKAGED_BACKEND_ARTIFACT));
-  } catch (error) {
-    if (error && error.code === "ENOENT") {
-      throw new Error(
-        `Packaged backend.js missing at ${PACKAGED_BACKEND_ARTIFACT}; run "npm run build:sandbox" before running the checkout benchmark`,
-      );
-    }
-    throw error;
-  }
-  let manifest = null;
-  try {
-    manifest = JSON.parse(await readFile(resolve(PACKAGED_MANIFEST_ARTIFACT), "utf8"));
-  } catch (error) {
-    if (!error || error.code !== "ENOENT") throw error;
-  }
-  const backendSha256 = createHash("sha256").update(backendBuffer).digest("hex");
-  const evaluation = evaluateArtifactBudget({
-    artifact: "backend.js",
-    bytes: backendBuffer.byteLength,
-    sha256: backendSha256,
-    plugin: manifest?.id ?? null,
-    release: manifest?.version ?? null,
-    baselineBytes,
-    targetBytes: INTERNAL_TARGET_BYTES,
-    registryCeilingBytes: REGISTRY_FILE_CEILING_BYTES,
-  });
-  assert.equal(evaluation.ok, true, evaluation.errors.join("; "));
-  return {
+async function measureArtifacts({ baselineBytes, exceptionPath }) {
+  const artifacts = await inspectExtractedRegistryArtifact({
     workerArtifact: WORKER_ARTIFACT,
-    workerBytes: workerBuffer.byteLength,
     packagedArtifact: PACKAGED_BACKEND_ARTIFACT,
-    evaluation,
-  };
+    packagedManifestArtifact: PACKAGED_MANIFEST_ARTIFACT,
+    baselineBytes,
+    exceptionPath,
+  });
+  assert.equal(artifacts.evaluation.ok, true, artifacts.evaluation.errors.join("; "));
+  return artifacts;
 }
 
-function parseBaselineBytes(argv) {
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--baseline-bytes") {
-      const raw = argv[i + 1];
-      if (!raw || !/^\d+$/.test(raw)) throw new Error(`Invalid --baseline-bytes value: ${raw}`);
-      return Number(raw);
-    }
+function parseCliArgs(argv) {
+  const { baselineBytes, exceptionPath, rest } = parseSharedBundleFlags(argv);
+  let verify = false;
+  for (const arg of rest) {
+    if (arg === "--verify") verify = true;
+    else throw new Error(`Unknown argument: ${arg}`);
   }
-  if (process.env.COMMERCE_BUNDLE_BASELINE_BYTES) {
-    const raw = process.env.COMMERCE_BUNDLE_BASELINE_BYTES.trim();
-    if (!/^\d+$/.test(raw)) throw new Error(`Invalid COMMERCE_BUNDLE_BASELINE_BYTES value: ${raw}`);
-    return Number(raw);
-  }
-  return null;
+  return { verify, baselineBytes, exceptionPath };
 }
 
-const baselineBytes = parseBaselineBytes(process.argv.slice(2));
+const cliOptions = parseCliArgs(process.argv.slice(2));
 
 async function runBenchmark() {
   const scenarios = [
@@ -874,7 +838,7 @@ async function runBenchmark() {
   }
   samples.sort((a, b) => a - b);
   const wallMedianMs = samples[Math.floor(samples.length / 2)];
-  const artifacts = await measureArtifacts(baselineBytes);
+  const artifacts = await measureArtifacts(cliOptions);
 
   console.log(`METRIC virtual_critical_path_ms=${weightedMs.toFixed(2)}`);
   console.log(`METRIC total_storage_reads=${totalReadsAll}`);
@@ -883,22 +847,25 @@ async function runBenchmark() {
   console.log(`METRIC five_line_vc_ms=${fiveLinePlainMs.toFixed(2)}`);
   console.log(`METRIC max_inflight=${worstInflight}`);
   console.log(`METRIC wall_median_ms=${wallMedianMs.toFixed(3)}`);
+  console.log(`METRIC status=${artifacts.evaluation.status}`);
   console.log(`METRIC worker_artifact=${artifacts.workerArtifact}`);
   console.log(`METRIC worker_bytes=${artifacts.workerBytes}`);
   console.log(`METRIC packaged_artifact=${artifacts.packagedArtifact}`);
   console.log(`METRIC backend_bytes=${artifacts.evaluation.bytes}`);
-  if (artifacts.evaluation.baselineBytes !== null) {
-    console.log(`METRIC baseline_backend_bytes=${artifacts.evaluation.baselineBytes}`);
-    console.log(`METRIC delta_backend_bytes=${formatSignedDelta(artifacts.evaluation.deltaBytes)}`);
+  if (artifacts.evaluation.baselineName) {
+    console.log(`METRIC baseline_name=${artifacts.evaluation.baselineName}`);
   }
+  console.log(`METRIC baseline_backend_bytes=${artifacts.evaluation.baselineBytes ?? "n/a"}`);
+  console.log(`METRIC delta_backend_bytes=${formatSignedDelta(artifacts.evaluation.deltaBytes)}`);
   console.log(`METRIC internal_budget_bytes=${artifacts.evaluation.internalBudgetBytes}`);
   console.log(`METRIC internal_budget_remaining_bytes=${artifacts.evaluation.internalBudgetRemainingBytes}`);
   console.log(`METRIC registry_ceiling_bytes=${artifacts.evaluation.registryCeilingBytes}`);
   console.log(`METRIC registry_capacity_remaining_bytes=${artifacts.evaluation.registryCapacityRemainingBytes}`);
+  console.log(`METRIC exception_applied=${artifacts.evaluation.exceptionApplied}`);
   console.log(`BREAKDOWN ${JSON.stringify(breakdown)}`);
 }
 
-if (process.argv.includes("--verify")) {
+if (cliOptions.verify) {
   await runVerification();
 } else {
   await runBenchmark();

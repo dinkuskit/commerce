@@ -198,11 +198,17 @@ Both `npm run build:sandbox` (`scripts/check-registry-bundle.mjs`) and
 **8,192-byte (8 KiB)** emergency reserve below EmDash's **131,072-byte (128 KiB)**
 decompressed per-file ceiling, while preserving EmDash's **262,144-byte** total
 decompressed size and **20-file** bundle limits. `dist/sandbox/plugin.mjs` is
-labeled separately. Using any of the reserve requires an explicit maintainer
-approval bound to the plugin, release, artifact SHA-256, exact extra bytes,
-merchant benefit, alternatives tried, emergency room left, approving maintainer,
-and dated recovery owner; any artifact change requires fresh review, and nothing
-can override the upstream 131,072-byte ceiling. See
+labeled separately. Default runs also emit a signed byte delta against the
+named first-pilot baseline (`commerce-pilot-cb3e632b`, `122,879` bytes at
+`cb3e632bd32602487f068bba71c0c2aaf8e88264`, distinct from a rolling comparison
+to `main`; override with `--baseline-bytes` or `COMMERCE_BUNDLE_BASELINE_BYTES`).
+Using any of the reserve requires an explicit maintainer approval supplied via
+`COMMERCE_RESERVE_EXCEPTION_FILE` (or `--exception <path>`) and bound to the
+exact plugin, release, artifact SHA-256, extra bytes, merchant benefit,
+alternatives tried, emergency room left, approving maintainer, and dated
+recovery owner (evaluated against real time); any artifact change requires fresh
+review, no approval is checked into the repo, and nothing can override the
+upstream 131,072-byte ceiling. See
 [CONTRIBUTING.md](https://github.com/dinkuskit/.github/blob/main/CONTRIBUTING.md)
 for the shared reserve policy.
 

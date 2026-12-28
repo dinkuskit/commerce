@@ -1,65 +1,56 @@
 import { bundlePlugin } from '@emdash-cms/plugin-cli';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { writeRouteManifest } from './route-manifest.mjs';
 import {
   REGISTRY_FILE_CEILING_BYTES,
   checkWorkerBundle,
-  formatSignedDelta,
+  formatRegistryBundleSummary,
   inspectRegistryTarball,
+  loadReserveExceptionInput,
+  parseSharedBundleFlags,
+  readPackagePluginIdentity,
+  resolveBundleBaseline,
 } from './repo-contract.mjs';
 
 function parseArgs(argv) {
+  const { baselineBytes, exceptionPath, rest } = parseSharedBundleFlags(argv);
   const options = {
     tarball: null,
     worker: null,
-    baselineBytes: null,
-    exceptionPath: null,
-    now: undefined,
+    baselineBytes,
+    exceptionPath,
     json: false,
   };
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
     if (arg === '--json') {
       options.json = true;
     } else if (arg === '--tarball') {
-      options.tarball = argv[++i] ?? null;
+      const value = rest[++i];
+      if (!value || value.startsWith('--')) throw new Error('Missing value for --tarball');
+      options.tarball = value;
     } else if (arg === '--worker') {
-      options.worker = argv[++i] ?? null;
-    } else if (arg === '--baseline-bytes') {
-      const raw = argv[++i];
-      if (raw === undefined || !/^\d+$/.test(raw)) {
-        throw new Error(`Invalid --baseline-bytes value: ${raw}`);
-      }
-      options.baselineBytes = Number(raw);
-    } else if (arg === '--exception') {
-      options.exceptionPath = argv[++i] ?? null;
-    } else if (arg === '--now') {
-      options.now = argv[++i];
+      const value = rest[++i];
+      if (!value || value.startsWith('--')) throw new Error('Missing value for --worker');
+      options.worker = value;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
-  }
-  if (options.baselineBytes === null && process.env.COMMERCE_BUNDLE_BASELINE_BYTES) {
-    const raw = process.env.COMMERCE_BUNDLE_BASELINE_BYTES.trim();
-    if (!/^\d+$/.test(raw)) {
-      throw new Error(`Invalid COMMERCE_BUNDLE_BASELINE_BYTES value: ${raw}`);
-    }
-    options.baselineBytes = Number(raw);
   }
   return options;
 }
 
 const options = parseArgs(process.argv.slice(2));
-const exception = options.exceptionPath
-  ? JSON.parse(await readFile(resolve(options.exceptionPath), 'utf8'))
-  : null;
+const baseline = resolveBundleBaseline(options.baselineBytes);
+const { exception } = await loadReserveExceptionInput({ exceptionPath: options.exceptionPath });
 
 const inspectOnly = Boolean(options.tarball);
 let workerArtifact = null;
 let workerBytes = null;
 let workerSha256 = null;
+let expectedIdentity = null;
 let tarballPath;
 let extractDir;
 
@@ -72,6 +63,7 @@ if (inspectOnly) {
     workerSha256 = createHash('sha256').update(worker).digest('hex');
   }
 } else {
+  expectedIdentity = await readPackagePluginIdentity(resolve('.'));
   workerArtifact = options.worker ?? 'dist/sandbox/plugin.mjs';
   const worker = await checkWorkerBundle(resolve(workerArtifact), REGISTRY_FILE_CEILING_BYTES);
   workerBytes = worker.byteLength;
@@ -90,44 +82,32 @@ if (inspectOnly) {
 
 const { report, manifest } = await inspectRegistryTarball(tarballPath, {
   extractDir,
-  baselineBytes: options.baselineBytes,
+  plugin: expectedIdentity?.plugin ?? null,
+  release: expectedIdentity?.release ?? null,
+  baselineBytes: baseline.bytes,
+  baselineName: baseline.name,
+  baselineCommit: baseline.commit,
   exception,
-  now: options.now,
 });
 
+const storage = manifest?.storage ? Object.keys(manifest.storage).sort() : [];
 const payload = {
   ...report,
   workerArtifact,
   workerBytes,
   workerSha256,
-  storage: manifest?.storage ? Object.keys(manifest.storage).sort() : [],
+  storage,
 };
 
 if (!report.ok) {
   if (options.json) {
     console.error(JSON.stringify(payload, null, 2));
   } else {
-    console.error([
-      'registry_bundle=fail',
-      `status=${report.status}`,
-      ...(report.plugin ? [`plugin=${report.plugin}`] : []),
-      ...(report.release ? [`release=${report.release}`] : []),
-      `artifact=${report.artifact}`,
-      ...(workerArtifact ? [`worker_artifact=${workerArtifact}`, `worker_bytes=${workerBytes}`] : []),
-      `backend_bytes=${report.bytes}`,
-      `baseline_bytes=${report.baselineBytes ?? 'n/a'}`,
-      `delta_bytes=${formatSignedDelta(report.deltaBytes)}`,
-      `internal_budget_bytes=${report.internalBudgetBytes}`,
-      `internal_budget_remaining_bytes=${report.internalBudgetRemainingBytes ?? 'n/a'}`,
-      `registry_ceiling_bytes=${report.registryCeilingBytes}`,
-      `registry_capacity_remaining_bytes=${report.registryCapacityRemainingBytes ?? 'n/a'}`,
-      `bundle_total_bytes=${report.bundleTotalBytes}`,
-      `bundle_total_remaining_bytes=${report.bundleTotalRemainingBytes}`,
-      `bundle_file_count=${report.bundleFileCount}`,
-      `bundle_file_count_remaining=${report.bundleFileCountRemaining}`,
-      `exception_applied=${report.exceptionApplied}`,
-      ...(report.sha256 ? [`backend_sha256=${report.sha256}`] : []),
-    ].join(' '));
+    console.error(formatRegistryBundleSummary(report, {
+      prefix: 'registry_bundle=fail',
+      workerArtifact,
+      workerBytes,
+    }));
     for (const error of report.errors) console.error(error);
   }
   process.exit(1);
@@ -136,35 +116,18 @@ if (!report.ok) {
 if (options.json) {
   console.log(JSON.stringify(payload, null, 2));
 } else {
-  console.log([
-    'registry_bundle=pass',
-    `status=${report.status}`,
-    ...(report.plugin ? [`plugin=${report.plugin}`] : []),
-    ...(report.release ? [`release=${report.release}`] : []),
-    `artifact=${report.artifact}`,
-    ...(workerArtifact ? [`worker_artifact=${workerArtifact}`, `worker_bytes=${workerBytes}`] : []),
-    `backend_bytes=${report.bytes}`,
-    `baseline_bytes=${report.baselineBytes ?? 'n/a'}`,
-    `delta_bytes=${formatSignedDelta(report.deltaBytes)}`,
-    `internal_budget_bytes=${report.internalBudgetBytes}`,
-    `internal_budget_remaining_bytes=${report.internalBudgetRemainingBytes}`,
-    `registry_ceiling_bytes=${report.registryCeilingBytes}`,
-    `registry_capacity_remaining_bytes=${report.registryCapacityRemainingBytes}`,
-    `bundle_total_bytes=${report.bundleTotalBytes}`,
-    `bundle_total_remaining_bytes=${report.bundleTotalRemainingBytes}`,
-    `bundle_file_count=${report.bundleFileCount}`,
-    `bundle_file_count_remaining=${report.bundleFileCountRemaining}`,
-    `exception_applied=${report.exceptionApplied}`,
-    `backend_sha256=${report.sha256}`,
-    ...(manifest?.storage ? [`storage=${Object.keys(manifest.storage).sort().join(',')}`] : []),
-  ].join(' '));
+  console.log(formatRegistryBundleSummary(report, {
+    prefix: 'registry_bundle=pass',
+    workerArtifact,
+    workerBytes,
+    storage,
+  }));
 }
 
 if (!inspectOnly) {
-  const { version } = JSON.parse(await readFile(resolve('package.json'), 'utf8'));
   const routeManifest = await writeRouteManifest(resolve('.'), {
     package: '@dinkuskit/commerce',
-    version,
+    version: expectedIdentity.release,
     file: 'backend.js',
     bytes: report.bytes,
     sha256: report.sha256,

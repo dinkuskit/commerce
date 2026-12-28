@@ -5,14 +5,26 @@ import { BETA_SLUG_SUFFIX, betaManifest, isPrereleaseVersion } from './beta-rele
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inspectRegistryTarball } from './repo-contract.mjs';
+import {
+  formatRegistryBundleSummary,
+  inspectRegistryTarball,
+  loadReserveExceptionInput,
+  parseSharedBundleFlags,
+  resolveBundleBaseline,
+} from './repo-contract.mjs';
 import { stageRegistryListing } from './stage-registry-listing.mjs';
 
 // Keep official release preparation, but give it Commerce's already audited
 // prebundle. A directory inside this Git checkout would be rediscovered from
 // the repository root and collide with the raw-source manifest.
 const root = process.cwd();
-const selector = process.argv[2];
+const { baselineBytes, exceptionPath, rest } = parseSharedBundleFlags(process.argv.slice(2));
+if (rest.length > 1) {
+  throw new Error(`Unexpected release preparation arguments: ${rest.slice(1).join(' ')}`);
+}
+const selector = rest[0];
+const baseline = resolveBundleBaseline(baselineBytes);
+const { exception } = await loadReserveExceptionInput({ exceptionPath, cwd: root });
 const manifestSource = await readFile(resolve(root, 'emdash-plugin.jsonc'), 'utf8');
 const packageSource = await readFile(resolve(root, 'package.json'), 'utf8');
 const manifest = JSON.parse(manifestSource);
@@ -75,6 +87,10 @@ try {
   const { report } = await inspectRegistryTarball(preparedTarball, {
     plugin: effectiveManifest.slug,
     release: effectiveVersion,
+    baselineBytes: baseline.bytes,
+    baselineName: baseline.name,
+    baselineCommit: baseline.commit,
+    exception,
   });
   if (!report.ok) {
     throw new Error(`Prepared Registry bundle failed budget validation:\n${report.errors.join('\n')}`);
@@ -88,16 +104,9 @@ try {
   if (process.env.GITHUB_OUTPUT) {
     await appendFile(process.env.GITHUB_OUTPUT, Object.entries(fields).map(([key, value]) => `${key}=${value}\n`).join(''));
   }
-  console.log([
-    `Prepared ${selector}: ${output}`,
-    `artifact=${report.artifact}`,
-    `backend_bytes=${report.bytes}`,
-    `internal_budget_remaining_bytes=${report.internalBudgetRemainingBytes}`,
-    `registry_capacity_remaining_bytes=${report.registryCapacityRemainingBytes}`,
-    `bundle_total_bytes=${report.bundleTotalBytes}`,
-    `bundle_file_count=${report.bundleFileCount}`,
-    `backend_sha256=${report.sha256}`,
-  ].join(' '));
+  console.log(formatRegistryBundleSummary(report, {
+    prefix: `Prepared ${selector}: ${output}`,
+  }));
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

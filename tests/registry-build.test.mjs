@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REGISTRY_BUILD } from '../dist/shared/registry-build.js';
 import {
   INTERNAL_TARGET_BYTES,
   REGISTRY_FILE_CEILING_BYTES,
-  evaluateArtifactBudget,
-  releaseBudget,
+  inspectExtractedRegistryArtifact,
+  workerBudget,
 } from '../scripts/repo-contract.mjs';
 
 // Code only an Inventory provider makes reachable: a managed item's stock read,
@@ -30,7 +30,7 @@ test('the library build keeps every Manage stock path and no coupon code', async
 });
 
 test('the Registry build drops the Manage stock, stock reservation and Pack paths it cannot reach, and has no coupon code', async () => {
-  const backend = await readFile(new URL('../dist/sandbox/plugin.mjs', import.meta.url), 'utf8');
+  const backend = await readFile(resolve('dist/sandbox/plugin.mjs'), 'utf8');
   for (const marker of [...INVENTORY_ONLY, ...COUPON_GONE]) assert.ok(!backend.includes(marker), marker);
   // What stays: the v1 refusal clerks see, the unmanaged stock status choices, and the add-ons door.
   assert.ok(backend.includes('Manage stock is coming soon and cannot be turned on.'));
@@ -42,9 +42,9 @@ test('the Registry build drops the Manage stock, stock reservation and Pack path
 // Hosted addresses (never the "dinkuskit.commerce." schema names), a way to call one, and what Connect and the relay left behind.
 const HOSTED = /dinkuskit\.com(?!merce)|\.http\b|store-passes|store-connection|store-proof|dk_store_|checkout\/wakes|Bearer |Create shipping label|Ship, when connected/;
 
-test('the released plugin asks for no network access, names no hosted service, and stays under the release budget', async () => {
+test('the released plugin asks for no network access, names no hosted service, and satisfies the packaged backend budget', async () => {
   // .tmp/registry-bundle is what scripts/check-registry-bundle.mjs unpacked from the real release archive.
-  const read = file => readFile(new URL('../' + file, import.meta.url), 'utf8');
+  const read = file => readFile(resolve(file), 'utf8');
   for (const [manifestFile, backendFile] of [['dist/sandbox/manifest.json', 'dist/sandbox/plugin.mjs'],
     ['.tmp/registry-bundle/extracted/manifest.json', '.tmp/registry-bundle/extracted/backend.js']]) {
     const manifest = JSON.parse(await read(manifestFile)), backend = await read(backendFile);
@@ -53,42 +53,49 @@ test('the released plugin asks for no network access, names no hosted service, a
     assert.doesNotMatch(JSON.stringify(manifest), /network:|payments\.dinkuskit|ship\.dinkuskit|store-proof|plugin:uninstall|checkout_readiness/, manifestFile);
     assert.deepEqual(Object.entries(manifest.admin.settingsSchema).map(([key, setting]) => [key, setting.type]), [['host_proof_key', 'secret']]);
     assert.equal(HOSTED.test(backend), false, backendFile);
-    assert.ok(Buffer.byteLength(backend) <= releaseBudget, backendFile);
+    assert.ok(Buffer.byteLength(backend) <= workerBudget, backendFile);
   }
   // The release build cuts long strings into shared pieces, so the same is checked before it does.
   const bundled = await read('.tmp/sandbox-source/bundled/plugin.js');
   assert.equal(HOSTED.exec(bundled)?.[0], undefined);
   assert.deepEqual([...new Set(bundled.match(/https?:\/\/[\w.-]+/g))].filter(url => !url.endsWith('.invalid')), []);
 
-  // Packaged backend.js matches dist/sandbox/plugin.mjs and stays within the internal target with no exception granted.
-  const workerBuf = await readFile(new URL('../dist/sandbox/plugin.mjs', import.meta.url));
-  const packagedBuf = await readFile(new URL('../.tmp/registry-bundle/extracted/backend.js', import.meta.url));
-  const packagedManifest = JSON.parse(await read('.tmp/registry-bundle/extracted/manifest.json'));
+  // Packaged backend.js matches dist/sandbox/plugin.mjs and satisfies the shared budget check
+  // (strictly <= 122,880 B by default, or an unexpired exact-artifact scoped approval via COMMERCE_RESERVE_EXCEPTION_FILE).
+  const workerBuf = await readFile(resolve('dist/sandbox/plugin.mjs'));
+  const packagedBuf = await readFile(resolve('.tmp/registry-bundle/extracted/backend.js'));
   assert.deepEqual(packagedBuf, workerBuf);
-  const evaluation = evaluateArtifactBudget({
-    artifact: 'backend.js',
-    bytes: packagedBuf.byteLength,
-    sha256: createHash('sha256').update(packagedBuf).digest('hex'),
-    plugin: packagedManifest.id,
-    release: packagedManifest.version,
-  });
+
+  const artifacts = await inspectExtractedRegistryArtifact({ root: process.cwd() });
+  const { evaluation } = artifacts;
   assert.equal(evaluation.ok, true, evaluation.errors.join('; '));
-  assert.equal(evaluation.status, 'within-target');
-  assert.equal(evaluation.exceptionApplied, false);
+  if (!artifacts.exceptionPath) {
+    assert.equal(evaluation.status, 'within-target');
+    assert.equal(evaluation.exceptionApplied, false);
+    assert.ok(packagedBuf.byteLength <= INTERNAL_TARGET_BYTES);
+  } else {
+    const overTarget = packagedBuf.byteLength > INTERNAL_TARGET_BYTES;
+    assert.equal(evaluation.status, overTarget ? 'approved-reserve-exception' : 'within-target');
+    assert.equal(evaluation.exceptionApplied, overTarget);
+  }
   assert.equal(evaluation.internalBudgetRemainingBytes, INTERNAL_TARGET_BYTES - packagedBuf.byteLength);
   assert.equal(evaluation.registryCapacityRemainingBytes, REGISTRY_FILE_CEILING_BYTES - packagedBuf.byteLength);
+  assert.equal(evaluation.deltaBytes, packagedBuf.byteLength - artifacts.baseline.bytes);
 });
 
-test('the checkout benchmark verifier exercises current checkout and reports both margins against packaged backend.js', () => {
-  const root = fileURLToPath(new URL('../', import.meta.url));
-  const output = execFileSync(process.execPath, ['scripts/bench-checkout-experience.mjs', '--verify'], {
-    cwd: root,
+test('the checkout benchmark verifier exercises current checkout and reports signed delta and both margins against packaged backend.js', () => {
+  const benchScript = fileURLToPath(new URL('../scripts/bench-checkout-experience.mjs', import.meta.url));
+  const output = execFileSync(process.execPath, [benchScript, '--verify'], {
+    cwd: process.cwd(),
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   assert.match(output, /BENCH_VERIFY=PASS/);
+  assert.match(output, /status=(within-target|approved-reserve-exception)/);
   assert.match(output, /worker_artifact=dist\/sandbox\/plugin\.mjs worker_bytes=\d+/);
   assert.match(output, /packaged_artifact=\.tmp\/registry-bundle\/extracted\/backend\.js backend_bytes=\d+/);
-  assert.match(output, /internal_budget_bytes=122880 internal_budget_remaining_bytes=\d+/);
+  assert.match(output, /baseline_name=(commerce-pilot-cb3e632b|override) baseline_backend_bytes=\d+ delta_backend_bytes=[+-]\d+/);
+  assert.match(output, /internal_budget_bytes=122880 internal_budget_remaining_bytes=-?\d+/);
   assert.match(output, /registry_ceiling_bytes=131072 registry_capacity_remaining_bytes=\d+/);
+  assert.match(output, /exception_applied=(true|false)/);
 });
