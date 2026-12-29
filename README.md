@@ -38,7 +38,7 @@ doesn’t enable managed stock or checkout reservations. Coupons and Ship
 are optional. You can fulfill orders by hand.
 
 Upgrading from the retired native plugin? Its data won’t migrate automatically.
-Read the [installation notes](docs/guide.md#sandbox-distribution) first.
+Read the [installation notes](https://github.com/dinkuskit/commerce/blob/main/docs/guide.md#sandbox-distribution) first.
 
 ## For developers
 
@@ -50,7 +50,7 @@ bin/dinkus-commerce.mjs --url https://shop.example catalog list --json
 ```
 
 [Commerce guide](https://dinkuskit.com/docs/reference/commerce) ·
-[Checkout integration](docs/contracts/host-seam.md) ·
-[Local verification](docs/guide.md#development) ·
-[Single-host browser diagnostics](docs/guide.md#single-host-browser-diagnostics) ·
-[CLI](docs/CLI-SPEC.md) · [Releases](CHANGELOG.md)
+[Checkout integration](https://github.com/dinkuskit/commerce/blob/main/docs/contracts/host-seam.md) ·
+[Local verification](https://github.com/dinkuskit/commerce/blob/main/docs/guide.md#development) ·
+[Single-host browser diagnostics](https://github.com/dinkuskit/commerce/blob/main/docs/guide.md#single-host-browser-diagnostics) ·
+[CLI](https://github.com/dinkuskit/commerce/blob/main/docs/CLI-SPEC.md) · [Releases](https://github.com/dinkuskit/commerce/blob/main/CHANGELOG.md)
