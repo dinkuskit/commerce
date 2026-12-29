@@ -443,7 +443,8 @@ export interface GuestCheckoutPricingSummary {
   couponDiscount: Money;
   netMerchandise: Money;
   shipping: { mode: "free" | "flat"; charge: Money };
-  tax: Money;
+  /** Absent when no tax answer priced the order. */
+  tax?: Money;
   finalTotal: Money;
 }
 

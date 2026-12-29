@@ -28,7 +28,7 @@ export const earliestHoldVerificationAt = (a: CheckoutAttempt, now = 0): number 
 const publicPricing = (p: CheckoutPricingSnapshot) => structuredClone({
   merchandiseSubtotal: p.merchandiseSubtotal, couponDiscount: p.couponDiscount, netMerchandise: p.netMerchandise,
   shipping: { mode: p.shipping.mode, charge: p.shipping.charge },
-  tax: p.tax ?? { currency: "USD" as const, minor: "0" }, finalTotal: p.finalTotal,
+  ...p.tax && { tax: p.tax }, finalTotal: p.finalTotal,
 });
 const optOf = (s: Pick<CheckoutAttempt, "variantSelections">) => s.variantSelections ? { variantSelections: structuredClone(s.variantSelections) } : {};
 const priOf = (s: { pricing?: CheckoutPricingSnapshot }) => s.pricing ? { pricing: publicPricing(s.pricing) } : {};

@@ -367,7 +367,8 @@ test("storefront agent feeds project aiProjection, policies, and virtual-card mi
 
   const agentsMd = buildStorefrontAgentsMd(options);
   assert.match(agentsMd, /data-checkout-total-minor/);
-  assert.match(agentsMd, /tax: \{ currency: "USD", minor: "0" \}/);
+  assert.match(agentsMd, /`tax\?: \{ currency: "USD", minor: "\.\.\." \}` \(omitted when untaxed; present only when a tax answer priced the checkout\)/);
+  assert.doesNotMatch(agentsMd, /tax: \{ currency: "USD", minor: "0" \}/);
   assert.match(agentsMd, /\/_emdash\/api\/plugins\/r_gshdrqaldna3r7sn\/catalog\/public/);
   assert.match(agentsMd, /\/_emdash\/api\/plugins\/r_gshdrqaldna3r7sn\/checkout\/guest\/prepare/);
   assert.match(agentsMd, /\/_emdash\/api\/plugins\/r_gshdrqaldna3r7sn\/checkout\/guest\/start/);
