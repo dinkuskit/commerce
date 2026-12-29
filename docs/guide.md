@@ -23,7 +23,7 @@ Orders and Commerce settings. Commerce provides the private `catalog`
 and `orders` routes, a publish check, public catalog and checkout routes,
 order lookup and private endpoints for the store's server
 (`checkout/host`, `checkout/session`, `checkout/financial-event` and
-`fulfillment`). The [Store Template](https://github.com/dinkuskit/template-store)
+`fulfillment`). The [Template Store](https://github.com/dinkuskit/template-store)
 uses [Host](https://github.com/dinkuskit/host) for these integrations.
 Read the [contract](contracts/host-seam.md) before connecting your own server.
 
@@ -37,12 +37,11 @@ default export and the `dinkusCommerce` descriptor) is gone; a site that
 mounted it installs the Registry build instead. Native camelCase storage gets no
 migration to the Registry build's snake_case.
 
-Coupons: Commerce carries no coupon code. Coupons are their own Registry plugin
-in the store (`dinkus-coupons`), and the store's own code hands its answer to
-Commerce's private add-ons door, `checkout/addons/start`, which checks it against
-Commerce's own prices and does the totals
-([add-ons contract](implementation/addons-door.md)). The coupon library, the hosted coupon port and
-the `./features/coupons` export are removed.
+[Coupons](https://github.com/dinkuskit/coupons) is in development. Commerce
+provides an [add-ons contract](implementation/addons-door.md) for integrators.
+The store’s server sends a discount proposal to `checkout/addons/start`,
+where Commerce checks its own prices and calculates the totals. Commerce
+doesn’t ship a coupon library, hosted coupon port or `./features/coupons` export.
 
 ## Versions and scope
 

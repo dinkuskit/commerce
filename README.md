@@ -7,7 +7,7 @@ then follow paid orders through fulfillment in the same admin.
 Install **DinkusKit Commerce** (`dinkus-commerce`) from the EmDash Registry.
 The plugin runs in your store’s Worker and needs no network access or
 DinkusKit.com account. Your site supplies the storefront. Starting fresh?
-The [Store Template](https://github.com/dinkuskit/template-store) includes
+The [Template Store](https://github.com/dinkuskit/template-store) includes
 product pages, a cart and checkout.
 
 ## Create a draft product
@@ -34,8 +34,11 @@ before accepting live payments.
 ## Status
 
 The Registry build uses manual availability. Installing Inventory alone
-doesn’t enable managed stock or checkout reservations. Coupons and Ship
-are optional. You can fulfill orders by hand.
+doesn’t enable managed stock or checkout reservations.
+
+[Ship](https://github.com/dinkuskit/ship) is optional. To record a shipment
+by hand, open the paid order in **Orders** and select **Complete order**.
+[Coupons](https://github.com/dinkuskit/coupons) is still in development.
 
 Upgrading from the retired native plugin? Its data won’t migrate automatically.
 Read the [installation notes](https://github.com/dinkuskit/commerce/blob/main/docs/guide.md#sandbox-distribution) first.
@@ -49,8 +52,11 @@ to read its public catalog.
 bin/dinkus-commerce.mjs --url https://shop.example catalog list --json
 ```
 
+Repository guides follow `main`. For an installed release, select its
+matching `vX.Y.Z` tag on GitHub.
+
 [Commerce guide](https://dinkuskit.com/docs/reference/commerce) ·
 [Checkout integration](https://github.com/dinkuskit/commerce/blob/main/docs/contracts/host-seam.md) ·
-[Local verification](https://github.com/dinkuskit/commerce/blob/main/docs/guide.md#development) ·
+[Local verification](https://github.com/dinkuskit/commerce/blob/main/docs/guide.md#local-verification) ·
 [Single-host browser diagnostics](https://github.com/dinkuskit/commerce/blob/main/docs/guide.md#single-host-browser-diagnostics) ·
 [CLI](https://github.com/dinkuskit/commerce/blob/main/docs/CLI-SPEC.md) · [Releases](https://github.com/dinkuskit/commerce/blob/main/CHANGELOG.md)
