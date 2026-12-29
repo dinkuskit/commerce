@@ -284,10 +284,68 @@ test("a tax answer taxes each line after discounts and shipping, rounding each l
   // A rate of zero on every line and on shipping still records tax, at zero.
   const zero = await startCheckout(state.execution, "untaxed", withSyntheticCheckoutContact({ lines: cart, addons: [taxAnswer(["0", "0"], { shipRate: "0" })] }));
   assert.deepEqual([zero.payment.pricing.tax.minor, zero.payment.pricing.finalTotal.minor], ["0", "300"]);
+  const shownZero = projectGuestCheckout({ ...zero, phase: "paid", order: { orderId: "order-zero", receiptId: "receipt-zero", total: zero.payment.total, pricing: zero.payment.pricing } }, 2000);
+  assert.deepEqual(shownZero.pricing.tax, { currency: "USD", minor: "0" });
+  assert.deepEqual(shownZero.order.pricing.tax, { currency: "USD", minor: "0" });
   // Without a tax answer the pricing carries no tax at all, so a Payments service that knows no tax still takes it.
   const plain = await startCheckout(state.execution, "plain", withSyntheticCheckoutContact({ lines: cart, addons: [answer()] }));
   assert.equal("tax" in plain.payment.pricing, false);
   assert.equal(plain.payment.pricing.lines.some(line => "tax" in line), false);
+  const shownPlain = projectGuestCheckout({ ...plain, phase: "paid", order: { orderId: "order-plain", receiptId: "receipt-plain", total: plain.payment.total, pricing: plain.payment.pricing } }, 2000);
+  assert.equal("tax" in shownPlain.pricing, false);
+  assert.equal("tax" in shownPlain.order.pricing, false);
+});
+
+test("projectGuestCheckout omits tax on untaxed orders (including non-USD) and preserves explicit tax snapshots", () => {
+  const money = (currency, minor) => ({ currency, minor });
+  const makeAttempt = (currency, tax) => {
+    const pricing = {
+      schema: "dinkuskit.commerce.checkout-pricing/v1",
+      merchandiseSubtotal: money(currency, "1000"),
+      couponDiscount: money(currency, "0"),
+      netMerchandise: money(currency, "1000"),
+      shipping: { configurationId: "ship-1", revision: 1, mode: "free", charge: money(currency, "0") },
+      ...(tax !== undefined ? { tax } : {}),
+      finalTotal: money(currency, tax ? String(1000 + Number(tax.minor)) : "1000"),
+      lines: [],
+    };
+    return {
+      attemptId: `att-${currency}-${tax?.minor ?? "none"}`,
+      cart: [{ catalogItemId: "one", quantity: 1 }],
+      payment: {
+        attemptId: `att-${currency}-${tax?.minor ?? "none"}`,
+        bindingRef: "binding-1",
+        lines: [{ catalogItemId: "one", quantity: 1, name: "One", unitPrice: money(currency, "1000") }],
+        total: pricing.finalTotal,
+        pricing,
+        paymentMethods: ["card"],
+        paymentWindow: { minSeconds: 1800, maxSeconds: 1860 },
+      },
+      phase: "paid",
+      order: {
+        orderId: `ord-${currency}`,
+        receiptId: `rec-${currency}`,
+        attemptId: `att-${currency}-${tax?.minor ?? "none"}`,
+        paymentId: "pay-1",
+        lines: [{ catalogItemId: "one", quantity: 1, name: "One", unitPrice: money(currency, "1000") }],
+        total: pricing.finalTotal,
+        pricing,
+      },
+    };
+  };
+
+  for (const currency of ["USD", "EUR", "GBP"]) {
+    const untaxed = projectGuestCheckout(makeAttempt(currency, undefined), 2000);
+    assert.equal("tax" in untaxed.pricing, false);
+    assert.equal("tax" in untaxed.order.pricing, false);
+    assert.equal(untaxed.pricing.finalTotal.currency, currency);
+  }
+
+  for (const [currency, tax] of [["USD", money("USD", "85")], ["USD", money("USD", "0")], ["EUR", money("EUR", "190")], ["GBP", money("GBP", "0")]]) {
+    const taxed = projectGuestCheckout(makeAttempt(currency, tax), 2000);
+    assert.deepEqual(taxed.pricing.tax, tax);
+    assert.deepEqual(taxed.order.pricing.tax, tax);
+  }
 });
 
 test("a tax answer for another address, or with a missing or malformed rate, freezes nothing", async (t) => {

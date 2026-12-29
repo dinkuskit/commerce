@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 // COMMERCE_UPGRADE_SPEC=registry-upgrade-sales-tax.spec.mjs (dinkuskit/tax ledger tax-picks-rate-commerce-does-math).
 // "old": Commerce 0.8.0 keeps a shopper's cart key, that cart's checkout with its frozen pricing, a paid order with
 // its pricing, and a saved setting, all in 0.8.0's own untaxed shapes. "bridge" and "new": this build, on 0.8.0's
-// EmDash and then on this checkout's, rewrites none of them; the old checkout still opens and reads as $0.00 tax;
+// EmDash and then on this checkout's, rewrites none of them; the old checkout still opens with no tax key;
 // the order lookup answers the old order with no tax at all; and Orders shows the old order with no Sales tax row.
 // A taxed checkout on this build is proved through the add-ons door in workerd (registry-checkout-services).
 const phase = process.env.COMMERCE_UPGRADE_PHASE;
@@ -87,13 +87,14 @@ for (const step of ["bridge", "new"]) {
     const trace = [];
     // 1. Loading this build rewrites nothing 0.8.0 kept.
     expect(rawRows(database)).toEqual(before.rows);
-    // 2. The 0.8.0 checkout still opens with its frozen prices, and its tax reads as $0.00.
+    // 2. The 0.8.0 checkout still opens with its frozen prices, and untaxed pricing omits tax.
     const cart = await (await request.post(CART, { data: {}, headers: headers(KEY) })).json();
     expect(cart.data.ok).toBe(true);
     trace.push({ label: "0.8.0 checkout", state: cart.data.checkout.state, pricing: cart.data.checkout.pricing ?? null });
     expect(cart.data.checkout.state).toBe("released-retry");
     if (cart.data.checkout.pricing) {
-      expect(cart.data.checkout.pricing).toMatchObject({ couponDiscount: usd("200"), tax: usd("0"), finalTotal: usd("1500") });
+      expect(cart.data.checkout.pricing).toMatchObject({ couponDiscount: usd("200"), finalTotal: usd("1500") });
+      expect("tax" in cart.data.checkout.pricing).toBe(false);
     }
     // 3. The order lookup answers the 0.8.0 order with its pricing and no tax at all.
     const lookup = await (await request.post(LOOKUP, { data: { orderNumber: "1001", email: "kim@example.test" }, headers: headers() })).json();

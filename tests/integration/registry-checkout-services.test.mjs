@@ -171,6 +171,7 @@ test('the add-ons door prices checkout with an add-on answer, and the order and 
   assert.equal(Object.hasOwn(pricing, 'coupon'), false);
   assert.equal(state.requests[0].total.minor, '150');
   assert.equal(started.checkout.pricing.couponDiscount.minor, '100');
+  assert.equal('tax' in started.checkout.pricing, false);
   // While its payment is open, the checkout keeps its add-ons: other codes are refused, the same codes replay it.
   assert.equal((await state.invoke(ADDONS, { contact, addons: [{ ...answer(), codes: ['OTHER'] }] }, token)).error.code, 'CHECKOUT_FROZEN');
   assert.equal((await state.invoke(START, { contact }, token)).error.code, 'CHECKOUT_FROZEN');
@@ -190,6 +191,8 @@ test('the add-ons door prices checkout with an add-on answer, and the order and 
   const paid = await state.invoke(STATUS, {}, token);
   assert.equal(paid.checkout.state, 'paid');
   assert.equal(paid.checkout.order.total.minor, '150');
+  assert.equal('tax' in paid.checkout.pricing, false);
+  assert.equal('tax' in paid.checkout.order.pricing, false);
   const order = (await state.cartRecords())[0].attempts[0].order;
   assert.deepEqual(order.addons, [{ from: 'dinkus-coupons', ref: 'hold-1', codes: ['SAVE10'] }]);
   const kept = await state.collections.orders.get(order.orderId);
@@ -248,11 +251,23 @@ test('the add-ons door taxes a couponed checkout after the discount, for the add
   assert.deepEqual([started.checkout.pricing.tax.minor, started.checkout.pricing.finalTotal.minor], ['60', '710']);
   state.setPaid();
   const paid = await state.invoke(STATUS, {}, token);
-  assert.deepEqual([paid.checkout.order.pricing.tax.minor, paid.checkout.order.total.minor], ['60', '710']);
+  assert.deepEqual([paid.checkout.pricing.tax.minor, paid.checkout.order.pricing.tax.minor, paid.checkout.order.total.minor], ['60', '60', '710']);
   const order = (await state.cartRecords())[0].attempts[0].order;
   // The order keeps Tax's id and reference, never the address or the rates.
   assert.deepEqual(order.addons, [{ from: 'dinkus-coupons', ref: 'hold-1', codes: ['SAVE10'] }, { from: 'dinkus-tax', ref: 'tax-1' }]);
   assert.equal((await state.collections.orders.get(order.orderId)).paidOrder.pricing.tax.minor, '60');
+
+  // An explicit $0.00 tax answer still preserves tax: { currency: 'USD', minor: '0' } on receipt projections.
+  const zeroToken = (await state.invoke(PREPARE)).capability.capability;
+  assert.equal((await state.invoke('checkout/guest/cart', { lines: basket.lines, version: null }, zeroToken)).ok, true);
+  const zeroTax = { from: 'dinkus-tax', ref: 'tax-zero', to, shipRate: '0', lines: [{ item: 'hat', price: '250', qty: 1, off: '0', rate: '0' }] };
+  const zeroStarted = await state.invoke(ADDONS, { contact, addons: [zeroTax] }, zeroToken);
+  assert.equal(zeroStarted.ok, true, JSON.stringify(zeroStarted));
+  assert.deepEqual(zeroStarted.checkout.pricing.tax, { currency: 'USD', minor: '0' });
+  state.setPaid();
+  const zeroPaid = await state.invoke(STATUS, {}, zeroToken);
+  assert.deepEqual(zeroPaid.checkout.pricing.tax, { currency: 'USD', minor: '0' });
+  assert.deepEqual(zeroPaid.checkout.order.pricing.tax, { currency: 'USD', minor: '0' });
 });
 
 const zeroPrice = { recordKind: 'catalog-price', recordId: 'hat', catalogItemId: 'hat', regular: { currency: 'USD', minor: '0' } };
