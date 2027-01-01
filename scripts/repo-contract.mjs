@@ -482,6 +482,36 @@ async function collectExtractedFiles(root, directory = root) {
   return entries;
 }
 
+// Sandboxed Registry plugins are Block Kit JSON only. React and Kumo belong to trusted native admin entries.
+const FORBIDDEN_PACKAGE = String.raw`(?:react|react-dom|@cloudflare\/kumo)(?:\/[^"'\`]*)?`;
+const FORBIDDEN_SPECIFIER = new RegExp(`^${FORBIDDEN_PACKAGE}$`);
+const FORBIDDEN_REGISTRY_CODE = [
+  // import/export from, side-effect import, import() and require(), minified or not.
+  new RegExp(String.raw`(?:\bfrom|\bimport|\brequire)\s*\(?\s*(["'\`])${FORBIDDEN_PACKAGE}\1`, "g"),
+  // A copy of React or Kumo inlined into the bundle.
+  /(["'`])react\.(?:transitional\.)?element\1/g,
+  /__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED|__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE/g,
+  /node_modules\/(?:react|react-dom|@cloudflare\/kumo)\//g,
+];
+
+/** Returns each React or Kumo reference found in Registry backend code. */
+export function findForbiddenRegistryCode(code) {
+  return [...new Set(FORBIDDEN_REGISTRY_CODE.flatMap((pattern) => [...code.matchAll(pattern)].map(([match]) => match)))];
+}
+
+/** Walks the sandbox entry's local source graph; packages stay external, so each bare import is checked by name. */
+export async function findForbiddenSandboxImports(entry, root = process.cwd()) {
+  const { build } = await import("esbuild");
+  const { metafile } = await build({
+    entryPoints: [entry], absWorkingDir: root, bundle: true, write: false, metafile: true,
+    packages: "external", format: "esm", platform: "neutral", logLevel: "silent",
+  });
+  return Object.entries(metafile.inputs).flatMap(([file, { imports }]) => [
+    ...(/\.[jt]sx$/.test(file) ? [`${file} is JSX in the sandbox source graph`] : []),
+    ...imports.filter(({ path, external }) => external && FORBIDDEN_SPECIFIER.test(path)).map(({ path }) => `${file} imports ${path}`),
+  ]);
+}
+
 export async function inspectRegistryTarball(tarballPath, options = {}) {
   const extractDir = options.extractDir ?? (await mkdtemp(join(tmpdir(), "commerce-tarball-inspect-")));
   const shouldClean = !options.extractDir;
@@ -495,6 +525,11 @@ export async function inspectRegistryTarball(tarballPath, options = {}) {
     const manifestPlugin = typeof manifest?.id === "string" && manifest.id.trim() ? manifest.id.trim() : null;
     const manifestRelease = typeof manifest?.version === "string" && manifest.version.trim() ? manifest.version.trim() : null;
     const expectedManifestPlugin = options.manifestPlugin ?? options.plugin ?? null;
+    const primaryArtifact = options.primaryArtifact ?? "backend.js";
+    const policyErrors = entries.some((entry) => entry.name === primaryArtifact)
+      ? findForbiddenRegistryCode(await readFile(join(extractDir, primaryArtifact), "utf8"))
+        .map((match) => `Registry ${primaryArtifact} must not contain React or Kumo (Block Kit only): ${match}`)
+      : [];
     const identityErrors = [];
     if (expectedManifestPlugin !== null && manifestPlugin !== expectedManifestPlugin) {
       identityErrors.push(
@@ -508,7 +543,7 @@ export async function inspectRegistryTarball(tarballPath, options = {}) {
     }
     const evaluated = evaluateRegistryBundle({
       entries,
-      primaryArtifact: options.primaryArtifact ?? "backend.js",
+      primaryArtifact,
       plugin: options.plugin ?? manifestPlugin,
       release: manifestRelease,
       baselineBytes: options.baselineBytes ?? null,
@@ -517,7 +552,7 @@ export async function inspectRegistryTarball(tarballPath, options = {}) {
       exception: options.exception ?? null,
       now: options.now,
     });
-    const errors = [...identityErrors, ...evaluated.errors];
+    const errors = [...identityErrors, ...policyErrors, ...evaluated.errors];
     const ok = errors.length === 0;
     const report = ok
       ? evaluated
