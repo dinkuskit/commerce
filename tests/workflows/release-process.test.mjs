@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { gzipSync } from "node:zlib";
 
 import { auditChangesets, parseChangeset } from "../../.github/scripts/check-changeset.mjs";
 import { findMajorViolation } from "../../.github/scripts/check-no-major.mjs";
@@ -14,6 +17,8 @@ import {
 	publishedArtifactMatches,
 	recordMatches,
 	resolvePdsEndpoint,
+	tarballContentsMatch,
+	verifyPdsRelease,
 } from "../../.github/scripts/verify-registry-release.mjs";
 
 const read = (relative) => readFile(new URL(relative, import.meta.url), "utf8");
@@ -338,6 +343,134 @@ test("PDS resolution supports relative and publisher-qualified service IDs", asy
       service: [{ id: "did:plc:other#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: "https://other.example" }],
     }))), /no #atproto_pds service/);
   }
+});
+
+test("verifyPdsRelease falls back to hardened decompressed tarball verification and rejects unsafe PAX headers", async (t) => {
+  const tempDir = await mkdtemp(join(tmpdir(), "commerce-verify-pds-"));
+  t.after(() => rm(tempDir, { recursive: true, force: true }));
+
+  const makeTarBlock = (name, content, mtime, typeflag = "0") => {
+    const data = Buffer.isBuffer(content) ? content : Buffer.from(content);
+    const header = Buffer.alloc(512);
+    header.write(name, 0, "utf8");
+    header.write("0000644\0", 100, "utf8");
+    header.write("0000000\0", 108, "utf8");
+    header.write("0000000\0", 116, "utf8");
+    header.write(`${data.byteLength.toString(8).padStart(11, "0")}\0`, 124, "utf8");
+    header.write(`${mtime.toString(8).padStart(11, "0")}\0`, 136, "utf8");
+    header.fill(0x20, 148, 156);
+    header.write(typeflag, 156, "utf8");
+    header.write("ustar\0", 257, "utf8");
+    header.write("00", 263, "utf8");
+    let sum = 0;
+    for (const byte of header) sum += byte;
+    header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, "utf8");
+    const pad = (512 - (data.byteLength % 512)) % 512;
+    return pad ? Buffer.concat([header, data, Buffer.alloc(pad)]) : Buffer.concat([header, data]);
+  };
+  const makePaxRecord = (key, value) => {
+    const body = ` ${key}=${value}\n`;
+    let len = Buffer.byteLength(body) + 1;
+    while (String(len).length + Buffer.byteLength(body) !== len) {
+      len = String(len).length + Buffer.byteLength(body);
+    }
+    return Buffer.from(`${len}${body}`, "utf8");
+  };
+  const makeTar = (files, mtime, extraBlocks = []) =>
+    gzipSync(
+      Buffer.concat([
+        ...extraBlocks,
+        ...Object.entries(files).map(([name, content]) => makeTarBlock(name, content, mtime)),
+        Buffer.alloc(1024),
+      ]),
+    );
+
+  const tarA = makeTar({ "backend.js": "export default 1;", "manifest.json": '{"version":"0.11.0-beta.2"}' }, 1700000001);
+  const tarB = makeTar({ "backend.js": "export default 1;", "manifest.json": '{"version":"0.11.0-beta.2"}' }, 1700000999);
+  const tarMutated = makeTar({ "backend.js": "export default 2;", "manifest.json": '{"version":"0.11.0-beta.2"}' }, 1700000999);
+  const tarWithBenignPax = gzipSync(
+    Buffer.concat([
+      makeTarBlock("PaxHeader/backend.js", Buffer.concat([makePaxRecord("mtime", "1700000999.5"), makePaxRecord("path", "backend.js")]), 1700000999, "x"),
+      makeTarBlock("placeholder", "export default 1;", 1700000999),
+      makeTarBlock("manifest.json", '{"version":"0.11.0-beta.2"}', 1700000999),
+      Buffer.alloc(1024),
+    ]),
+  );
+  const tarWithPaxSize = gzipSync(
+    Buffer.concat([
+      makeTarBlock("PaxHeader/backend.js", makePaxRecord("size", "1"), 1700000999, "x"),
+      makeTarBlock("backend.js", "export default 1;", 1700000999),
+      makeTarBlock("manifest.json", '{"version":"0.11.0-beta.2"}', 1700000999),
+      Buffer.alloc(1024),
+    ]),
+  );
+  const tarWithGlobalPaxSize = makeTar(
+    { "backend.js": "export default 1;", "manifest.json": '{"version":"0.11.0-beta.2"}' },
+    1700000999,
+    [makeTarBlock("pax_global_header", makePaxRecord("size", "1"), 1700000999, "g")],
+  );
+  const tarWithMalformedPax = gzipSync(
+    Buffer.concat([
+      makeTarBlock("PaxHeader/backend.js", Buffer.from("999 size=1\n", "utf8"), 1700000999, "x"),
+      makeTarBlock("backend.js", "export default 1;", 1700000999),
+      makeTarBlock("manifest.json", '{"version":"0.11.0-beta.2"}', 1700000999),
+      Buffer.alloc(1024),
+    ]),
+  );
+
+  assert.notEqual(computePackageChecksum(tarA), computePackageChecksum(tarB));
+  assert.deepEqual(tarballContentsMatch(tarA, tarB), { ok: true, reasons: [] });
+  assert.deepEqual(tarballContentsMatch(tarA, tarWithBenignPax), { ok: true, reasons: [] });
+  assert.equal(tarballContentsMatch(tarA, tarMutated).ok, false);
+  const paxSizeResult = tarballContentsMatch(tarA, tarWithPaxSize);
+  assert.equal(paxSizeResult.ok, false);
+  assert.match(paxSizeResult.reasons[0], /unsupported PAX x header field: size/);
+  const globalPaxSizeResult = tarballContentsMatch(tarA, tarWithGlobalPaxSize);
+  assert.equal(globalPaxSizeResult.ok, false);
+  assert.match(globalPaxSizeResult.reasons[0], /unsupported PAX g header field: size/);
+  const malformedPaxResult = tarballContentsMatch(tarA, tarWithMalformedPax);
+  assert.equal(malformedPaxResult.ok, false);
+  assert.match(malformedPaxResult.reasons[0], /malformed PAX x header/);
+
+  const localTarPath = join(tempDir, "rebuilt.tar.gz");
+  await writeFile(localTarPath, tarB);
+  const remoteChecksum = computePackageChecksum(tarA);
+  await verifyPdsRelease({
+    publisherDid: "did:plc:release-test",
+    slug: "dinkus-commerce-beta",
+    version: "0.11.0-beta.2",
+    bundleFile: localTarPath,
+    attempts: 1,
+    delayMs: 1,
+    fetchImpl: async (url) => {
+      const href = String(url);
+      if (href.includes("plc.directory")) {
+        return new Response(JSON.stringify({
+          service: [{ id: "#atproto_pds", serviceEndpoint: "https://publisher.example" }],
+        }));
+      }
+      if (href.includes("getRecord")) {
+        return new Response(JSON.stringify({
+          uri: "at://did:plc:release-test/com.emdashcms.experimental.package.release/dinkus-commerce-beta:0.11.0-beta.2",
+          cid: "bafyrecord",
+          value: {
+            package: "dinkus-commerce-beta",
+            version: "0.11.0-beta.2",
+            artifacts: {
+              package: {
+                checksum: remoteChecksum,
+                blob: { ref: { $link: "bafkreitest" }, size: tarA.byteLength, mimeType: "application/gzip" },
+              },
+            },
+          },
+        }));
+      }
+      if (href.includes("getBlob")) {
+        return new Response(tarA);
+      }
+      throw new Error(`unexpected URL ${href}`);
+    },
+  });
 });
 
 test("release:version changes only the lockfile's two version fields", async () => {
