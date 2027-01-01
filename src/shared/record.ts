@@ -8,6 +8,8 @@ export function hasText(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+export const nonNegInt = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
+
 /** Keep the type check and subsequent read separate for fields supplied by an adapter. */
 export function fieldHasText(read: () => string | undefined): boolean {
   return typeof read() === "string" && read()!.trim() !== "";

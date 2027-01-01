@@ -50,6 +50,30 @@ test('MCP: packaged handlers reject wrong roles, missing or changed write grants
   await assert.rejects(call(update, approved, admin, { ...ctx, settings: { get: async () => null } }), { status: 403 });
 });
 
+test('MCP: expiry guidance is only for a verified Admin command, strictly after its expiry second', async t => {
+  const expires = 1_800_000_000;
+  const clock = t.mock.method(Date, 'now', () => (expires + 1) * 1000);
+  const { ctx } = shop();
+  ctx.settings = { get: async () => key.toString('hex') };
+  const items = ctx.storage.catalog_items;
+  await items.put('hat', { recordKind: 'catalog-item', itemId: 'hat' });
+  const input = signed('catalog:1', { expires });
+  const denied = { status: 403, code: 'FORBIDDEN', message: 'FORBIDDEN: Not authorized' };
+  await assert.rejects(call(update, input, admin, ctx), {
+    ...denied, message: 'FORBIDDEN: Approval expired; review product and reapprove.',
+  });
+  const badSignature = (input.approval[0] === '0' ? '1' : '0') + input.approval.slice(1);
+  await assert.rejects(call(update, { ...input, approval: badSignature }, admin, ctx), denied);
+  await assert.rejects(call(update, { ...input, id: 'shoe' }, admin, ctx), denied);
+  await assert.rejects(call(update, input, { ...admin, role: editor.role }, ctx), denied);
+  await assert.rejects(call(update, input, { ...admin, id: 'other' }, ctx), denied);
+  await assert.rejects(call(update, input, admin, { ...ctx, site: { url: SITE + '/other' } }), denied);
+  await assert.rejects(call(update, input, admin, { ...ctx, settings: { get: async () => null } }), denied);
+  assert.equal((await items.getVersioned('hat')).revision, '1');
+  clock.mock.mockImplementation(() => expires * 1000);
+  assert.deepEqual(await call(update, input, admin, ctx), prices);
+});
+
 test('MCP: handler itself requires a product revision, USD and safe integer cents, sale below regular', async () => {
   for (const price of [{ currency: 'EUR' }, { regularMinor: '1234' }, { regularMinor: 1234.56 }, { regularMinor: 2 ** 53 },
     { saleMinor: -1 }, { saleMinor: 1.1 }, { saleMinor: 1234 }, { saleMinor: 1500 }, { stockStatus: 'in-stock' }, { idempotencyKey: '__proto__' }, { idempotencyKey: 1 }]) {

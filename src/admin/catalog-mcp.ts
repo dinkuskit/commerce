@@ -4,7 +4,7 @@ import { isHex32, sha256Hex, verifyHmac } from "../shared/secret.js";
 import { catalogRoot, formatClerkDollar, saveCatalogProductPrices } from "../features/catalog/kernel/index.js";
 import { wholeEpochSeconds } from "../shared/clock.js";
 import { storage } from "./products.js";
-import { hasText, isRecord, sortedKeys } from "../shared/record.js";
+import { hasText, isRecord, nonNegInt, sortedKeys } from "../shared/record.js";
 import { refuseRoute } from "../shared/refuse.js";
 
 // The Registry CLI accepts JSON Schema directly (toPluginJsonSchema), though the 1.8.0
@@ -43,12 +43,15 @@ export const catalogMcp = { tools: {
   },
 } } as unknown as SandboxedPlugin["mcp"];
 
-function forbidden(): never { refuseRoute("FORBIDDEN", "Not authorized", 403); }
+function forbidden(message = "Not authorized"): never { refuseRoute("FORBIDDEN", message, 403); }
 function invalid(): never { refuseRoute("INVALID_INPUT", "Invalid catalog request", 400); }
-function readInput({ user, input }: SandboxedRouteContext) {
+function readInput({ user, input }: SandboxedRouteContext, field: "cursor" | "id") {
   if (!hasText(user?.id) || (user?.role !== 40 && user?.role !== 50)) forbidden();
   if (!isRecord(input)) invalid();
-  return input;
+  if (field === "cursor" && !Object.keys(input).length) return;
+  const value = input[field];
+  if (sortedKeys(input) !== field || !hasText(value) || value.length > (field === "id" ? 1024 : 2048)) invalid();
+  return value;
 }
 
 // The same allowlist as the host tools. Never dispatch a caller-selected catalog API operation.
@@ -58,15 +61,11 @@ function summary({ price, onSale, availability: { status, sellable } }: Pick<Pub
 const toProduct = (p: PublicCatalogProduct) => ({ id: p.id, name: p.name, sku: p.sku, ...summary(p) });
 
 export const listCatalog: RouteHandler = async (route, ctx) => {
-  const input = readInput(route);
-  if (Object.keys(input).length && (sortedKeys(input) !== "cursor" || !hasText(input.cursor) || input.cursor.length > 2048)) invalid();
-  const page = await readPublicCatalog(ctx, input.cursor as string | undefined);
+  const page = await readPublicCatalog(ctx, readInput(route, "cursor"));
   return { products: page.products.map(toProduct), nextCursor: page.cursor ?? null };
 };
 export const showCatalog: RouteHandler = async (route, ctx) => {
-  const input = readInput(route);
-  if (sortedKeys(input) !== "id" || !hasText(input.id) || input.id.length > 1024) invalid();
-  const item = await readPublicCatalogItem(ctx, input.id);
+  const item = await readPublicCatalogItem(ctx, readInput(route, "id")!);
   if (!item) refuseRoute("NOT_FOUND", "This store has no such product.", 404);
   return { ...toProduct(item), choices: item.variants?.members.map(m => ({
     id: m.catalogItemId, sku: m.sku ?? null, ...summary(m), fulfillment: m.fulfillment,
@@ -74,27 +73,27 @@ export const showCatalog: RouteHandler = async (route, ctx) => {
   })) ?? [] };
 };
 
-const isMinor = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const dollars = (amount: number) => formatClerkDollar({ currency: "USD", minor: String(amount) });
 
 // EmDash grants MCP access per plugin, not per tool. Even an Admin's read token
 // needs a separate, short-lived approval of this exact operation. The signing
 // key never travels via MCP and is independent of the payment proof key.
 export const updatePrice: RouteHandler = async ({ input, user }, ctx) => {
-  if (!hasText(user?.id) || user?.role !== 50) forbidden();
-  if (!isRecord(input) || !isHex32(input.approval)) forbidden();
+  if (!hasText(user?.id) || user?.role !== 50 || !isRecord(input) || !isHex32(input.approval)) forbidden();
   const { id, currency, regularMinor, saleMinor, expectedRevision, expires, idempotencyKey, approval } = input;
   if (Object.keys(input).length !== 8 || typeof idempotencyKey !== "string" || !/^[0-9a-f]{32}$/.test(idempotencyKey) ||
       !hasText(id) || id !== id.trim() || id.length > 1024 ||
-      currency !== "USD" || !isMinor(regularMinor) || (saleMinor !== null && (!isMinor(saleMinor) || saleMinor >= regularMinor)) ||
+      currency !== "USD" || !nonNegInt(regularMinor) || (saleMinor !== null && (!nonNegInt(saleMinor) || saleMinor >= regularMinor)) ||
       typeof expectedRevision !== "string" || !/^catalog:.+/.test(expectedRevision) || expectedRevision.length > 1024) invalid();
-  const now = wholeEpochSeconds();
-  if (!isMinor(expires) || expires <= now || expires > now + 300) forbidden();
-  if (!hasText(ctx.site?.url)) forbidden();
+  const site = ctx.site?.url;
+  if (!nonNegInt(expires) || !hasText(site)) forbidden();
   const key = await ctx.settings.get("catalog_price_key");
-  if (!isHex32(key)) forbidden();
-  const message = ["dinkus_catalog_update_price", ctx.site.url, user.id, id, currency, regularMinor, saleMinor, expectedRevision, expires, idempotencyKey];
-  if (!await verifyHmac(key, approval, JSON.stringify(message))) forbidden();
+  const message = ["dinkus_catalog_update_price", site, user.id, id, currency, regularMinor, saleMinor, expectedRevision, expires, idempotencyKey];
+  if (!isHex32(key) || !await verifyHmac(key, approval, JSON.stringify(message))) forbidden();
+  // Only a verified approval can reveal why its time window failed.
+  const now = wholeEpochSeconds();
+  if (expires > now + 300) forbidden();
+  if (now > expires) forbidden("Approval expired; review product and reapprove.");
   // Use the same checked save as the product panel. Only catalog: revisions
   // reach the product-root CAS; never accept the legacy price-row fallback.
   const store = storage(ctx), digest = await sha256Hex(approval);

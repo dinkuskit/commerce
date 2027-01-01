@@ -1,7 +1,7 @@
 import { requireFulfillment as fill } from "./normalize.js";
 import { catalogItemState } from "./product-state.js";
 import { readMany } from "../../shared/read-many.js";
-import { canonical, catalogItemIdOf, isRecord } from "../../shared/record.js";
+import { canonical, catalogItemIdOf, isRecord, nonNegInt } from "../../shared/record.js";
 import { catalogFail, invalidCatalogInput as badIn } from "./errors.js";
 import { createCatalogItem, initialVariants } from "./create-catalog-item.js";
 import type {
@@ -182,7 +182,6 @@ function ensureVariantValue(option: ReturnType<typeof copyOptions>[number], valu
   option.values.push({ valueId, label: text(selection.label, "value label") });
 }
 
-const nonNegInt = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 function checkRevision(input: { expectedRevision?: number }, product: CatalogVariantProduct): void {
   if (!nonNegInt(input.expectedRevision)) badIn("invalid expectedRevision");
   if (input.expectedRevision !== product.revision) catalogFail("COMMAND_CONFLICT", "options changed; reload first");

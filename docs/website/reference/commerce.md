@@ -193,7 +193,7 @@ The signer reads `expectedRevision` (`catalog:…`) using the private `catalog` 
 JSON.stringify(["dinkus_catalog_update_price", siteUrl, adminUserId, id, currency, regularMinor, saleMinor, expectedRevision, expires, idempotencyKey])
 ```
 
-Use EmDash's exact site URL and the authenticated Administrator's user ID. The product revision fences the write. The price and a receipt (command ID and signature digest) are saved atomically on the product root. While approval is valid, retry the identical request after a lost response: it returns the approved prices without overwriting later edits. Reusing the key on that product for another command or sending a stale new change is a conflict. Read again and obtain fresh approval after a conflict or expiry.
+Use EmDash's exact site URL and the authenticated Administrator's user ID. The product revision fences the write. The price and a receipt (command ID and signature digest) are saved atomically on the product root. While approval is valid, retry the identical request after a lost response: it returns the approved prices without overwriting later edits. Reusing the key on that product for another command or sending a stale new change is a conflict. The approval is valid through the `expires` second. After a conflict or an “Approval expired” response, review the current product and obtain fresh approval.
 
 Agents and command-line tools manage products through the private `catalog` route (POST) with an EmDash API token that can edit content. Each request names one `op` and runs the same checks as the product page panels:
 
