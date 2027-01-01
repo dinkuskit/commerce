@@ -702,3 +702,137 @@ test("expired cart cleanup bounds storage calls per tick and drains a large back
   assert.equal((await rawKeys.get("live-key-1")).expiresAt, "9000");
   assert.equal((await rawKeys.get("fresh-key")).expiresAt, "9000");
 });
+
+test("cart save checks sellability only for newly added or quantity-increased lines while keeping full-cart checkout start enforcement", async (t) => {
+  const f = await setup(t);
+  await seedGuestCatalog(f.storage, { itemId: "scarf", price: "500" });
+  await f.storage.catalogManualAvailability.put("scarf", {
+    recordKind: "catalog-manual-availability",
+    recordId: "scarf",
+    catalogItemId: "scarf",
+    status: "out-of-stock",
+  });
+
+  // Save hat (qty 2) while in-stock, then mark hat out-of-stock.
+  const initial = await f.cart({ version: null, lines: [{ catalogItemId: "hat", quantity: 2 }] });
+  assert.equal(initial.ok, true);
+  assert.ok(initial.reviewToken);
+  assert.equal(initial.checkout.liveEstimateTotal.minor, "500");
+
+  await f.storage.catalogManualAvailability.put("hat", {
+    recordKind: "catalog-manual-availability",
+    recordId: "hat",
+    catalogItemId: "hat",
+    status: "out-of-stock",
+  });
+
+  // (a) Cart has sold-out item A (hat) -> adding in-stock item B (mug) succeeds; both saved, liveEstimateTotal: null, no reviewToken.
+  const addedMug = await f.cart({
+    version: initial.cart.version,
+    lines: [{ catalogItemId: "hat", quantity: 2 }, { catalogItemId: "mug", quantity: 1 }],
+  });
+  assert.equal(addedMug.ok, true, JSON.stringify(addedMug));
+  assert.deepEqual(addedMug.cart.lines, [{ catalogItemId: "hat", quantity: 2 }, { catalogItemId: "mug", quantity: 1 }]);
+  assert.equal(addedMug.checkout.liveEstimateTotal, null);
+  assert.equal(addedMug.reviewToken, undefined);
+
+  // (b) Cart has sold-out item A -> increasing A's quantity still fails PRODUCT_UNAVAILABLE.
+  const incHat = await f.cart({
+    version: addedMug.cart.version,
+    lines: [{ catalogItemId: "hat", quantity: 3 }, { catalogItemId: "mug", quantity: 1 }],
+  });
+  assert.equal(incHat.ok, false);
+  assert.equal(incHat.error.code, "PRODUCT_UNAVAILABLE");
+  assert.deepEqual((await f.cart()).cart.lines, addedMug.cart.lines);
+
+  // (c) Cart has sold-out item A -> adding another sold-out item C (scarf) or unknown ID still fails PRODUCT_UNAVAILABLE.
+  for (const extra of [{ catalogItemId: "scarf", quantity: 1 }, { catalogItemId: "nope", quantity: 1 }]) {
+    const addBad = await f.cart({
+      version: addedMug.cart.version,
+      lines: [{ catalogItemId: "hat", quantity: 2 }, { catalogItemId: "mug", quantity: 1 }, extra],
+    });
+    assert.equal(addBad.ok, false);
+    assert.equal(addBad.error.code, "PRODUCT_UNAVAILABLE");
+  }
+  assert.deepEqual((await f.cart()).cart.lines, addedMug.cart.lines);
+
+  // (e) Cart has sold-out item A + in-stock item B -> checkout/guest/start still fails PRODUCT_UNAVAILABLE.
+  const blockedStart = await f.start();
+  assert.equal(blockedStart.ok, false);
+  assert.equal(blockedStart.error.code, "PRODUCT_UNAVAILABLE");
+  assert.equal(f.synth.counts().paymentCreates, 0);
+
+  // (d) Decreasing sold-out item A (hat 2 -> 1) succeeds (still unavailable -> liveEstimateTotal: null, no reviewToken).
+  const decHat = await f.cart({
+    version: addedMug.cart.version,
+    lines: [{ catalogItemId: "hat", quantity: 1 }, { catalogItemId: "mug", quantity: 1 }],
+  });
+  assert.equal(decHat.ok, true, JSON.stringify(decHat));
+  assert.deepEqual(decHat.cart.lines, [{ catalogItemId: "hat", quantity: 1 }, { catalogItemId: "mug", quantity: 1 }]);
+  assert.equal(decHat.checkout.liveEstimateTotal, null);
+  assert.equal(decHat.reviewToken, undefined);
+
+  // (d) Removing sold-out item A succeeds and restores quotable liveEstimateTotal + reviewToken for B.
+  const removedHat = await f.cart({
+    version: decHat.cart.version,
+    lines: [{ catalogItemId: "mug", quantity: 1 }],
+  });
+  assert.equal(removedHat.ok, true, JSON.stringify(removedHat));
+  assert.deepEqual(removedHat.cart.lines, [{ catalogItemId: "mug", quantity: 1 }]);
+  assert.equal(removedHat.checkout.liveEstimateTotal.minor, "900");
+  assert.ok(removedHat.reviewToken);
+});
+
+test("cart save allows keeping or decreasing an archived or deleted existing catalogItemId line while still blocking increases and unknown IDs", async (t) => {
+  const f = await setup(t);
+  await seedGuestCatalog(f.storage, { itemId: "pin", price: "400" });
+
+  const initial = await f.cart({ version: null, lines: [{ catalogItemId: "hat", quantity: 2 }] });
+  assert.equal(initial.ok, true);
+
+  // Archive (offSale: true) hat after saving it to the cart.
+  const hatRecord = await f.storage.catalogItems.get("hat");
+  await f.storage.catalogItems.put("hat", { ...hatRecord, offSale: true });
+
+  const addMugWhileArchived = await f.cart({
+    version: initial.cart.version,
+    lines: [{ catalogItemId: "hat", quantity: 2 }, { catalogItemId: "mug", quantity: 1 }],
+  });
+  assert.equal(addMugWhileArchived.ok, true, JSON.stringify(addMugWhileArchived));
+  assert.equal(addMugWhileArchived.checkout.liveEstimateTotal, null);
+  assert.equal(addMugWhileArchived.reviewToken, undefined);
+
+  const incArchived = await f.cart({
+    version: addMugWhileArchived.cart.version,
+    lines: [{ catalogItemId: "hat", quantity: 3 }, { catalogItemId: "mug", quantity: 1 }],
+  });
+  assert.equal(incArchived.ok, false);
+  assert.equal(incArchived.error.code, "PRODUCT_UNAVAILABLE");
+
+  // Delete hat from catalog after saving it to the cart.
+  await f.storage.catalogItems.delete("hat");
+
+  const decDeletedAndAddPin = await f.cart({
+    version: addMugWhileArchived.cart.version,
+    lines: [{ catalogItemId: "hat", quantity: 1 }, { catalogItemId: "mug", quantity: 1 }, { catalogItemId: "pin", quantity: 1 }],
+  });
+  assert.equal(decDeletedAndAddPin.ok, true, JSON.stringify(decDeletedAndAddPin));
+  assert.deepEqual(decDeletedAndAddPin.cart.lines, [
+    { catalogItemId: "hat", quantity: 1 },
+    { catalogItemId: "mug", quantity: 1 },
+    { catalogItemId: "pin", quantity: 1 },
+  ]);
+  assert.equal(decDeletedAndAddPin.checkout.liveEstimateTotal, null);
+  assert.equal(decDeletedAndAddPin.reviewToken, undefined);
+
+  const incDeleted = await f.cart({
+    version: decDeletedAndAddPin.cart.version,
+    lines: [{ catalogItemId: "hat", quantity: 2 }, { catalogItemId: "mug", quantity: 1 }, { catalogItemId: "pin", quantity: 1 }],
+  });
+  assert.equal(incDeleted.ok, false);
+  assert.equal(incDeleted.error.code, "PRODUCT_UNAVAILABLE");
+
+  const blockedStart = await f.start();
+  assert.equal(blockedStart.ok, false);
+  assert.equal(blockedStart.error.code, "PRODUCT_UNAVAILABLE");
+});

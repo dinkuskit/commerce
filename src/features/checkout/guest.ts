@@ -28,7 +28,7 @@ function asObject(value: unknown): Record<string, unknown> {
 }
 
 export function admitGuestCheckoutPrepareInput(raw: unknown): void {
-  if (Object.keys(raw === undefined ? {} : asObject(raw)).length) fail("INVALID_CART");
+  if (raw !== undefined && Object.keys(asObject(raw)).length) fail("INVALID_CART");
 }
 
 export function admitGuestCheckoutStartInput(raw: unknown, door?: boolean): void {
@@ -54,15 +54,15 @@ export function cartLines(record: CheckoutRecord | undefined, now: number): Cart
 }
 
 function cartAttributes(bag: unknown): CartAttributes {
-  if (!isRecord(bag) || Object.keys(bag).length > 10 || jsonBytes(bag) > 1000 ||
-      !Object.entries(bag).every(([k, v]) => /^(?!dinkus_|_)[a-z0-9_.-]{1,40}$/.test(k) && typeof v === "string" && v.length < 256)) fail("INVALID_CART");
+  const entries = isRecord(bag) ? Object.entries(bag) : fail("INVALID_CART");
+  if (entries.length > 10 || jsonBytes(bag) > 1000 ||
+      !entries.every(([k, v]) => /^(?!dinkus_|_)[a-z0-9_.-]{1,40}$/.test(k) && typeof v === "string" && v.length < 256)) fail("INVALID_CART");
   return bag as CartAttributes;
 }
 
 async function cartLine(catalog: GuestCheckoutRuntime["catalog"]["catalog"], line: unknown): Promise<CartLine> {
-  if (!isRecord(line)) fail("INVALID_CART");
-  const keys = sortedKeys(line);
-  if (keys === "catalogItemId,quantity") return line as unknown as CartLine;
+  const keys = sortedKeys(asObject(line));
+  if (keys === "catalogItemId,quantity") return line as CartLine;
   const { productId, options, quantity } = line as { productId: unknown; options: unknown; quantity: unknown };
   if (keys !== "options,productId,quantity" || typeof productId !== "string" || !isRecord(options)) fail("INVALID_CART");
   const product = (await resolveCatalogVariantMember(catalog, productId))?.product;
@@ -89,14 +89,13 @@ async function openCart(runtime: GuestCheckoutRuntime, headers?: Headers | Recor
 function requireBoundActive(
   stored: { version: string; record: CheckoutRecord } | null,
   ea: unknown, ev: unknown, ik: unknown,
-): { active: CheckoutAttempt; v: string; stored: { version: string; record: CheckoutRecord } } {
+): { active: CheckoutAttempt; v: string } {
   const v = stored?.version ?? null, paid = paidOf(stored?.record);
   if (paid) conflict("ALREADY_PAID", paid.attemptId, v);
-  const active = currentOf(stored?.record);
-  const activeId = active && active.phase !== "released" ? active.attemptId : null;
-  if (!stored || !active || !activeId || ea !== activeId || ev !== v || !IDEM(ik)) conflict("ATTEMPT_MISMATCH", activeId, v);
-  if (active.inFlight) conflict("PAYMENT_IN_FLIGHT", active.attemptId, v);
-  return { active, v: stored.version, stored };
+  const active = currentOf(stored?.record), activeId = active && active.phase !== "released" ? active.attemptId : null;
+  if (!activeId || ea !== activeId || ev !== v || !IDEM(ik)) conflict("ATTEMPT_MISMATCH", activeId, v);
+  if (active!.inFlight) conflict("PAYMENT_IN_FLIGHT", activeId, v);
+  return { active: active!, v: v! };
 }
 
 export function cartGuestCheckout(
@@ -111,25 +110,23 @@ export function cartGuestCheckout(
     const readOnly = raw.readOnly === true && sortedKeys(raw) === "readOnly";
     const keys = readOnly ? "" : sortedKeys(raw).replace(/^attributes,(?!s)/, "");
     if (!readOnly && (keys !== "" && keys !== "stop" && keys !== "lines,version" && keys !== "key,lines,version" || keys === "stop" && raw.stop !== true)) fail("INVALID_CART");
-    const { auth, store, now } = await openCart(runtime, headers), stored = await store.read(auth.cartId);
-    fenceCartKey(auth, stored?.record, now);
+    const { auth, store, now } = await openCart(runtime, headers), stored = await store.read(auth.cartId), old = stored?.record;
+    const fence = (r?: CheckoutRecord) => fenceCartKey(auth, r, now);
+    fence(old);
     const { lines, version, key, attributes } = raw as { lines: unknown; version: unknown; key?: unknown; attributes?: unknown };
+    const q = (c: typeof runtime.catalog, l: CartLine[]) => quoteCatalogBasket(c, l.map(catalogItemIdOf), availabilityOf(runtime));
     let writeQuote: Awaited<ReturnType<typeof quoteCatalogBasket>> | undefined, wroteLines: CartLine[] | undefined, saved = stored;
+    const reread = async () => { saved = await store.read(auth.cartId); fence(saved?.record); };
     if (!keys) {
-      if (!readOnly) {
-        const newest = stored?.record.attempts.at(-1);
-        if (newest && paymentsReady(runtime.host)) {
-          await reconcileCheckout(executionOf(runtime), auth.cartId, newest.attemptId, undefined, stored);
-          if (newest.phase !== "paid" && newest.phase !== "released") {
-            saved = await store.read(auth.cartId);
-            fenceCartKey(auth, saved?.record, now);
-          }
-        }
+      const newest = !readOnly && paymentsReady(runtime.host) && old?.attempts.at(-1);
+      if (newest) {
+        await reconcileCheckout(executionOf(runtime), auth.cartId, newest.attemptId, undefined, stored);
+        if (newest.phase !== "paid" && newest.phase !== "released") await reread();
       }
     } else if (keys === "stop") {
       await stops!.put(auth.emailHash ?? fail("CHECKOUT_NOT_FOUND"), { at: String(now) });
-    } else if (key === undefined || key !== stored?.record.cart?.key) {
-      const paid = paidOf(stored?.record), attempt = currentOf(stored?.record), v = stored?.version ?? null;
+    } else if (key === undefined || key !== old?.cart?.key) {
+      const paid = paidOf(old), attempt = currentOf(old), v = stored?.version ?? null;
       if (paid && runtime.host.capabilities?.boundForms) conflict("ALREADY_PAID", paid.attemptId, v);
       if (attempt && attempt.phase !== "released") conflict(attempt.inFlight ? "PAYMENT_IN_FLIGHT" : isCancelling(attempt.phase) ? "CANCEL_IN_PROGRESS" : "CHECKOUT_FROZEN", attempt.attemptId, v);
       if (!Array.isArray(lines) || lines.length > 100 || key !== undefined && (typeof key !== "string" || key.length > 128)) fail("INVALID_CART");
@@ -138,52 +135,52 @@ export function cartGuestCheckout(
       const reads = rememberReads({ catalog: runtime.catalog.catalog }), catalog = { ...runtime.catalog, ...reads.storage } as typeof runtime.catalog;
       await reads.prefetch("catalog", lines.flatMap(line => isRecord(line) && typeof line.productId === "string" ? [line.productId] : []));
       const merged = lines.length ? cartInput(await Promise.all(lines.map(line => cartLine(catalog.catalog, line)))) : [];
-      writeQuote = await quoteCatalogBasket(catalog, merged.map(catalogItemIdOf), availabilityOf(runtime));
+      const prev = cartLines(old, now);
+      wroteLines = merged.filter(l => l.quantity > (prev.find(p => p.catalogItemId === l.catalogItemId)?.quantity ?? 0));
+      writeQuote = await q(catalog, wroteLines);
       if (!writeQuote.ok) fail("PRODUCT_UNAVAILABLE");
-      wroteLines = merged;
       if (!await store.compareAndSet(auth.cartId, v, {
-        ...stored?.record, attempts: stored?.record.attempts ?? [], cart: { lines: merged, ...key && { key } }, ...bag && { attributes: bag }, cartExpires: String(now + CART_SECONDS),
+        ...old, attempts: old?.attempts ?? [], cart: { lines: merged, ...key && { key } }, ...bag && { attributes: bag }, cartExpires: String(now + CART_SECONDS),
       })) fail("CONTENTION");
-      saved = await store.read(auth.cartId);
-      fenceCartKey(auth, saved?.record, now);
+      await reread();
     }
-    const keptAttempt = currentOf(saved?.record), live = cartLines(saved?.record, now), savedVer = saved?.version ?? null;
+    const rec = saved?.record, keptAttempt = currentOf(rec), live = cartLines(rec, now), savedVer = saved?.version ?? null;
     let reviewToken: string | undefined, liveEstimateTotal: Money | null = null;
     if (keys !== "stop") {
       try {
         const quoted = live.length
-          ? (wroteLines && JSON.stringify(live) === JSON.stringify(wroteLines)
-            ? writeQuote!
-            : await quoteCatalogBasket(runtime.catalog, live.map(catalogItemIdOf), availabilityOf(runtime)))
+          ? (wroteLines && JSON.stringify(live) === JSON.stringify(wroteLines) ? writeQuote! : await q(runtime.catalog, live))
           : undefined;
-        const ships = Boolean(quoted?.ok && quoted.lines.some(l => l.fulfillment === "physical"));
-        const shipping = ships && runtime.pricing ? await runtime.pricing.resolveShippingConfiguration() : undefined;
-        if (quoted?.ok && (!ships || !runtime.pricing || shipping)) {
-          if (!keptAttempt || keptAttempt.phase !== "paid" && !keptAttempt.addons?.length && !keptAttempt.payment.pricing?.tax) {
-            const sub = live.reduce((s, l, i) => s + parseMinorUnits(quoted.lines[i]!.unitPrice!.minor) * BigInt(l.quantity), 0n);
-            const ship = ships && shipping?.mode === "flat" && (!shipping.freeOver || sub < parseMinorUnits(shipping.freeOver.minor)) ? parseMinorUnits(shipping.amount?.minor ?? "0") : 0n;
-            liveEstimateTotal = normalizeMoney({ currency: "USD", minor: String(sub + ship) });
+        if (quoted?.ok) {
+          const ships = quoted.lines.some(l => l.fulfillment === "physical");
+          const shipping = ships && runtime.pricing ? await runtime.pricing.resolveShippingConfiguration() : undefined;
+          if (!ships || !runtime.pricing || shipping) {
+            if (!keptAttempt || keptAttempt.phase !== "paid" && !keptAttempt.addons?.length && !keptAttempt.payment.pricing?.tax) {
+              const sub = live.reduce((s, l, i) => s + parseMinorUnits(quoted.lines[i]!.unitPrice!.minor) * BigInt(l.quantity), 0n);
+              const ship = shipping?.mode === "flat" && (!shipping.freeOver || sub < parseMinorUnits(shipping.freeOver.minor)) ? parseMinorUnits(shipping.amount?.minor ?? "0") : 0n;
+              liveEstimateTotal = normalizeMoney({ currency: "USD", minor: String(sub + ship) });
+            }
+            if (!keptAttempt || keptAttempt.phase === "released") reviewToken = await computeReviewedCartToken(savedVer, live, quoted.lines.map(x => x.unitPrice?.minor), shipping ?? undefined);
           }
-          if (!keptAttempt || keptAttempt.phase === "released") reviewToken = await computeReviewedCartToken(savedVer, live, quoted.lines.map(q => q.unitPrice?.minor), shipping ?? undefined);
         }
         if (keptAttempt && keptAttempt.phase !== "released" && keptAttempt.phase !== "paid") reviewToken = keptAttempt.reviewToken ?? await activeAttemptReviewToken(savedVer, keptAttempt, runtime.pricing);
       } catch { /* best-effort review fingerprint; cart read stays available */ }
     }
-    const ctx = projCtx(runtime, saved?.record, now, liveEstimateTotal);
+    const ctx = projCtx(runtime, rec, now, liveEstimateTotal);
     const checkout = keptAttempt ? projectGuestCheckout(keptAttempt, !keys ? nowSeconds(runtime) : now, ctx) : projectPreparedGuestCheckout(ctx);
-    const kept = checkout.order && await runtime.paidOrders?.status?.(checkout.order.orderId).catch(() => null);
-    if (kept) Object.assign(checkout.order!, kept);
-    return { ok: true, capabilityId: auth.capabilityId, checkout, cart: { lines: live, ...saved?.record.attributes && { attributes: saved.record.attributes }, version: savedVer, expiresAt: +(saved?.record.cartExpires ?? now + CART_SECONDS) }, ...reviewToken && { reviewToken } };
+    if (checkout.order) Object.assign(checkout.order, await runtime.paidOrders?.status?.(checkout.order.orderId).catch(() => null));
+    return { ok: true, capabilityId: auth.capabilityId, checkout, cart: { lines: live, ...rec?.attributes && { attributes: rec.attributes }, version: savedVer, expiresAt: +(rec?.cartExpires ?? now + CART_SECONDS) }, ...reviewToken && { reviewToken } };
   });
 }
 
 export function admitGuestCheckoutStatusInput(raw: unknown): { attemptId?: string } {
-  const input = raw === undefined ? {} : asObject(raw), keys = sortedKeys(input);
+  const input = raw === undefined ? {} : asObject(raw), keys = sortedKeys(input), a = input.attemptId;
   if (!keys) return {};
   if (keys !== "wake" && keys !== "attemptId" && keys !== "attemptId,wake" || keys.includes("wake") && input.wake !== true) fail("INVALID_CART");
   if (!keys.includes("attemptId")) return {};
-  if (typeof input.attemptId !== "string" || !input.attemptId.trim() || input.attemptId.length > 256) fail("INVALID_CART");
-  return { attemptId: input.attemptId.trim() };
+  const id = typeof a === "string" ? a.trim() : "";
+  if (!id || (a as string).length > 256) fail("INVALID_CART");
+  return { attemptId: id };
 }
 
 function contactRequirements(runtime: GuestCheckoutRuntime): Promise<CheckoutContactRequirements> {
@@ -233,9 +230,9 @@ const checkoutFailure = (code: GuestCheckoutError["code"], message: string, deta
 export function prepareGuestCheckout(runtime: GuestCheckoutRuntime, input?: unknown): Promise<GuestCheckoutResult> {
   return run(async () => {
     admitGuestCheckoutPrepareInput(input);
-    const requirements = await contactRequirements(runtime), minted = await mintGuestCapability(runtime);
+    const { requirePhoneNumber } = await contactRequirements(runtime), minted = await mintGuestCapability(runtime);
     return { ok: true, capabilityId: minted.record.capabilityId, capability: minted.presentation,
-      contactRequirements: { requirePhoneNumber: requirements.requirePhoneNumber }, checkout: projectPreparedGuestCheckout() };
+      contactRequirements: { requirePhoneNumber }, checkout: projectPreparedGuestCheckout() };
   });
 }
 
@@ -262,7 +259,7 @@ export function startGuestCheckout(
       return ready ? resume() : projected(auth.capabilityId, activePrev, now, ctx);
     }
     if (!ready) fail("PAYMENTS_UNAVAILABLE");
-    const bound = ea !== undefined || ev !== undefined || ik !== undefined || dt !== undefined || Boolean(door && runtime.host.capabilities?.boundForms);
+    const bound = [ea, ev, ik, dt].some(x => x !== undefined) || Boolean(door && runtime.host.capabilities?.boundForms);
     if (bound) {
       fenceCartKey(auth, existing?.record, now);
       if (typeof ea === "string") {
@@ -320,8 +317,7 @@ export function cancelGuestCheckout(
       }
       const lock = lockOf(next, lv);
       return {
-        ok: true, capabilityId: auth.capabilityId,
-        checkout: projectGuestCheckout(next, now, projCtx(runtime, stored?.record, now)),
+        ...projected(auth.capabilityId, next, now, projCtx(runtime, stored?.record, now)),
         cancel: { orderId: "order:" + aid, attemptId: aid, lockVersion: lv, generation: next.op!.generation, idempotencyKey: next.op!.key, cartVersion: nextVer, phase: next.phase, pendingReleases: pendingExternalReleases(next) },
         ...lock && { lock },
       };
@@ -336,17 +332,13 @@ export function statusGuestCheckout(
   headers?: Headers | Record<string, string>,
 ): Promise<GuestCheckoutResult> {
   return run(async () => {
-    const admitted = admitGuestCheckoutStatusInput(input), { auth, store, now } = await openCart(runtime, headers), stored = await store.read(auth.cartId);
+    const { attemptId: hinted } = admitGuestCheckoutStatusInput(input), { auth, store, now } = await openCart(runtime, headers), stored = await store.read(auth.cartId);
     fenceCartKey(auth, stored?.record, now);
-    const ctx = projCtx(runtime, stored?.record, now);
-    if (!paymentsReady(runtime.host)) return projected(auth.capabilityId, currentOf(stored?.record), now, ctx);
-    if (!stored?.record.attempts.length && admitted.attemptId === undefined) return { ok: true, capabilityId: auth.capabilityId, checkout: projectPreparedGuestCheckout() };
-    const current = currentOf(stored?.record);
-    if (!current) fail("CHECKOUT_NOT_FOUND");
-    const hinted = admitted.attemptId ?? "";
-    if (hinted && !stored?.record.attempts.some(attempt => attempt.attemptId === hinted)) fail("CHECKOUT_NOT_FOUND");
-    const attempt = hinted ? await reconcileCheckout(executionOf(runtime), auth.cartId, hinted, undefined, stored) : await checkNewest(runtime, auth.cartId, stored!);
-    return projected(auth.capabilityId, attempt, now, ctx);
+    const ctx = projCtx(runtime, stored?.record, now), current = currentOf(stored?.record);
+    if (!paymentsReady(runtime.host)) return projected(auth.capabilityId, current, now, ctx);
+    if (!stored?.record.attempts.length && !hinted) return { ok: true, capabilityId: auth.capabilityId, checkout: projectPreparedGuestCheckout() };
+    if (!current || hinted && !stored?.record.attempts.some(a => a.attemptId === hinted)) fail("CHECKOUT_NOT_FOUND");
+    return projected(auth.capabilityId, hinted ? await reconcileCheckout(executionOf(runtime), auth.cartId, hinted, undefined, stored) : await checkNewest(runtime, auth.cartId, stored!), now, ctx);
   });
 }
 
