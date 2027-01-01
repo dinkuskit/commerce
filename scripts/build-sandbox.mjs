@@ -396,7 +396,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const inlined = await transform(inlineHelpers(uniqueLocals(compactMid.code)),
     { loader: 'js', format: 'esm', target: 'esnext', minifySyntax: true, minifyWhitespace: true, legalComments: 'none' });
   const shared = shareLiterals(outlineMethodCalls(mergeBlockLets(localsAsParameters(inlined.code))), { registry: true });
-  const runtime = shareGlobals(shared);
+  // esbuild emits a named alias for our one default export. Restore the original
+  // declaration so the CLI's stripBuildOnlyMcp sees it: the probe retains the full
+  // schemas in manifest.json, while the worker carries only the route handlers.
+  const runtime = shareGlobals(shared).replace(/export\{([\w$]+) as default\};\s*$/, 'export default $1;');
   await writeFile(resolve(stage, 'src/plugin.ts'), '// @ts-nocheck -- generated dependency bundle; source is checked separately\n' + runtime);
   for (const file of ['emdash-plugin.jsonc', 'package.json']) {
     await copyFile(resolve(file), resolve(stage, file));

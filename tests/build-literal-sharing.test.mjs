@@ -636,3 +636,20 @@ test('outlineMethodCalls, outlineThrows, and mergeBlockLets preserve optional-ch
   const runModule = async code => (await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))).out;
   assert.equal(await runModule(out), await runModule(source));
 });
+
+test('Registry fragment planning preserves overlapping text, repeated runs, computed keys and templates', () => {
+  const words = ['product_availability', 'availability_window', 'product_availability_window', 'window_end',
+    'window_start', 'pending_product', 'approved_product', 'product_availability_window_end'];
+  const pool = words.flatMap(word => [word, word, word]);
+  const source = `(() => {
+    const values = ${JSON.stringify(pool)};
+    const extra = {'approved_product_availability_window_start': 42};
+    const escaped = \`pending_product_availability_window_end:\${values[0]}\\\`\\\${product_availability_window_end}\`;
+    return JSON.stringify([values, extra, escaped, 'product_availability'.length,
+      'product_availabilityproduct_availability', 'pending_product_availability_window_end']);
+  })()`;
+  const shared = shareLiterals(source, {registry: true});
+  assert.equal(result(shared), result(source));
+  assert.equal(shared, shareLiterals(source, {registry: true}));
+  assert.ok(!shared.includes('product_availabilityproduct_availability'));
+});

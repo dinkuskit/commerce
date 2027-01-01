@@ -29,3 +29,13 @@ export function randomSecret(): string {
   crypto.getRandomValues(bytes);
   return bytesToHex(bytes);
 }
+
+/** A SHA-256 signature or a 32-byte key in canonical lowercase hex. */
+export const isHex32 = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+const bytes = (hex: string) => Uint8Array.from(hex.match(/../g)!, byte => parseInt(byte, 16));
+
+/** Callers supply their own validated key, signature and domain-specific message. */
+export async function verifyHmac(keyHex: string, signature: string, message: string): Promise<boolean> {
+  const key = await crypto.subtle.importKey("raw", bytes(keyHex), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  return crypto.subtle.verify("HMAC", key, bytes(signature), new TextEncoder().encode(message));
+}

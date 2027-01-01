@@ -17,6 +17,11 @@ function requireString(value: unknown, field: string): string {
   return value;
 }
 
+export function requireFulfillment(value: unknown): CatalogFulfillment {
+  if (value !== "physical" && value !== "digital") invalidCatalogInput("fulfillment must be physical or digital");
+  return value;
+}
+
 export function normalizeSku(value: unknown): string {
   const normalized = requireString(value, "sku").normalize("NFKC").trim();
   if (!ASCII_PATTERN.test(normalized)) invalidCatalogInput("sku must contain ASCII characters only");
@@ -40,7 +45,7 @@ export function normalizeCreateCatalogItemInput(input: unknown): NormalizedCreat
   const manageStock = Object.hasOwn(c, "manageStock") ? c.manageStock : false;
   if (typeof manageStock !== "boolean") invalidCatalogInput("manageStock must be a boolean");
   const fulfillment = c.fulfillment;
-  if (fulfillment !== undefined && fulfillment !== "physical" && fulfillment !== "digital") invalidCatalogInput("fulfillment must be physical or digital");
+  if (fulfillment !== undefined) requireFulfillment(fulfillment);
   return {
     commandId, creationIntent: { manageStock }, kind: "simple-product", name, sku, skuKey: sku,
     stockManagement: createInitialStockManagement(manageStock), ...fulfillment !== undefined && { fulfillment: fulfillment as CatalogFulfillment },

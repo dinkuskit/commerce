@@ -95,7 +95,7 @@ export function shareLiterals(code, { registry = false } = {}) {
     if (net1 > Math.max(0, net2)) {
       chosenUses.set(value, uses1);
       scored.push({ value, net: net1, count: uses1.length });
-    } else if (net2 > 0) {
+    } else if (net2 > 0 || registry && net2 === 0) {
       chosenUses.set(value, uses2);
       scored.push({ value, net: net2, count: uses2.length });
     }
@@ -119,18 +119,8 @@ export function shareLiterals(code, { registry = false } = {}) {
   const aliases = new Map(strings.map((value, index) => [value, names[index]]));
   let fragPrefix = '__commerceFragment';
   while (shared.includes(fragPrefix) || [...used].some(id => id.startsWith(fragPrefix))) fragPrefix += '_';
-  const f1 = planStringFragments(shared, aliases, prefix, fragPrefix, 0);
-  const s1 = applyEdits(shared, f1.edits);
-  const aliases2 = new Map(aliases);
-  for (let index = 0; index < f1.values.length; index++) aliases2.set(f1.values[index], f1.names[index]);
-  const f2 = planStringFragments(s1, aliases2, prefix, fragPrefix, f1.values.length);
-  const s2 = applyEdits(s1, f2.edits);
-  const aliases3 = new Map(aliases2);
-  for (let index = 0; index < f2.values.length; index++) aliases3.set(f2.values[index], f2.names[index]);
-  const f3 = planStringFragments(s2, aliases3, prefix, fragPrefix, f1.values.length + f2.values.length);
-  const s3 = applyEdits(s2, f3.edits);
-  const fragments = { names: [...f1.names, ...f2.names, ...f3.names], values: [...f1.values, ...f2.values, ...f3.values] };
-  return packLiteralPool(s3, prefix, strings, names, fragments);
+  const fragments = planStringFragments(shared, aliases, prefix, fragPrefix);
+  return packLiteralPool(applyEdits(shared, fragments.edits), prefix, strings, names, fragments);
 }
 
 // Combine the plain strings in the generated pool. These are data, not source code. Splitting
@@ -1032,54 +1022,12 @@ function escapeTemplateChunk(str) {
 // After full literals have been shared, factor common text out of otherwise distinct strings
 // and static template literal chunks. Only normal string values, string property keys, and
 // untagged template chunks are rewritten.
-function planStringFragments(code, aliases = new Map(), literalPrefix, fragPrefix, startIndex = 0) {
+function planStringFragments(code, aliases = new Map(), literalPrefix, fragPrefix) {
   const ast = ts.createSourceFile('runtime.mjs', code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   if (ast.parseDiagnostics.length) throw new Error('Cannot share string fragments in invalid JavaScript');
   const prefix = fragPrefix || uniquePrefix('__commerceFragment', ast, code).prefix;
-  const occurrences = new Map(), poolNodes = new Set(), keyNodes = new Set();
+  const poolNodes = new Set(), keyNodes = new Set();
   const templateNodes = new Map(), stringNodes = [];
-
-  function collectSpans(node, value, poolEntry) {
-    stringNodes.push(node);
-    if (value.length < 4) return;
-    const boundarySet = new Set([0, value.length]);
-    for (let i = 1; i < value.length; i++) {
-      const prev = value[i - 1], curr = value[i];
-      if (/[a-z0-9]/i.test(prev) !== /[a-z0-9]/i.test(curr) || (/[a-z0-9]/.test(prev) && /[A-Z]/.test(curr))) {
-        boundarySet.add(i);
-      }
-    }
-    const boundaries = [...boundarySet].sort((a, b) => a - b);
-    const recordSpan = (start, end) => {
-      if (end - start < 4) return;
-      if (poolEntry && start === 0 && end === value.length) return;
-      const fragment = value.slice(start, end);
-      if (hasSurrogateCodeUnit(fragment) || hasProtectedSubstring(fragment)) return;
-      const uses = occurrences.get(fragment) ?? new Map();
-      const spans = uses.get(node) ?? [];
-      if (!spans.some(s => start < s.end && end > s.start)) {
-        spans.push({ start, end });
-        uses.set(node, spans);
-        occurrences.set(fragment, uses);
-      }
-    };
-    for (let i = 0; i < boundaries.length; i++) {
-      const start = boundaries[i];
-      for (let j = i + 1; j < boundaries.length; j++) {
-        const end = boundaries[j];
-        if (end - start > 90) break;
-        recordSpan(start, end);
-      }
-    }
-    if (value.length <= 160) {
-      const maxSub = Math.min(36, value.length);
-      for (let start = 0; start < value.length; start++) {
-        for (let len = 4; len <= maxSub && start + len <= value.length; len++) {
-          recordSpan(start, start + len);
-        }
-      }
-    }
-  }
 
   function visit(node) {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ||
@@ -1097,7 +1045,7 @@ function planStringFragments(code, aliases = new Map(), literalPrefix, fragPrefi
         declaration.name.elements[0]?.name?.text === `${literalPrefix}0`);
       if (poolEntry) poolNodes.add(node);
       if (isStringKey) keyNodes.add(node);
-      collectSpans(node, value, poolEntry);
+      stringNodes.push(node);
     }
     if (ts.isTemplateExpression(node) && parent && !ts.isTaggedTemplateExpression(parent)) {
       if (!hasProtectedSubstring(node.getText(ast))) {
@@ -1109,7 +1057,7 @@ function planStringFragments(code, aliases = new Map(), literalPrefix, fragPrefi
             startOffset: chunk.getStart(ast) + 1,
             endOffset: chunk.end - (tail ? 1 : 2),
           });
-          collectSpans(chunk, chunk.text, false);
+          stringNodes.push(chunk);
         }
       }
     }
@@ -1117,162 +1065,106 @@ function planStringFragments(code, aliases = new Map(), literalPrefix, fragPrefi
   }
   visit(ast);
 
-  const sliceByteSaving = (node, start, end, varLen = 2) => {
-    const value = node.text;
-    const slice = value.slice(start, end);
-    if (templateNodes.has(node)) {
-      return Buffer.byteLength(escapeTemplateChunk(slice)) - (3 + varLen);
-    }
-    const isPool = poolNodes.has(node);
-    const isKey = keyNodes.has(node);
-    // Preserve short pool entries unless the pool is large enough for prefix factoring to repay binding overhead.
-    if (isPool && poolNodes.size < 60 && value.length < 14) return -Infinity;
-    const rawLitBytes = Buffer.byteLength(JSON.stringify(slice));
-    const sliceBytes = rawLitBytes - 2;
-    const keyPenalty = isKey ? 2 : 0;
-    if (start === 0 && end === value.length) {
-      return isPool ? -Infinity : Buffer.byteLength(JSON.stringify(value)) - varLen - keyPenalty;
-    }
-    const atEdge = start === 0 || end === value.length;
-    if (isPool) {
-      // Splitting a pool entry moves it out of .split() into an expression binding.
-      return sliceBytes - (atEdge ? varLen + 3 : varLen + 7);
-    }
-    return sliceBytes - (atEdge ? varLen + 1 : varLen + 4) - keyPenalty;
-  };
-
-  const pieces = new Map(), fragments = [], chosen = new Set();
-  const nextBinding = () => prefix + (startIndex + fragments.length);
-  const fragmentSaving = (fragment, uses, reuse) => {
-    let total = reuse ? 0 : -(Buffer.byteLength(fragment) + 4);
-    for (const [node, { start, end }] of uses) {
-      const s = sliceByteSaving(node, start, end, 2);
-      if (s > 0) total += s;
-    }
-    return total;
-  };
-  function select(entries, minimum, reuse = false) {
-    const candidates = entries
-      .map(([fragment, uses]) => ({
-        fragment,
-        uses: uses.filter(([node, { start, end }]) => sliceByteSaving(node, start, end, 2) > 0),
-        saving: fragmentSaving(fragment, uses, reuse),
-      }))
-      .filter(({ uses, saving }) => uses.length > 0 && saving > minimum)
-      .sort((a, b) => b.saving - a.saving);
-    for (const { fragment, uses } of candidates) {
-      if (chosen.has(fragment)) continue;
-      const available = uses.filter(([node, { start, end }]) =>
-        !pieces.get(node)?.some(piece => start < piece.end && end > piece.start));
-      if (!available.length || fragmentSaving(fragment, available, reuse) <= minimum) continue;
-      chosen.add(fragment);
-      const binding = reuse ? aliases.get(fragment) : nextBinding();
-      if (!reuse) fragments.push(fragment);
-      for (const [node, range] of available) {
-        const list = pieces.get(node) ?? [];
-        list.push({ ...range, binding });
-        pieces.set(node, list);
-      }
-    }
-  }
-
-  const fromPool = [];
-  const freshEntries = [];
-  for (const [fragment, uses] of occurrences) {
-    const flat = [];
-    for (const [node, spans] of uses) for (const span of spans) flat.push([node, span]);
-    if (aliases.has(fragment)) {
-      fromPool.push([fragment, flat]);
-    } else if (flat.length >= 2) {
-      freshEntries.push([fragment, flat]);
-    }
-  }
-  select(fromPool, 0, true);
-  select(freshEntries, 0, false);
-
-  // Re-pool leftover unsplit slices or whole unsplit literals that repeat or match aliases.
-  const sliceGroups = new Map();
-  const recordSlice = (node, start, end) => {
-    const text = node.text.slice(start, end);
-    if (!text || hasSurrogateCodeUnit(text) || hasProtectedSubstring(text)) return;
-    const isTemplate = templateNodes.has(node);
-    const isPool = poolNodes.has(node);
-    const isKey = keyNodes.has(node);
-    const whole = start === 0 && end === node.text.length;
-    if (isPool && whole) return;
-    const litBytes = isTemplate ? Buffer.byteLength(escapeTemplateChunk(text)) : Buffer.byteLength(JSON.stringify(text));
-    const minRepl = isTemplate ? 5 : whole && isKey ? 4 : 2;
-    if (aliases.has(text)) {
-      const list = pieces.get(node) ?? [];
-      if (!list.some(piece => start < piece.end && end > piece.start) && litBytes > minRepl) {
-        list.push({ start, end, binding: aliases.get(text) });
-        pieces.set(node, list);
-        return;
-      }
-    }
-    if (litBytes <= minRepl) return;
-    if (isPool && poolNodes.size < 60 && node.text.length < 14) return;
-    const arr = sliceGroups.get(text) ?? [];
-    arr.push({ node, start, end, saving: litBytes - minRepl });
-    sliceGroups.set(text, arr);
-  };
+  // One edge per occurrence of a reusable substring. Pool entries may only
+  // reference shorter entries, so the length sort in packLiteralPool remains
+  // a topological order. Keep very long literals and surrogate pairs intact.
+  const candidates = new Map(), entries = [];
   for (const node of stringNodes) {
-    const list = pieces.get(node);
-    if (!list) {
-      if (!poolNodes.has(node)) recordSlice(node, 0, node.text.length);
-      continue;
+    const s = node.text;
+    if (s.length < 4 || s.length > 160 || hasSurrogateCodeUnit(s)) continue;
+    const template = templateNodes.get(node), pool = poolNodes.has(node), key = keyNodes.has(node);
+    // Keep short entries in small pools intact: factoring them can change the
+    // delimiter fallback while saving too little to repay a new binding.
+    if (pool && poolNodes.size < 60 && s.length < 14) continue;
+    const entry = { node, s, template, key, edges: [], penalty: key || pool ? 2 : 0 };
+    entries.push(entry);
+    for (let i = 0; i < s.length; i++) {
+      for (let end = i + 3; end <= Math.min(i + 60, s.length); end++) {
+        if (pool && end - i === s.length) continue;
+        const word = s.slice(i, end);
+        let candidate = candidates.get(word);
+        if (!candidate) candidates.set(word, candidate = { word, entries: new Set(), hits: [], active: aliases.has(word) });
+        candidate.entries.add(entry);
+        candidate.hits.push({ entry, i, end });
+      }
     }
-    let cursor = 0;
-    for (const { start, end } of [...list].sort((a, b) => a.start - b.start)) {
-      if (cursor < start) recordSlice(node, cursor, start);
-      cursor = end;
-    }
-    if (cursor < node.text.length) recordSlice(node, cursor, node.text.length);
   }
-  for (const [text, items] of sliceGroups) {
-    if (items.length < 2 || chosen.has(text)) continue;
-    const gain = items.reduce((sum, item) => sum + item.saving, 0);
-    const cost = Buffer.byteLength(text) + 4;
-    if (gain <= cost) continue;
-    chosen.add(text);
-    const binding = nextBinding();
-    fragments.push(text);
-    for (const { node, start, end } of items) {
-      const list = pieces.get(node) ?? [];
-      list.push({ start, end, binding });
-      pieces.set(node, list);
+  const choices = [];
+  for (const candidate of candidates.values()) {
+    const { word, hits, active } = candidate;
+    candidate.cost = Buffer.byteLength(word) + 4;
+    if (!active) {
+      if ((word.length - 2) * hits.length <= candidate.cost) continue;
+      choices.push(candidate);
     }
+    for (const { entry, i, end } of hits) (entry.edges[end] ??= []).push({ i, candidate });
   }
 
-  const edits = [];
-  for (const [node, list] of pieces) {
-    const sorted = [...list].sort((a, b) => a.start - b.start);
-    const tplRange = templateNodes.get(node);
-    if (tplRange) {
-      let out = '', cursor = 0;
-      for (const { start, end, binding } of sorted) {
-        if (cursor < start) out += escapeTemplateChunk(node.text.slice(cursor, start));
-        out += `\${${binding}}`;
-        cursor = end;
+  // Dynamic program: the cheapest prefix ending here either extends a run of
+  // text, starts one, or uses a known name. Charge two bytes per minified name
+  // plus '+' (or '${}' in a template), and two quotes per ordinary text run.
+  function plan({ s, edges, penalty, template }, path) {
+    const costs = [0];
+    let raw = 0;
+    for (let end = 1; end <= s.length; end++) {
+      // A plain run from i costs end + (costs[i] - i) plus its quotes.
+      const i = end - 1;
+      if (costs[i] - i < costs[raw] - raw) raw = i;
+      let best = costs[raw] + end - raw + (template ? 0 : 3), start = raw, word;
+      for (const edge of edges[end] ?? []) {
+        if (!edge.candidate.active) continue;
+        const cost = costs[edge.i] + (template ? 5 : 3);
+        if (cost < best) { best = cost; start = edge.i; word = edge.candidate.word; }
       }
-      if (cursor < node.text.length) out += escapeTemplateChunk(node.text.slice(cursor));
-      edits.push({ start: tplRange.startOffset, end: tplRange.endOffset, text: out });
-      continue;
+      costs.push(best);
+      if (path) path[end] = { start, word };
     }
-    const parts = [];
-    let cursor = 0;
-    for (const { start, end, binding } of sorted) {
-      if (cursor < start) parts.push(JSON.stringify(node.text.slice(cursor, start)));
-      parts.push(binding);
-      cursor = end;
-    }
-    if (cursor < node.text.length) parts.push(JSON.stringify(node.text.slice(cursor)));
-    const expr = parts.join('+');
-    // Parenthesize non-key replacements so keyword-adjacent expressions cannot merge tokens.
-    const replacement = keyNodes.has(node) ? `[${expr}]` : `(${expr})`;
-    edits.push({ start: node.getStart(ast), end: node.end, text: replacement });
+    return Math.min(s.length + (template ? 0 : 3), costs.at(-1) + penalty);
   }
-  return { ast, edits, names: fragments.map((_, index) => prefix + (startIndex + index)), values: fragments };
+  // Buy a binding only when the re-planned uses pay for it. Measure just the
+  // affected literals, including competing and overlapping spellings.
+  for (const entry of entries) entry.cost = plan(entry);
+  function gain(candidate) {
+    candidate.active = !candidate.active;
+    let total = candidate.active ? -candidate.cost : candidate.cost;
+    for (const entry of candidate.entries) total += entry.cost - plan(entry);
+    candidate.active = !candidate.active;
+    return total;
+  }
+  for (let round = 0; round < 3; round++) {
+    for (const c of choices) c.gain = gain(c);
+    choices.sort((a, b) => b.gain - a.gain);
+    let changed = false;
+    for (const c of choices) {
+      if (c.gain <= 0 || gain(c) <= 0) continue;
+      c.active = !c.active;
+      for (const entry of c.entries) entry.cost = plan(entry);
+      changed = true;
+    }
+    if (!changed) break;
+  }
+  const names = [], values = [], edits = [];
+  for (const { active, word } of choices) if (active) {
+    const name = prefix + names.length;
+    aliases.set(word, name);
+    names.push(name);
+    values.push(word);
+  }
+  for (const entry of entries) {
+    const { node, template, key, s } = entry;
+    if (entry.cost >= s.length + (template ? 0 : 3)) continue;
+    const parts = [], path = [];
+    plan(entry, path);
+    for (let end = s.length; end;) {
+      const { start, word } = path[end], text = s.slice(start, end);
+      if (template) parts.unshift(word ? `\${${aliases.get(word)}}` : escapeTemplateChunk(text));
+      else parts.unshift(word ? aliases.get(word) : JSON.stringify(text));
+      end = start;
+    }
+    if (template) edits.push({ start: template.startOffset, end: template.endOffset, text: parts.join('') });
+    else edits.push({ start: node.getStart(ast), end: node.end, text: key ? `[${parts.join('+')}]` : `(${parts.join('+')})` });
+  }
+  return { ast, edits, names, values };
 }
 
 function shareStandaloneFragments(code) {

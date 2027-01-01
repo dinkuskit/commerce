@@ -1,3 +1,4 @@
+import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import type { StorageCollection } from "emdash";
 
 import type {
@@ -63,6 +64,16 @@ export const SANDBOX_GUEST_CHECKOUT_STORAGE = {
   paymentAssociations: "checkout_payment_associations",
 } as const satisfies GuestCheckoutStorageNames;
 
+function siteSources(options: NonNullable<Parameters<typeof bindGuestCheckoutRuntime>[2]>, host: GuestCheckoutHostOptions) {
+  // The installed entry has already resolved every source, checked agreement with
+  // the store origin and frozen the host. Only the library accepts overrides.
+  if (REGISTRY_BUILD) return { runtimeSiteUrl: options.runtimeSiteUrl };
+  const constructorSiteUrl = options.constructorSiteUrl ?? host.siteUrl, runtimeSiteUrl = options.runtimeSiteUrl ?? options.siteUrl;
+  const topLevelSiteUrl = options.topLevelSiteUrl ?? host.topLevelSiteUrl, checkoutSiteUrl = options.checkoutSiteUrl ?? host.checkoutSiteUrl;
+  const resolved = resolveTrustedSiteOrigin({ constructorSiteUrl, topLevelSiteUrl, checkoutSiteUrl, runtimeSiteUrl });
+  return { siteUrl: resolved.ok ? resolved.origin : undefined, constructorSiteUrl, runtimeSiteUrl, topLevelSiteUrl, checkoutSiteUrl };
+}
+
 export function bindGuestCheckoutRuntime(
   storage: Record<string, unknown>,
   names: GuestCheckoutStorageNames,
@@ -77,9 +88,7 @@ export function bindGuestCheckoutRuntime(
   } = {},
 ): GuestCheckoutRuntime {
   const host = options.host ?? {};
-  const constructorSiteUrl = options.constructorSiteUrl ?? host.siteUrl, runtimeSiteUrl = options.runtimeSiteUrl ?? options.siteUrl;
-  const topLevelSiteUrl = options.topLevelSiteUrl ?? host.topLevelSiteUrl, checkoutSiteUrl = options.checkoutSiteUrl ?? host.checkoutSiteUrl;
-  const resolved = resolveTrustedSiteOrigin({ constructorSiteUrl, topLevelSiteUrl, checkoutSiteUrl, runtimeSiteUrl });
+  const sources = siteSources(options, host);
   const get = (k: keyof GuestCheckoutStorageNames) => names[k] ? storage[names[k]!] : undefined;
   return {
     carts: get("carts") as Pick<StorageCollection<CheckoutRecord>, "compareAndSet" | "getVersioned">,
@@ -90,7 +99,7 @@ export function bindGuestCheckoutRuntime(
       configurations: get("configurations") as StoreInventoryConfigurationStorage, settings: get("settings") as StorefrontAvailabilitySettingsStorage,
       listing: get("listing") as StorefrontOutOfStockListingStorage | undefined, manualAvailability: get("manualAvailability") as CatalogManualAvailabilityStorage,
     },
-    siteUrl: resolved.ok ? resolved.origin : undefined, constructorSiteUrl, runtimeSiteUrl, topLevelSiteUrl, checkoutSiteUrl, host,
+    ...sources, host,
     ...options.paidOrders && { paidOrders: options.paidOrders }, ...host.pricing && { pricing: host.pricing },
     ...get("paymentAssociations") ? { paymentAssociations: createCheckoutPaymentAssociationPort(get("paymentAssociations") as StorageCollection<CheckoutPaymentAssociation>) } : {},
   };

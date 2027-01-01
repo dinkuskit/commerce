@@ -39,7 +39,8 @@ const MESSAGE_BY_CODE: Record<GuestCheckoutErrorCode, string> = {
   PAYMENT_IN_FLIGHT: "Payment is in progress. Wait to edit.",
   PAYMENTS_UNAVAILABLE: "Payments are unavailable",
   PRODUCT_UNAVAILABLE: "Product unavailable",
-  PROVIDER_UNAVAILABLE: "Payments temporarily unavailable. Retry soon.",
+  // Only an injected provider can report this; the installed host has none.
+  ...REGISTRY_BUILD ? {} : { PROVIDER_UNAVAILABLE: "Payments temporarily unavailable. Retry soon." },
   RETRY_REQUIRED: "Retry requires the released attempt identity",
   REVIEWED_CART_MISMATCH: "Your cart changed. Review your cart and try checkout again.",
   UNAVAILABLE: "Checkout is unavailable",

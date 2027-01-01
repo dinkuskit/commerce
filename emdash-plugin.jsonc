@@ -142,6 +142,11 @@
   },
   "admin": {
     "settingsSchema": {
+      "catalog_price_key": {
+        "type": "secret",
+        "label": "Catalog price approval key",
+        "description": "Dedicated to signed MCP price changes. Leave unset to refuse all such changes."
+      },
       "host_proof_key": {
         "type": "secret",
         "label": "Store proof key",
