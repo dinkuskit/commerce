@@ -8,6 +8,7 @@ import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { stageRegistryListing } from './stage-registry-listing.mjs';
+import { findForbiddenSandboxImports } from './repo-contract.mjs';
 
 // Move pure leading shareOperations/outlineMemberChains arrow-function let declarations ahead of
 // arrowFunctions' var before esbuild runs, keeping all leading let pools contiguous without
@@ -363,6 +364,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // Neutral resolution omits legacy package main fields. Prebundle supported
   // browser-compatible dependencies, then retain the official manifest/probe build.
   const stage = resolve('.tmp/sandbox-source');
+  const forbidden = await findForbiddenSandboxImports(resolve('src/plugin.ts'));
+  if (forbidden.length) throw new Error(`The sandboxed Registry plugin is Block Kit only; React and Kumo belong to native admin entries:\n${forbidden.join('\n')}`);
   await mkdir(resolve(stage, 'src'), { recursive: true });
   // The Registry build cannot reach Manage stock, stock reservation or Pack (see
   // src/shared/registry-build.ts), so the flag is true here and Rolldown drops
