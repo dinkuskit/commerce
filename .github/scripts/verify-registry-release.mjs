@@ -211,6 +211,17 @@ function parsePaxHeader(data, headerType) {
 	return { path };
 }
 
+function verifyTarHeaderChecksum(header) {
+	const rawChecksum = readTarString(header, 148, 8).trim();
+	if (!/^[0-7]+$/u.test(rawChecksum)) throw new Error(`invalid tar header checksum: ${JSON.stringify(rawChecksum)}`);
+	const recorded = Number.parseInt(rawChecksum, 8);
+	let unsignedSum = 0;
+	for (let index = 0; index < 512; index += 1) {
+		unsignedSum += index >= 148 && index < 156 ? 0x20 : header[index];
+	}
+	if (unsignedSum !== recorded) throw new Error(`invalid tar header checksum: expected ${unsignedSum}, got ${recorded}`);
+}
+
 export function extractTarEntries(gzipBytes) {
 	const tar = gunzipSync(gzipBytes);
 	if (tar.byteLength % 512 !== 0) throw new Error("tar archive is not 512-byte aligned");
@@ -220,6 +231,7 @@ export function extractTarEntries(gzipBytes) {
 	while (offset + 512 <= tar.byteLength) {
 		const header = tar.subarray(offset, offset + 512);
 		if (header.every((byte) => byte === 0)) break;
+		verifyTarHeaderChecksum(header);
 		if ((header[124] & 0x80) !== 0) throw new Error("unsupported base-256 tar entry size");
 		const rawSize = readTarString(header, 124, 12).trim();
 		if (rawSize && !/^[0-7]+$/u.test(rawSize)) throw new Error(`invalid tar entry size: ${rawSize}`);
@@ -344,22 +356,24 @@ export async function verifyPdsRelease({
 			if (checksumOrSizeOnly && typeof blobCid === "string" && blobCid.length > 0) {
 				try {
 					const remoteBytes = await fetchReleaseBlob(pds, publisherDid, blobCid, fetchImpl);
-					if (
-						computePackageChecksum(remoteBytes) === artifact.checksum
-						&& remoteBytes.byteLength === artifact.blob.size
-					) {
-						const contentMatch = tarballContentsMatch(bytes, remoteBytes);
-						if (contentMatch.ok) {
-							console.log(
-								`registry_release_verified=${slug}@${version} uri=${record.uri} cid=${record.cid} checksum=${artifact.checksum} match=tarball-contents`,
-							);
-							return;
-						}
+					const integrity = publishedArtifactMatches(record.value, remoteBytes);
+					if (!integrity.ok) {
 						console.error(
-							`::error::Registry record for ${slug}@${version} does not match the prepared bundle: ${contentMatch.reasons.join("; ")}`,
+							`::error::Registry record for ${slug}@${version} failed content fallback verification: ${integrity.reasons.join("; ")}`,
 						);
 						process.exit(1);
 					}
+					const contentMatch = tarballContentsMatch(bytes, remoteBytes);
+					if (contentMatch.ok) {
+						console.log(
+							`registry_release_verified=${slug}@${version} uri=${record.uri} cid=${record.cid} checksum=${artifact.checksum} match=tarball-contents`,
+						);
+						return;
+					}
+					console.error(
+						`::error::Registry record for ${slug}@${version} does not match the prepared bundle: ${contentMatch.reasons.join("; ")}`,
+					);
+					process.exit(1);
 				} catch (error) {
 					console.error(
 						`::error::Registry record for ${slug}@${version} failed content fallback verification: ${error instanceof Error ? error.message : String(error)}`,

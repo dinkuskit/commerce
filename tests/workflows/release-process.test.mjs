@@ -432,6 +432,20 @@ test("verifyPdsRelease falls back to hardened decompressed tarball verification 
   assert.equal(malformedPaxResult.ok, false);
   assert.match(malformedPaxResult.reasons[0], /malformed PAX x header/);
 
+  // Corrupting only a regular file header's checksum while keeping payloads identical must fail closed.
+  const corruptedBlock = makeTarBlock("backend.js", "export default 1;", 1700000999);
+  corruptedBlock.write("000000\0 ", 148, "utf8");
+  const tarWithBadChecksum = gzipSync(
+    Buffer.concat([
+      corruptedBlock,
+      makeTarBlock("manifest.json", '{"version":"0.11.0-beta.2"}', 1700000999),
+      Buffer.alloc(1024),
+    ]),
+  );
+  const badChecksumResult = tarballContentsMatch(tarA, tarWithBadChecksum);
+  assert.equal(badChecksumResult.ok, false);
+  assert.match(badChecksumResult.reasons[0], /invalid tar header checksum/);
+
   const localTarPath = join(tempDir, "rebuilt.tar.gz");
   await writeFile(localTarPath, tarB);
   const remoteChecksum = computePackageChecksum(tarA);
