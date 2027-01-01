@@ -19,7 +19,8 @@ export interface CatalogWriter extends CatalogReader {
 
 export function productData(item: CatalogItemRecord): CatalogData {
   const data = item.catalogData;
-  if (data !== undefined && (!data || data.version !== 1 || !isRecord(data.items) || Object.keys(data.items).length > 50))
+  if (data !== undefined && (!data || data.version !== 1 || !isRecord(data.items) || Object.keys(data.items).length > 50 ||
+      data.priceReceipts !== undefined && !isRecord(data.priceReceipts)))
     catalogFail("STORAGE_UNAVAILABLE", BAD_DATA);
   if (data) for (const value of Object.values(data.items)) {
     if (!isRecord(value) ||

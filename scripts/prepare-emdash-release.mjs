@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 
 import { BETA_SLUG_SUFFIX, betaManifest, isPrereleaseVersion } from './beta-release.mjs';
 import { tmpdir } from 'node:os';
@@ -55,7 +55,10 @@ if (await readFile(join(staged, 'emdash-plugin.jsonc'), 'utf8') !== manifestSour
   throw new Error('Prebundle metadata is stale; run npm run build before release preparation');
 }
 
-const directory = await mkdtemp(join(tmpdir(), 'commerce-release-'));
+// The CLI matches the entry path against the bundler's canonical module ID
+// before stripping build-only MCP schemas. A symlinked temp root (e.g. on
+// macOS) must not turn that transform off for the release tarball.
+const directory = await mkdtemp(join(await realpath(tmpdir()), 'commerce-release-'));
 try {
   await mkdir(join(directory, 'src'));
   for (const name of ['package.json', 'emdash-plugin.jsonc', 'src/plugin.ts']) {

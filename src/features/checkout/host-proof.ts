@@ -1,3 +1,4 @@
+import { isHex32, verifyHmac } from "../../shared/secret.js";
 import type { PluginContext } from "emdash";
 import { canonical, hasText, isRecord, sortedKeys } from "../../shared/record.js";
 
@@ -31,15 +32,12 @@ export interface FinancialEventEvidence {
   storeId: string;
 }
 
-const HEX_32 = /^[0-9a-f]{64}$/;
-const bytes = (hex: string) => Uint8Array.from(hex.match(/../g)!, byte => parseInt(byte, 16));
-
 /** The stored ring, or null when it is missing or malformed: checkout then stays unavailable. */
 export function parseHostProofKeyRing(value: unknown): HostProofKeyRing | null {
   let ring: unknown = null;
   try { ring = typeof value === "string" ? JSON.parse(value) : null; } catch { /* malformed: null */ }
   return isRecord(ring) && isRecord(ring.keys) && typeof ring.activeKid === "string" && Object.hasOwn(ring.keys, ring.activeKid) &&
-    Object.entries(ring.keys).every(([kid, key]) => hasText(kid) && typeof key === "string" && HEX_32.test(key))
+    Object.entries(ring.keys).every(([kid, key]) => hasText(kid) && isHex32(key))
     ? ring as unknown as HostProofKeyRing : null;
 }
 
@@ -68,7 +66,6 @@ export async function verifyFinancialEvent(
 ): Promise<boolean> {
   if (!isFinancialEventEvidence(evidence) || !isRecord(proof) || sortedKeys(proof) !== "kid,signature") return false;
   const { kid, signature } = proof;
-  if (typeof kid !== "string" || !Object.hasOwn(ring.keys, kid) || typeof signature !== "string" || !HEX_32.test(signature)) return false;
-  const key = await crypto.subtle.importKey("raw", bytes(ring.keys[kid]!), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-  return crypto.subtle.verify("HMAC", key, bytes(signature), new TextEncoder().encode(purpose + "\n" + canonical(evidence)));
+  if (typeof kid !== "string" || !Object.hasOwn(ring.keys, kid) || !isHex32(signature)) return false;
+  return verifyHmac(ring.keys[kid]!, signature, purpose + "\n" + canonical(evidence));
 }

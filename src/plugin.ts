@@ -1,3 +1,4 @@
+import { catalogMcp, listCatalog, showCatalog, updatePrice } from "./admin/catalog-mcp.js";
 import { pluginRoute, type SandboxedPlugin } from "emdash/plugin";
 import { CATALOG_API_ROUTE, catalogApi, commerceAdmin, productMediaPanel, productPanel, shipCatalogLookup } from "./admin/index.js";
 import { pageProduct, PRODUCT_PAGE_ON_SALE_ROUTE, PRODUCT_PAGES_COLLECTION, PRODUCT_ROW_COLLECTIONS, setProductPageOnSale, type ProductPages } from "./features/catalog/kernel/index.js";
@@ -120,6 +121,7 @@ async function retryScheduledSales(ctx: SaleContext) {
 }
 
 const plugin: SandboxedPlugin = {
+  mcp: catalogMcp,
   hooks: {
     // EmDash's own timer publishes a scheduled product page with nobody signed in, so Commerce sells it here, only on a
     // schedule an Editor or Admin set (scheduled-sale-in-commerce-20261122). A person's own publish goes through the
@@ -209,4 +211,8 @@ const plugin: SandboxedPlugin = {
 for (const [name, route] of Object.entries(plugin.routes!)) {
   plugin.routes![name] = typeof route === "function" ? withBackgroundCheck(route) : { ...route, handler: withBackgroundCheck(route.handler) };
 }
+// MCP reads never register background tasks or pass input to the catalog write dispatcher.
+plugin.routes!.list = privatePost("content:edit_any", listCatalog);
+plugin.routes!.show = privatePost("content:edit_any", showCatalog);
+plugin.routes!["update-price"] = privatePost("plugins:manage", updatePrice);
 export default plugin;

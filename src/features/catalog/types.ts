@@ -90,6 +90,8 @@ export interface CatalogData {
     /** Native non-default choice tracking; committed with its catalog values. */
     stockManagement?: StockManagement;
   }>;
+  /** Signed price command receipts live on the same root as the price. No keys or signatures. */
+  priceReceipts?: Record<string, string>;
   feedChannels?: string[];
 }
 

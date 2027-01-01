@@ -17,6 +17,8 @@ import {
   freezeCheckoutContactSnapshot,
 } from "../checkout-contact/index.js";
 
+// Installed checkout never supplies a clock or an ID generator.
+const checkoutTime = (e: CheckoutExecution) => REGISTRY_BUILD ? epochSeconds() : (e.now ?? epochSeconds)();
 export class CheckoutError extends Error {}
 function fail(message: string): never { throw new CheckoutError(message); }
 
@@ -100,7 +102,7 @@ async function freeze(
   const lines: CheckoutLine[] = [];
   const selections: CheckoutVariantSelectionSnapshot[] = [];
   let stock: StockRequest | undefined;
-  const attemptId = (e.createAttemptId ?? (() => globalThis.crypto.randomUUID()))();
+  const attemptId = REGISTRY_BUILD ? crypto.randomUUID() : (e.createAttemptId ?? (() => globalThis.crypto.randomUUID()))();
   if (!attemptId) fail("Invalid attempt identity");
   if (!e.paymentBindingRef.trim()) fail("Payment binding required");
   if (e.pricing && e.pricing.paymentPricingSchema !== CHECKOUT_PRICING_SCHEMA) {
@@ -138,10 +140,13 @@ async function freeze(
     }
   }
   const { delivery, billing } = contactSnapshot.contact;
-  const pricing = e.pricing ? await composeCheckoutPricing(lines, e, shipsGoods, addons, taxAddress(delivery ?? billing), resolvedShipping)
+  // The Registry host binds pricing with Payments; composeCheckoutPricing
+  // itself fails closed if the binding is missing. Never take the unpriced path.
+  const pricing = REGISTRY_BUILD || e.pricing ? await composeCheckoutPricing(lines, e, shipsGoods, addons, taxAddress(delivery ?? billing), resolvedShipping)
     : addons ? fail("Pricing composition is unavailable") : undefined;
-  const minor = lines.reduce((sum, l) => sum + parseMinorUnits(l.unitPrice.minor) * BigInt(l.quantity), 0n).toString();
-  const total = pricing?.finalTotal ?? normalizeMoney({ currency: "USD", minor });
+  const total = REGISTRY_BUILD ? pricing!.finalTotal : pricing?.finalTotal ?? normalizeMoney({
+    currency: "USD", minor: lines.reduce((sum, l) => sum + parseMinorUnits(l.unitPrice.minor) * BigInt(l.quantity), 0n).toString(),
+  });
   return {
     attemptId, cart, contactSnapshot, reviewToken: reviewedToken,
     ...e.paymentMode && { paymentMode: e.paymentMode },
@@ -233,7 +238,7 @@ export async function startCheckout(e: CheckoutExecution, cartId: string, rawCar
     // D13: Non-sliding 60m coupon lineage window check before freeze/issuance.
     let nextLineage = stored?.record.couponLineage;
     if (extra?.couponDeadlineAt !== undefined) {
-      const now = Math.floor((e.now ?? epochSeconds)()), codes = requested?.flatMap(a => a.codes ?? []) ?? [];
+      const now = Math.floor(checkoutTime(e)), codes = requested?.flatMap(a => a.codes ?? []) ?? [];
       const updated: Record<string, CheckoutCouponLineageEntry> = { ...nextLineage };
       for (const code of codes.length ? codes : ["*"]) {
         const prior = updated[code]?.deadlineAt, eff = typeof prior === "number" && now < prior ? Math.min(prior, extra.couponDeadlineAt) : extra.couponDeadlineAt;
@@ -380,7 +385,7 @@ export function completeOrder(e: Pick<CheckoutExecution, "now">, next: CheckoutA
   next.order = {
     orderId: "order:" + attemptId, receiptId: "receipt:" + attemptId, attemptId,
     ...paymentId !== undefined && { paymentId }, ...attempt.paymentMode && { mode: attempt.paymentMode },
-    paidAt: new Date((e.now?.() ?? epochSeconds()) * 1000).toISOString(),
+    paidAt: new Date((REGISTRY_BUILD ? epochSeconds() : e.now?.() ?? epochSeconds()) * 1000).toISOString(),
     lines: attempt.payment.lines, total: attempt.payment.total,
     ...attempt.payment.pricing && { pricing: structuredClone(attempt.payment.pricing) },
     ...attempt.variantSelections && { variantSelections: structuredClone(attempt.variantSelections) },
@@ -396,7 +401,7 @@ async function drive(
   settling?: SettlementProbe, initialRead?: StoredCheckoutRead, alreadyClaimed = false, instrument?: CheckoutInstrument,
 ): Promise<CheckoutAttempt> {
   let seeded = initialRead;
-  const nowFn = () => (e.now ?? epochSeconds)();
+  const nowFn = () => checkoutTime(e);
   for (let tries = 0; tries < 20; tries++) {
     const stored = seeded !== undefined ? seeded : await e.store.read(cartId);
     seeded = undefined;

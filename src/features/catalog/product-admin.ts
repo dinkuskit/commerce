@@ -148,6 +148,8 @@ interface CatalogProductSaveCatalogStorage {
 }
 
 interface SaveStorage {
+  /** Trusted metadata only, never read from the price form or the catalog API body. */
+  priceReceipt?: { key: string; digest: string };
   catalog: CatalogProductSaveCatalogStorage;
   prices: CatalogPriceStorage;
   availability: CatalogManualAvailabilityStorage;
@@ -392,6 +394,13 @@ export async function saveCatalogProductPrices(
     data.items[id] = { ...current, price: targetRegular ? catalogPriceRecord(id, targetRegular, targetSale) : null,
       availability: { ...availability, status: storedStatus === "on-backorder" ? "available-on-backorder" : storedStatus, ...(input.shipBy === undefined ? {} : { shipBy: input.shipBy }) } };
     if (input.feedChannels !== undefined) data.feedChannels = input.feedChannels;
+    // A command consumes its key even for unchanged prices. The root CAS publishes both or neither.
+    if (storage.priceReceipt) {
+      const { key, digest } = storage.priceReceipt;
+      const receipts = data.priceReceipts ??= {};
+      if (Object.hasOwn(receipts, key)) catalogFail("COMMAND_CONFLICT", PRODUCT_MOVED);
+      receipts[key] = digest;
+    }
     return displayForm(targetRegular, targetSale, nextManaged, nextStatus);
   }, input.expectedRevision?.startsWith("catalog:") ? input.expectedRevision : undefined);
   if (!REGISTRY_BUILD && saved.saved && !saved.manageStock && storage.releaseRegistrationClaims) {

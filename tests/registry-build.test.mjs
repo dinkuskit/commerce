@@ -55,7 +55,7 @@ test('the released plugin asks for no network access, names no hosted service, a
     assert.deepEqual([...manifest.capabilities].sort(), ['content:read', 'hooks.content-policy:register', 'hooks.email-events:register', 'media:read'], manifestFile);
     assert.deepEqual(manifest.allowedHosts ?? [], [], manifestFile);
     assert.doesNotMatch(JSON.stringify(manifest), /network:|payments\.dinkuskit|ship\.dinkuskit|store-proof|plugin:uninstall|checkout_readiness/, manifestFile);
-    assert.deepEqual(Object.entries(manifest.admin.settingsSchema).map(([key, setting]) => [key, setting.type]), [['host_proof_key', 'secret']]);
+    assert.deepEqual(Object.entries(manifest.admin.settingsSchema).map(([key, setting]) => [key, setting.type]), [['catalog_price_key', 'secret'], ['host_proof_key', 'secret']]);
     assert.equal(HOSTED.test(backend), false, backendFile);
     assert.ok(Buffer.byteLength(backend) <= workerBudget, backendFile);
   }

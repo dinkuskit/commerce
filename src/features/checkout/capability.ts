@@ -1,3 +1,4 @@
+import { REGISTRY_BUILD } from "../../shared/registry-build.js";
 import { epochSeconds } from "../../shared/clock.js";
 import { capabilityDenied, checkoutUnavailable, failGuestCheckout } from "./errors.js";
 import { randomSecret, sha256Hex, timingSafeEqual } from "../../shared/secret.js";
@@ -31,6 +32,8 @@ export function trustedOrigin(sources: Parameters<typeof resolveTrustedSiteOrigi
 }
 
 export function requireTrustedSiteOrigin(runtime: GuestCheckoutRuntime): string {
+  // runtimeFor checks all site sources before constructing the installed runtime.
+  if (REGISTRY_BUILD) return trustedOrigin({ runtimeSiteUrl: runtime.runtimeSiteUrl });
   const { host: h } = runtime;
   return trustedOrigin({
     constructorSiteUrl: knownSiteSource(runtime.constructorSiteUrl, h.siteUrl),
@@ -50,10 +53,10 @@ export async function mintGuestCapability(
   email?: Pick<GuestCapabilityRecord, "emailHash" | "emailAttempt">,
 ): Promise<{ record: GuestCapabilityRecord; presentation: GuestCapabilityPresentation }> {
   const siteBinding = requireTrustedSiteOrigin(runtime), { host: h } = runtime;
-  const capabilityId = (h.createCapabilityId ?? (() => crypto.randomUUID()))();
-  const cartId = (h.createCartId ?? (() => crypto.randomUUID()))();
-  const secret = (h.createCapabilitySecret ?? randomSecret)();
-  const now = Math.floor((h.now ?? epochSeconds)());
+  const capabilityId = REGISTRY_BUILD ? crypto.randomUUID() : (h.createCapabilityId ?? (() => crypto.randomUUID()))();
+  const cartId = REGISTRY_BUILD ? crypto.randomUUID() : (h.createCartId ?? (() => crypto.randomUUID()))();
+  const secret = REGISTRY_BUILD ? randomSecret() : (h.createCapabilitySecret ?? randomSecret)();
+  const now = Math.floor(REGISTRY_BUILD ? epochSeconds() : (h.now ?? epochSeconds)());
   if (!capabilityId.trim() || !cartId.trim() || !secret.trim()) checkoutUnavailable();
   const record: GuestCapabilityRecord = {
     recordKind: "guest-checkout-capability", capabilityId, cartId, verifier: await hashGuestCapabilitySecret(secret),

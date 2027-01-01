@@ -1,3 +1,5 @@
+import { REGISTRY_BUILD } from "../../shared/registry-build.js";
+import { utcTimestamp } from "../../shared/clock.js";
 import { catalogFail, catalogStorage } from "./errors.js";
 import { normalizeCreateCatalogItemInput } from "./normalize.js";
 import { creationOf } from "./product-state.js";
@@ -7,6 +9,7 @@ import {
 } from "./storage-constraints.js";
 import type {
   CatalogItemRecord,
+  CatalogFulfillment,
   CatalogCreationPayload,
   CatalogStorage,
   CreateCatalogItemResult,
@@ -53,6 +56,14 @@ function sameCommandPayload(
   );
 }
 
+/** A newly created product, or a legacy product about to receive its first option. */
+export function initialVariants(productId: string, fulfillment: CatalogFulfillment): CatalogVariantProduct {
+  return {
+    schema: "dinkuskit.commerce.product-variants/v1", productId, revision: 0, defaultMemberId: productId,
+    options: [], members: [{ catalogItemId: productId, selections: [], fulfillment }],
+  };
+}
+
 async function findCommand(storage: CatalogStorage, commandId: string): Promise<CatalogItemRecord | null> {
   const result = await catalogStorage(() => storage.query({ where: { commandId }, limit: 2 }), "catalog command lookup failed");
   const items = result.items.map(({ data }) => data).filter((r): r is CatalogItemRecord => r.recordKind === "catalog-item").map(r => ({
@@ -77,16 +88,16 @@ export async function createCatalogItem(storage: CatalogStorage, rawInput: unkno
   const existing = await findCommand(storage, input.commandId);
   if (existing) return resolveExistingCommand(existing, input, options);
   const asked = { kind: input.kind, name: input.name, sku: input.sku, skuKey: input.skuKey }, vm = options.variantMember;
-  const itemId = (options.createId ?? (() => globalThis.crypto.randomUUID()))();
+  // Only library callers can inject an ID generator or a clock.
+  const itemId = REGISTRY_BUILD ? crypto.randomUUID() : (options.createId ?? (() => globalThis.crypto.randomUUID()))();
   const item: CatalogItemRecord = {
     recordKind: "catalog-item", itemId, ...input, state: "draft", ...options.offSale && { offSale: true },
-    createdAt: (options.now ?? (() => new Date()))().toISOString(),
+    createdAt: REGISTRY_BUILD ? utcTimestamp() : (options.now ?? (() => new Date()))().toISOString(),
     ...vm && { variantProductId: vm.productId, variantSelections: vm.selections, variantFulfillment: vm.fulfillment },
     creationPayload: { ...asked, manageStock: input.creationIntent.manageStock, ...input.fulfillment !== undefined && { fulfillment: input.fulfillment } },
     ...input.fulfillment !== undefined && !vm && { variantProduct: {
       creationPayload: JSON.stringify({ commandId: input.commandId, fulfillment: input.fulfillment, ...asked }),
-      schema: "dinkuskit.commerce.product-variants/v1", productId: itemId, revision: 0, defaultMemberId: itemId,
-      options: [], members: [{ catalogItemId: itemId, selections: [], fulfillment: input.fulfillment }],
+      ...initialVariants(itemId, input.fulfillment),
     } },
   };
   try {

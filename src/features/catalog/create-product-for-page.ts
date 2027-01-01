@@ -1,4 +1,5 @@
 import type { StorageCollection } from "emdash";
+import { requireFulfillment } from "./normalize.js";
 import { createCatalogItem } from "./create-catalog-item.js";
 import { catalogFail, invalidCatalogInput } from "./errors.js";
 import { saveCatalogProductPrices, type CatalogProductPriceForm } from "./product-admin.js";
@@ -39,8 +40,7 @@ export async function createProductForPage(
   storage: CreateProductForPageStorage, raw: CreateProductForPageInput, options: { collection?: string; pluginId?: string } = {},
 ): Promise<CreateProductForPageResult> {
   if (raw.entryId === undefined) invalidCatalogInput("entryId is required: make the product's page first");
-  const entryId = String(raw.entryId), fulfillment = raw.fulfillment ?? "physical";
-  if (fulfillment !== "physical" && fulfillment !== "digital") invalidCatalogInput("fulfillment must be physical or digital");
+  const entryId = String(raw.entryId), fulfillment = requireFulfillment(raw.fulfillment ?? "physical");
   const priced = raw.regular !== undefined || raw.sale !== undefined || raw.stockStatus !== undefined;
   const regular = str(raw.regular), sale = str(raw.sale);
   const weightOz = normalizeWeightOz(raw.weightOz ?? null);

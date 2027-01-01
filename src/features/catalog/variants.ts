@@ -1,8 +1,9 @@
+import { requireFulfillment as fill } from "./normalize.js";
 import { catalogItemState } from "./product-state.js";
 import { readMany } from "../../shared/read-many.js";
-import { canonical, catalogItemIdOf, isRecord } from "../../shared/record.js";
+import { canonical, catalogItemIdOf, isRecord, nonNegInt } from "../../shared/record.js";
 import { catalogFail, invalidCatalogInput as badIn } from "./errors.js";
-import { createCatalogItem } from "./create-catalog-item.js";
+import { createCatalogItem, initialVariants } from "./create-catalog-item.js";
 import type {
   CatalogFulfillment, CatalogItemRecord, CatalogStorageRecord, CatalogVariantMember,
   CatalogVariantOption, CatalogVariantOptionValue, CatalogVariantProduct, CatalogVariantSelection,
@@ -56,13 +57,8 @@ const text = (v: unknown, field: string) => {
   if (!t || t.length > 160) badIn(`${field} must be a non-empty string`);
   return t;
 };
-const fill = (v: unknown): CatalogFulfillment => {
-  if (v !== "physical" && v !== "digital") badIn("fulfillment must be physical or digital");
-  return v;
-};
 const key = (s: readonly CatalogVariantSelection[]) =>
   JSON.stringify([...s].sort((a, b) => `${a.optionId}:${a.valueId}`.localeCompare(`${b.optionId}:${b.valueId}`)));
-const same = (a: readonly CatalogVariantSelection[], b: readonly CatalogVariantSelection[]) => key(a) === key(b);
 
 function badStore(m: string): never { catalogFail("STORAGE_UNAVAILABLE", m); }
 const isItem = (raw: CatalogStorageRecord | null | undefined, itemId: string): raw is CatalogItemRecord =>
@@ -92,8 +88,8 @@ function valid(raw: unknown, productId: string): CatalogVariantProduct {
     seenIn(members, m.catalogItemId, "stored variant members are invalid");
     const selected = new Set<string>();
     for (const s of m.selections) {
-      const o = p.options.find(x => x.optionId === s.optionId);
-      if (!o || !hasValue(o, s.valueId)) badStore("variant selection is invalid");
+      const o = findOption(p.options, s.optionId);
+      if (!o || !findValue(o, s.valueId)) badStore("variant selection is invalid");
       seenIn(selected, s.optionId, "variant selection is invalid");
     }
     if (selected.size !== p.options.length) badStore("duplicate variant combination");
@@ -177,18 +173,18 @@ async function uncommitted(storage: CatalogVariantStorage, productId: string, ma
 }
 
 const copyOptions = (product: CatalogVariantProduct) => product.options.map(option => ({ ...option, values: [...option.values] }));
-const hasValue = (option: CatalogVariantOption, valueId: string) => option.values.some(value => value.valueId === valueId);
+const findValue = (option: CatalogVariantOption, valueId: string) => option.values.find(value => value.valueId === valueId);
+const findOption = <T extends CatalogVariantOption>(options: readonly T[], optionId: unknown) => options.find(o => o.optionId === optionId);
 
 function ensureVariantValue(option: ReturnType<typeof copyOptions>[number], valueId: string, selection: Record<string, unknown>) {
-  if (hasValue(option, valueId)) return;
+  if (findValue(option, valueId)) return;
   if (selection.label === undefined || option.values.length >= 50) badIn("unknown variant value");
   option.values.push({ valueId, label: text(selection.label, "value label") });
 }
 
-const nonNegInt = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
-function checkRevision(input: { expectedRevision?: number }, revision: () => number): void {
+function checkRevision(input: { expectedRevision?: number }, product: CatalogVariantProduct): void {
   if (!nonNegInt(input.expectedRevision)) badIn("invalid expectedRevision");
-  if (input.expectedRevision !== revision()) catalogFail("COMMAND_CONFLICT", "options changed; reload first");
+  if (input.expectedRevision !== product.revision) catalogFail("COMMAND_CONFLICT", "options changed; reload first");
 }
 
 function checkVariantInput(input: unknown): asserts input is Record<string, unknown> {
@@ -216,40 +212,62 @@ async function commitVariantProduct(
 
 export async function addCatalogVariantMember(
   storage: CatalogVariantStorage, raw: AddCatalogVariantMemberInput,
-  options: { createId?: () => string; now?: () => Date; collection?: string; pluginId?: string } = {},
+  options: VariantOptions = {},
 ): Promise<{ changed: boolean; product: CatalogVariantProduct }> {
   checkVariantInput(raw);
   const productId = id(raw.productId, "productId"), { parent, p } = await loadVariantParent(storage, productId);
   if (p.creationPayload === canonical(raw)) return { changed: false, product: p };
   if (!p.options.length) badIn("variant product has no options");
   // A new member is always fenced by the caller's revision, so a stale request cannot write old member values.
-  checkRevision(raw, () => p.revision);
+  checkRevision(raw, p);
   if (p.members.length >= 50) badIn("variant member cap exceeded");
   if (!Array.isArray(raw.selections) || raw.selections.length !== p.options.length)
     badIn("new member needs every option's value");
-  const nextOptions = copyOptions(p), seenOptions = new Set<string>(), byOption = new Map<string, string>();
+  const nextOptions = copyOptions(p), byOption = new Map<string, string>();
   for (const s of raw.selections) {
     if (!isRecord(s)) badIn("variant selection is required");
-    const oId = id(s.optionId, "optionId"), vId = id(s.valueId, "valueId"), o = nextOptions.find(x => x.optionId === oId);
-    if (!o || seenOptions.has(oId)) badIn("new member needs every option's value");
-    seenOptions.add(oId); ensureVariantValue(o, vId, s); byOption.set(oId, vId);
+    const oId = id(s.optionId, "optionId"), vId = id(s.valueId, "valueId"), o = findOption(nextOptions, oId);
+    if (!o || byOption.has(oId)) badIn("new member needs every option's value");
+    ensureVariantValue(o, vId, s); byOption.set(oId, vId);
   }
   const selections = nextOptions.map(o => ({ optionId: o.optionId, valueId: byOption.get(o.optionId)! }));
-  if (p.members.some(m => same(m.selections, selections))) badIn("duplicate variant combination");
-  const item = newVariantItem(raw), f = item.fulfillment;
-  const created = await createCatalogItem(storage.catalog as never, item, { ...options, variantMember: { productId, selections, fulfillment: f } });
-  if (created.item.itemId === productId || p.members.some(m => m.catalogItemId === created.item.itemId)) badIn("only the default item may be reused");
-  const next: CatalogVariantProduct = {
-    ...p, creationPayload: canonical(raw), revision: p.revision + 1, options: nextOptions,
-    members: [...p.members, { catalogItemId: created.item.itemId, selections, fulfillment: f }],
-  };
-  if (!(await commitVariantProduct(storage, parent, productId, next))) await uncommitted(storage, productId, [created.item.itemId]);
-  return { changed: true, product: next };
+  const combination = key(selections);
+  if (p.members.some(m => key(m.selections) === combination)) badIn("duplicate variant combination");
+  return appendMembers(storage, parent, p, options, p.members, [{ item: newVariantItem(raw), selections }], members => ({
+    ...p, creationPayload: canonical(raw), revision: p.revision + 1, options: nextOptions, members,
+  }));
+}
+
+type PendingMember = { item: ReturnType<typeof newVariantItem>; selections: CatalogVariantSelection[] };
+type VariantOptions = { createId?: () => string; now?: () => Date; collection?: string; pluginId?: string };
+
+/** Create the linked items in order, proving the unique index once per batch. Only
+ * the parent's CAS makes them visible; a lost commit follows the same cleanup for
+ * an individual member and an option with several new members. */
+async function appendMembers(
+  storage: CatalogVariantStorage, parent: { value: CatalogStorageRecord; revision: string }, p: CatalogVariantProduct,
+  options: VariantOptions, existing: readonly CatalogVariantMember[], pending: PendingMember[],
+  build: (members: CatalogVariantMember[]) => CatalogVariantProduct,
+) {
+  const { productId } = p, members = [...existing], made: string[] = [];
+  for (const { item, selections } of pending) {
+    const { fulfillment } = item;
+    const created = await createCatalogItem(storage.catalog as never, item, {
+      ...options, proven: made.length > 0, variantMember: { productId, selections, fulfillment },
+    });
+    const catalogItemId = created.item.itemId;
+    if (catalogItemId === productId || members.some(m => m.catalogItemId === catalogItemId)) badIn("only the default item may be reused");
+    made.push(catalogItemId);
+    members.push({ catalogItemId, selections, fulfillment });
+  }
+  const product = build(members);
+  if (!(await commitVariantProduct(storage, parent, productId, product))) await uncommitted(storage, productId, made);
+  return { changed: true, product };
 }
 
 export async function addCatalogVariantOption(
   storage: CatalogVariantStorage, raw: AddCatalogVariantOptionInput | AddCatalogVariantMemberInput,
-  options: { createId?: () => string; now?: () => Date; collection?: string; pluginId?: string } = {},
+  options: VariantOptions = {},
 ): Promise<{ changed: boolean; product: CatalogVariantProduct }> {
   checkVariantInput(raw);
   if ((raw as AddCatalogVariantOptionInput).optionId === undefined && Array.isArray((raw as AddCatalogVariantMemberInput).selections))
@@ -260,19 +278,16 @@ export async function addCatalogVariantOption(
   if (!parent || !isItem(parent.value, productId))
     catalogFail("CATALOG_ITEM_NOT_FOUND", "product was not found");
   const current = (parent.value as CatalogItemRecord).variantProduct;
-  const p: CatalogVariantProduct = current ? valid(current, productId) : {
-    schema: "dinkuskit.commerce.product-variants/v1", productId, revision: 0, defaultMemberId: productId,
-    options: [], members: [{ catalogItemId: productId, selections: [], fulfillment: (parent.value as CatalogItemRecord).variantFulfillment ?? "physical" }],
-  };
+  const p = current ? valid(current, productId) : initialVariants(productId, parent.value.variantFulfillment ?? "physical");
   if (current && p.creationPayload === canonical(input)) return { changed: false, product: p };
   // Only the first option may come without a revision (v1 callers); appending one must name the revision it read.
   if (input.expectedRevision === undefined) {
     if (p.options.length) catalogFail("COMMAND_CONFLICT", "options exist; reload first");
   } else {
-    checkRevision(input, () => current ? p.revision : 0);
+    checkRevision(input, p);
   }
   const optionId = id(input.optionId, "optionId"), optionLabel = text(input.optionLabel, "option label");
-  if (p.options.some(o => o.optionId === optionId))
+  if (findOption(p.options, optionId))
     badIn("variant option already exists");
   if (p.options.length >= 3) badIn("variant option cap exceeded");
   const empty = p.options.length === 0;
@@ -303,7 +318,7 @@ export async function addCatalogVariantOption(
   }
   if (input.members !== undefined) pushEntries(input.members);
   const existingById = new Map(p.members.map(m => [m.catalogItemId, m])), assigned = new Map<string, { valueId: string; fulfillment: CatalogFulfillment }>();
-  const toCreate: { item: ReturnType<typeof newVariantItem>; selections: CatalogVariantSelection[] }[] = [], nextOptions = [...copyOptions(p), { optionId, label: optionLabel, values }];
+  const toCreate: PendingMember[] = [], nextOptions = [...copyOptions(p), { optionId, label: optionLabel, values }];
   for (const { entry, defaultValueId } of entries) {
     const sels = Array.isArray(entry.selections) ? entry.selections : null;
     const valueId = id(entry.valueId ?? sels?.find(s => isRecord(s) && s.optionId === optionId)?.valueId ?? defaultValueId, "valueId");
@@ -318,7 +333,7 @@ export async function addCatalogVariantOption(
       if (sels) {
         const seen = new Set<string>();
         for (const s of sels) {
-          if (!isRecord(s) || seen.has(String(s.optionId)) || !nextOptions.some(o => o.optionId === s.optionId)) badIn("variant selection is invalid");
+          if (!isRecord(s) || seen.has(String(s.optionId)) || !findOption(nextOptions, s.optionId)) badIn("variant selection is invalid");
           seen.add(String(s.optionId));
         }
       }
@@ -337,28 +352,20 @@ export async function addCatalogVariantOption(
   if (toCreate.length > 7) badIn("Up to 7 new variants at once; add more with Add a variant.");
   const totalMembers = p.members.length + toCreate.length;
   if (totalMembers < 2 || totalMembers > 50) badIn("a product has 2-50 variants");
+  const existing = p.members.map(({ catalogItemId, selections }) => {
+    const { valueId, fulfillment } = assigned.get(catalogItemId)!;
+    return { catalogItemId, selections: [...selections, { optionId, valueId }], fulfillment };
+  });
   const comboSet = new Set<string>();
-  for (const sel of [...p.members.map(m => [...m.selections, { optionId, valueId: assigned.get(m.catalogItemId)!.valueId }]), ...toCreate.map(c => c.selections)]) {
-    const k = key(sel);
+  for (const { selections } of [...existing, ...toCreate]) {
+    const k = key(selections);
     if (comboSet.has(k)) badIn("duplicate variant combination");
     comboSet.add(k);
   }
-  const createdMembers: CatalogVariantMember[] = [];
-  for (const c of toCreate) {
-    const created = await createCatalogItem(storage.catalog as never, c.item, {
-      ...options, proven: createdMembers.length > 0, variantMember: { productId, selections: c.selections, fulfillment: c.item.fulfillment },
-    });
-    const cid = created.item.itemId;
-    if (cid === productId || existingById.has(cid) || createdMembers.some(m => m.catalogItemId === cid)) badIn("only the default item may be reused");
-    createdMembers.push({ catalogItemId: cid, selections: c.selections, fulfillment: c.item.fulfillment });
-  }
-  const members: CatalogVariantMember[] = [
-    ...p.members.map(m => { const a = assigned.get(m.catalogItemId)!; return { catalogItemId: m.catalogItemId, selections: [...m.selections, { optionId, valueId: a.valueId }], fulfillment: a.fulfillment }; }),
-    ...createdMembers,
-  ];
-  const product: CatalogVariantProduct = { creationPayload: canonical(input), schema: "dinkuskit.commerce.product-variants/v1", productId, revision: current ? p.revision + 1 : 1, defaultMemberId: productId, options: nextOptions, members };
-  if (!(await commitVariantProduct(storage, parent, productId, product))) await uncommitted(storage, productId, createdMembers.map(catalogItemIdOf));
-  return { changed: true, product };
+  return appendMembers(storage, parent, p, options, existing, toCreate, members => ({
+    creationPayload: canonical(input), schema: "dinkuskit.commerce.product-variants/v1", productId,
+    revision: p.revision + 1, defaultMemberId: productId, options: nextOptions, members,
+  }));
 }
 
 export async function updateCatalogVariantLabels(storage: CatalogVariantStorage, raw: UpdateCatalogVariantLabelsInput) {
@@ -369,8 +376,8 @@ export async function updateCatalogVariantLabels(storage: CatalogVariantStorage,
       [raw.values, raw.options, raw.optionLabel, raw.members].every(v => v === undefined))
     badIn("invalid variant label update");
   const { parent, p } = await loadVariantParent(storage, productId);
-  checkRevision(raw, () => p.revision);
-  const optionLabels = new Map<string, string>(), hasOpt = (oId: string) => p.options.some(o => o.optionId === oId);
+  checkRevision(raw, p);
+  const optionLabels = new Map<string, string>(), hasOpt = (oId: string) => findOption(p.options, oId);
   if (raw.optionLabel !== undefined) {
     const targetId = raw.optionId !== undefined ? id(raw.optionId, "optionId") : p.options[0]?.optionId;
     if (!targetId || !hasOpt(targetId)) badIn("unknown or duplicate option");
@@ -382,18 +389,16 @@ export async function updateCatalogVariantLabels(storage: CatalogVariantStorage,
     if (optionLabels.has(oId) || !hasOpt(oId)) badIn("unknown or duplicate option");
     optionLabels.set(oId, label);
   }
-  const scopedValues = new Map<string, string>(), unscopedValues = new Map<string, string>();
+  // Option-specific labels take priority over the same value named without a scope.
+  const labels = new Map<string, string>();
+  const labelKey = (optionId: string | undefined, valueId: string) => JSON.stringify([optionId, valueId]);
   for (const v of raw.values ?? []) {
     if (!isRecord(v)) badIn("invalid variant label update");
     const vId = id(v.valueId, "valueId"), label = text(v.label, "value label");
-    if (v.optionId !== undefined) {
-      const oId = id(v.optionId, "optionId"), k = JSON.stringify([oId, vId]);
-      if (scopedValues.has(k) || !p.options.some(o => o.optionId === oId && hasValue(o, vId))) badIn("unknown or duplicate value");
-      scopedValues.set(k, label);
-    } else {
-      if (unscopedValues.has(vId) || !p.options.some(o => hasValue(o, vId))) badIn("unknown or duplicate value");
-      unscopedValues.set(vId, label);
-    }
+    const scope = v.optionId === undefined ? undefined : id(v.optionId, "optionId"), k = labelKey(scope, vId);
+    if (labels.has(k) || !p.options.some(o => (scope === undefined || o.optionId === scope) && findValue(o, vId)))
+      badIn("unknown or duplicate value");
+    labels.set(k, label);
   }
   const fulfillment = new Map((raw.members ?? []).map(m => [id(m?.catalogItemId, "catalogItemId"), fill(m?.fulfillment)]));
   if (fulfillment.size !== (raw.members?.length ?? 0) || [...fulfillment.keys()].some(k => !p.members.some(m => m.catalogItemId === k)))
@@ -401,7 +406,7 @@ export async function updateCatalogVariantLabels(storage: CatalogVariantStorage,
   const next = { ...p, revision: p.revision + 1, options: p.options.map(o => ({
     ...o, ...(optionLabels.has(o.optionId) ? { label: optionLabels.get(o.optionId)! } : {}),
     values: o.values.map(v => {
-      const nextLabel = scopedValues.get(JSON.stringify([o.optionId, v.valueId])) ?? unscopedValues.get(v.valueId);
+      const nextLabel = labels.get(labelKey(o.optionId, v.valueId)) ?? labels.get(labelKey(undefined, v.valueId));
       return nextLabel !== undefined ? { ...v, label: nextLabel } : v;
     }),
   })), members: p.members.map(m => ({ ...m, fulfillment: fulfillment.get(m.catalogItemId) ?? m.fulfillment })) };
@@ -412,7 +417,7 @@ export async function updateCatalogVariantLabels(storage: CatalogVariantStorage,
 
 export function variantSelections(product: CatalogVariantProduct, member: CatalogVariantMember) {
   return member.selections.map(s => {
-    const option = product.options.find(o => o.optionId === s.optionId), value = option?.values.find(v => v.valueId === s.valueId);
+    const option = findOption(product.options, s.optionId), value = option && findValue(option, s.valueId);
     if (!option || !value) badStore("variant selection is invalid");
     return { optionId: option.optionId, optionLabel: option.label, valueId: value.valueId, valueLabel: value.label };
   });
