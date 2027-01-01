@@ -1,14 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REGISTRY_BUILD } from '../dist/shared/registry-build.js';
 import {
   INTERNAL_TARGET_BYTES,
   REGISTRY_FILE_CEILING_BYTES,
+  findForbiddenRegistryCode,
+  findForbiddenSandboxImports,
   inspectExtractedRegistryArtifact,
+  inspectRegistryTarball,
   workerBudget,
 } from '../scripts/repo-contract.mjs';
 
@@ -98,4 +102,36 @@ test('the checkout benchmark verifier exercises current checkout and reports sig
   assert.match(output, /internal_budget_bytes=122880 internal_budget_remaining_bytes=-?\d+/);
   assert.match(output, /registry_ceiling_bytes=131072 registry_capacity_remaining_bytes=\d+/);
   assert.match(output, /exception_applied=(true|false)/);
+});
+
+// Sandboxed Registry plugins are Block Kit JSON only: React and Kumo belong to trusted native admin entries.
+test('React and Kumo never reach the packaged backend or the sandbox source graph', async t => {
+  for (const code of ['import{jsx as e}from"react/jsx-runtime";', 'export{Button}from"@cloudflare/kumo";', 'import("react-dom/client")',
+    'const e=Symbol.for("react.transitional.element");', 'e.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE']) {
+    assert.notDeepEqual(findForbiddenRegistryCode(code), [], code);
+  }
+  assert.deepEqual(findForbiddenRegistryCode(await readFile(resolve('.tmp/registry-bundle/extracted/backend.js'), 'utf8')), []);
+  // Other tests here also run against disposable release roots; the source graph is always this checkout's.
+  assert.deepEqual(await findForbiddenSandboxImports('src/plugin.ts', fileURLToPath(new URL('..', import.meta.url))), []);
+
+  const root = await mkdtemp(join(tmpdir(), 'commerce-registry-react-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'src'));
+  await writeFile(join(root, 'backend.js'), 'import{jsx as e}from"react/jsx-runtime";export default{};');
+  execFileSync('tar', ['-cf', join(root, 'bundle.tar'), '-C', root, 'backend.js']);
+  const { report } = await inspectRegistryTarball(join(root, 'bundle.tar'));
+  assert.equal(report.ok, false);
+  assert.ok(report.errors.includes('Registry backend.js must not contain React or Kumo (Block Kit only): from"react/jsx-runtime"'));
+
+  const sandbox = async (files) => {
+    for (const [name, source] of Object.entries(files)) await writeFile(join(root, 'src', name), source);
+    return findForbiddenSandboxImports('src/plugin.ts', root);
+  };
+  assert.deepEqual(await sandbox({ 'plugin.ts': 'import { routes } from "./routes.ts";\nexport default { routes };', 'routes.ts': 'import "emdash";\nexport const routes = {};' }), []);
+  assert.deepEqual(await sandbox({ 'routes.ts': 'import { createRoot } from "react-dom/client";\nexport const routes = { createRoot };' }),
+    ['src/routes.ts imports react-dom/client']);
+  assert.deepEqual(await sandbox({ 'routes.ts': 'export const routes = { kumo: () => import("@cloudflare/kumo") };' }),
+    ['src/routes.ts imports @cloudflare/kumo']);
+  assert.deepEqual(await sandbox({ 'routes.ts': 'export { routes } from "./view.tsx";', 'view.tsx': 'export const routes = { view: <div /> };' }),
+    ['src/view.tsx is JSX in the sandbox source graph']);
 });
