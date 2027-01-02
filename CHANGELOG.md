@@ -1,5 +1,27 @@
 # @dinkuskit/commerce
 
+## 0.11.0
+
+### Minor Changes
+
+- [#404](https://github.com/dinkuskit/commerce/pull/404) [`4e62883`](https://github.com/dinkuskit/commerce/commit/4e62883820f19be52db6328621ab7279d28e2d86) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Expose native MCP catalog list and detail tools for Editors and Administrators. Require separate signed approval and a current product revision for Administrator price updates.
+
+- [#398](https://github.com/dinkuskit/commerce/pull/398) [`825c38e`](https://github.com/dinkuskit/commerce/commit/825c38e25f4e6661fb6b5ea8a84c547ba55d221f) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Add dedicated `order.tracking_updated` courier outbox topic, material-change tracking normalization, reopen rollback, lazy pre-upgrade backfill, manual re-completion notification toggle (capped at 5 updates per order), and optional `notifyCustomer` boolean on the private `orders` completion API while keeping `order.shipped` unchanged.
+
+- [#395](https://github.com/dinkuskit/commerce/pull/395) [`cb3e632`](https://github.com/dinkuskit/commerce/commit/cb3e632bd32602487f068bba71c0c2aaf8e88264) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Add host-gated unlocked checkout cancel and supersede support (`checkout/cancel`, read-only cart reads, live estimate and lifecycle projections, bound start/continue/cancel forms, non-paying session lifecycle outcomes, pinned hold release checkpoints with generation fencing, non-sliding coupon lineage deadlines, and immutable payment-winner tracking) while preserving legacy host compatibility and staying within the Registry bundle and 30-call budgets.
+
+### Patch Changes
+
+- [#405](https://github.com/dinkuskit/commerce/pull/405) [`df8d6af`](https://github.com/dinkuskit/commerce/commit/df8d6afdd4454493159ba0bbbe01125ae68fb0e5) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Allow guest cart saves (`POST /checkout/guest/cart`) to keep or decrease existing unavailable lines while still validating newly added or quantity-increased lines, requiring full-cart quotes for `liveEstimateTotal`/`reviewToken`, and enforcing full-cart sellability on `checkout/guest/start`.
+
+- [#392](https://github.com/dinkuskit/commerce/pull/392) [`0a372af`](https://github.com/dinkuskit/commerce/commit/0a372af80f595a73cec75e558557bbeb37bfc6d5) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Fix published types and packaging: `@dinkuskit/commerce/sandbox` now ships a clean `SandboxedPlugin` declaration, `@emdash-cms/blocks` is declared as a peer for the public admin types, and dead `.d.ts.map` files no longer ship. `package.json` exports gain explicit `types` conditions for `./sandbox` and `./descriptor`, plus `homepage`, `bugs` and `keywords`. `courier/outbox` answers 404 `UNKNOWN_TOPIC` for prototype-chain topics, and `email:beforeSend` tolerates a missing message.
+
+- [#402](https://github.com/dinkuskit/commerce/pull/402) [`4e6f20a`](https://github.com/dinkuskit/commerce/commit/4e6f20a2bdc09770557c5fba8838381fa976112a) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Omit `tax` from `publicPricing` in guest checkout and confirmation receipt projections when the checkout snapshot has no `tax`, while preserving explicit `p.tax` objects (including explicit `$0.00` taxed snapshots).
+
+- [#400](https://github.com/dinkuskit/commerce/pull/400) [`1662754`](https://github.com/dinkuskit/commerce/commit/1662754f67e0b6e0faa1c147a271dcc76ac92294) Thanks [@saariuslystoned](https://github.com/saariuslystoned)! - Gate order completion and unsafe reopen on orders with full refunds, voids, or disputes (`"stopped"` result, revision bumps on `stopped` transitions, admin button/form suppression, and `finance` exposure in the private `orders` route).
+
+- [#393](https://github.com/dinkuskit/commerce/pull/393) [`fbc1c33`](https://github.com/dinkuskit/commerce/commit/fbc1c33cd1a8d1c5e1410dd02ba3115e9bca5f66) Thanks [@saarius](https://github.com/saarius)! - For unshipped orders with a voided or fully refunded payment or an open or lost dispute, Orders now shows the payment state beside Complete order instead of saying the items are ready to ship.
+
 ## 0.10.0
 
 ### Minor Changes
